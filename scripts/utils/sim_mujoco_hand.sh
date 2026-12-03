@@ -11,7 +11,8 @@
 # ──────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
-SCENE="${SCENE:-/home/dragonx/tetheria/mujoco_menagerie/tetheria_aero_hand_open/scene_right.xml}"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+SCENE="${SCENE:-${REPO_ROOT}/simulation/assets/aero_hand/scene_right.xml}"
 
 source /opt/ros/humble/setup.bash
 cd /home/dragonx/tetheria/aero-open-ros2

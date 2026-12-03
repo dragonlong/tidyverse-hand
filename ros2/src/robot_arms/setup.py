@@ -24,6 +24,7 @@ setup(
     },
     entry_points={
         'console_scripts': [
+            'yam_safe_controller = robot_arms.yam_safe_controller:main',
         ],
     },
 )

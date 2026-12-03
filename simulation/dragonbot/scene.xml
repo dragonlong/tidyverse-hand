@@ -1,12 +1,13 @@
-<mujoco model="dragonbot scene">
-  <include file="dragonbot.xml"/>
+<mujoco model="dragonbot_scene">
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.002" integrator="implicitfast" cone="elliptic" impratio="10"/>
 
-  <statistic center="0.25 0 0.6" extent="1.2" meansize="0.05"/>
+  <statistic center="0.2 0 0.5" extent="1.2" meansize="0.05"/>
 
   <visual>
-    <headlight diffuse="0.6 0.6 0.6" ambient="0.15 0.15 0.15" specular="0 0 0"/>
+    <headlight diffuse="0.6 0.6 0.6" ambient="0.2 0.2 0.2" specular="0.1 0.1 0.1"/>
     <rgba haze="0.15 0.25 0.35 1"/>
-    <global azimuth="120" elevation="-20"/>
+    <global azimuth="135" elevation="-20"/>
     <quality shadowsize="4096"/>
   </visual>
 
@@ -18,19 +19,36 @@
              width="300" height="300"/>
     <material name="groundplane" texture="groundplane" texuniform="true"
               texrepeat="5 5" reflectance="0.2"/>
+    <model name="dragonbot" file="dragonbot.xml"/>
   </asset>
 
   <worldbody>
     <light pos="0 0 2.5" dir="0 0 -1" directional="true"/>
-    <light pos="1 1 2" dir="-0.4 -0.4 -1" directional="true"
-           diffuse="0.3 0.3 0.3" specular="0 0 0"/>
+    <light pos="1.5 1.5 2.0" dir="-0.5 -0.5 -1" directional="true"
+           diffuse="0.35 0.35 0.35" specular="0 0 0"/>
     <geom name="floor" size="0 0 0.05" type="plane" material="groundplane"/>
 
-    <!-- Example task object -->
-    <body name="cube" pos="0.6 0 0.02">
-      <freejoint/>
-      <geom type="box" size="0.02 0.02 0.02" rgba="0.5 0.7 0.5 1" mass="0.1"
-            friction="0.8 0.1 0.1"/>
+    <attach model="dragonbot" body="base_link" prefix=""/>
+
+    <!-- Example graspable cube -->
+    <body name="cube" pos="0.6 0 0.025">
+      <freejoint name="cube_freejoint"/>
+      <geom name="cube_geom" type="box" size="0.025 0.025 0.025"
+            rgba="0.85 0.35 0.25 1" mass="0.08" friction="0.8 0.02 0.005"/>
     </body>
   </worldbody>
+
+  <!--
+    nq = 32: base(3) + yam(6) + hand(16) + cube_freejoint(7)
+    nu = 16: base(3) + yam(6) + hand_tendons/abd(7)
+    Hand actuator ctrl values match open-hand resting tendon lengths.
+  -->
+  <keyframe>
+    <key name="home"
+         qpos="0 0 0  0 0 0 0 0 0  0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0  0.6 0 0.025 1 0 0 0"
+         ctrl="0 0 0  0 0 0 0 0 0  0.107446 0.108143 0.107442 0.109290 0.0 0.038356 0.109869"/>
+    <key name="ready"
+         qpos="0 0 0  0 0.8 1.2 -0.4 0 0  0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0  0.6 0 0.025 1 0 0 0"
+         ctrl="0 0 0  0 0.8 1.2 -0.4 0 0  0.107446 0.108143 0.107442 0.109290 0.0 0.038356 0.109869"/>
+  </keyframe>
 </mujoco>

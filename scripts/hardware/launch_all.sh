@@ -1,42 +1,37 @@
 #!/bin/bash
-# ─── HARDWARE CONTROL NODES — EDGE DEVICE ─────────────────────────────────────
-# Starts all hardware control nodes in a single tmux session.
+# ─── HARDWARE CONTROL NODES — ROBOT PC ────────────────────────────────────────
+# Starts YAM safe arm driver, Aero Hand driver, and MacBook Digital-Twin bridge
+# in a single tmux session (3 panes).
 #
-# Layout (2 panes, horizontal):
-#   ┌──────────────────────────────┬──────────────────────────────┐
-#   │ 0: YAM Arm Controller        │ 1: Aero Hand Node            │
-#   │ /joint_states → CAN          │ /right/joint_control → serial│
-#   └──────────────────────────────┴──────────────────────────────┘
-#
-# These nodes subscribe to topics published by the local PC teleop publishers.
-# Ensure ROS_DOMAIN_ID matches on both machines.
-#
-# Set RIGHT_PORT before running:
+# Usage:
 #   export RIGHT_PORT=/dev/serial/by-id/usb-FTDI_...
-#   bash hardware/launch_all.sh
+#   bash scripts/hardware/launch_all.sh
 #
-# Stop:  bash utils/kill_teleop.sh
+# Stop cleanly (triggers smooth YAM park before exit):
+#   Send Ctrl-C to pane 0 first, or wait for park before killing tmux!
 # ──────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
 HW="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SESSION="teleop"
+SESSION="dragonbot_hw"
+RIGHT_PORT="${RIGHT_PORT:-/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_10:20:BA:05:57:6C-if00}"
 
-if [ -z "${RIGHT_PORT:-}" ]; then
-    echo "ERROR: RIGHT_PORT is not set."
-    echo "  export RIGHT_PORT=/dev/serial/by-id/usb-FTDI_..."
-    echo "  Find it with: ls /dev/serial/by-id/ | grep FTDI"
+if [ ! -e "$RIGHT_PORT" ]; then
+    echo "ERROR: Aero Hand serial port not found: $RIGHT_PORT"
+    echo "  Available serial devices:"
+    ls -la /dev/serial/by-id/ || true
     exit 1
 fi
 
-tmux kill-session -t $SESSION 2>/dev/null || true
-tmux new-session  -d -s $SESSION -n main
+tmux kill-session -t "$SESSION" 2>/dev/null || true
+tmux new-session -d -s "$SESSION" -n hw
 
-tmux split-window -h -t $SESSION:main
-tmux select-layout -t $SESSION:main even-horizontal
+tmux split-window -h -t "$SESSION:hw"
+tmux split-window -v -t "$SESSION:hw.1"
 
-tmux send-keys -t $SESSION:main.0 "bash $HW/01_yam_arm.sh"    C-m
-tmux send-keys -t $SESSION:main.1 "bash $HW/02_aero_hand.sh"  C-m
+tmux send-keys -t "$SESSION:hw.0" "bash '$HW/01_yam_arm.sh'"     C-m
+tmux send-keys -t "$SESSION:hw.1" "RIGHT_PORT='$RIGHT_PORT' bash '$HW/02_aero_hand.sh'" C-m
+tmux send-keys -t "$SESSION:hw.2" "bash '$HW/03_mac_bridge.sh'"  C-m
 
-tmux select-pane -t $SESSION:main.0
-tmux attach-session -t $SESSION
+tmux select-pane -t "$SESSION:hw.0"
+tmux attach-session -t "$SESSION"

@@ -70,9 +70,9 @@ _JOINT_NAMES = [
     "right_pinky_dip",        # 15
 ]
 
-_DEFAULT_SCENE = (
-    "/home/dragonx/tetheria/mujoco_menagerie"
-    "/tetheria_aero_hand_open/scene_right.xml"
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+_DEFAULT_SCENE = str(
+    _REPO_ROOT / "simulation" / "assets" / "aero_hand" / "scene_right.xml"
 )
 
 

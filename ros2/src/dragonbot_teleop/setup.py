@@ -32,6 +32,7 @@ setup(
             "mujoco_dragonbot_viewer = dragonbot_teleop.mujoco_dragonbot_viewer:main",
             "mujoco_hand_viewer = dragonbot_teleop.mujoco_hand_viewer:main",
             "mujoco_yam_hand_viewer = dragonbot_teleop.mujoco_yam_hand_viewer:main",
+            "dragonbot_mac_bridge = dragonbot_teleop.dragonbot_mac_bridge:main",
         ],
     },
 )

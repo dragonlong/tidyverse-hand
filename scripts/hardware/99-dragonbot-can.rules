@@ -1,0 +1,10 @@
+# Persistent USB-serial-locked CAN interface names for Dragonbot (Ubuntu)
+# Install once on Robot PC:
+#   sudo cp scripts/hardware/99-dragonbot-can.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+
+# TidyBot2 Mobile Base — Cross The Road Electronics CANivore DragonDrive -> can0
+SUBSYSTEM=="net", ACTION=="add", ATTRS{idVendor}=="29ca", ATTRS{idProduct}=="4481", ATTRS{serial}=="A-F831FBCC50374E5320202047132E10FF-DragonDrive", NAME="can0"
+
+# I2RT YAM 6-DOF Arm — canable2 gs_usb -> can_yam
+SUBSYSTEM=="net", ACTION=="add", ATTRS{idVendor}=="1d50", ATTRS{idProduct}=="606f", ATTRS{serial}=="004E003C594E501820313332", NAME="can_yam"

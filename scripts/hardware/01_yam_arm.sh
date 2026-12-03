@@ -1,21 +1,37 @@
 #!/bin/bash
-# ─── ARM TELEOPERATION — HARDWARE SIDE ────────────────────────────────────────
-# /joint_states → YAM Arm (CAN bus)
+# ─── YAM ARM SAFE HARDWARE DRIVER ─────────────────────────────────────────────
+# Replaces legacy yam_gello_controller.py with drop-proof yam_safe_controller:
+#   - Zero jump on startup (holds actual measured pose)
+#   - Speed-limited (default <= 0.40 rad/s) + joint range limits
+#   - Subscribes: /yam/joint_cmd, /yam/mode_cmd
+#   - Publishes : /yam/joint_states (50 Hz)
+#   - Smooth cosine park to [0..0] on Ctrl-C / SIGTERM before releasing torque
 #
-# Subscribes to /joint_states published by 02_gello_arm.sh (local PC) and
-# forwards joint position commands to the YAM arm over CAN.
-#
-# Run on: MOBILE PC (YAM arm CAN interface connected here, e.g. can0)
-# Prerequisite: i2rt SDK, CAN interface up (sudo ip link set can0 up type can bitrate 1000000)
+# Optional env vars:
+#   CAN_NUM=0             (default 0 -> can0)
+#   MAX_JOINT_VEL=0.40    (rad/s, cap 0.75)
+#   SIM_MODE=false        (set true to dry-run without CAN hardware)
 # ──────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
 # Drop conda env if active — use system Python for ROS 2
-export PATH=$(echo "$PATH" | tr ':' '\n' | grep -v miniforge3 | tr '\n' ':' | sed 's/:$//')
+export PATH=$(echo "$PATH" | tr ':' '\n' | grep -v -E 'miniforge3|anaconda|miniconda' | tr '\n' ':' | sed 's/:$//')
 unset CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_EXE CONDA_PYTHON_EXE CONDA_SHLVL 2>/dev/null || true
 
-cd /home/dragonx/tetheria/aero-open-ros2
-source /opt/ros/humble/setup.bash
-source install/setup.bash
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+ROS_WS="${ROS_WS:-$REPO_ROOT/ros2}"
+YAM_CAN_SERIAL="${YAM_CAN_SERIAL:-004E003C594E501820313332}"
+MAX_JOINT_VEL="${MAX_JOINT_VEL:-0.35}"
+SIM_MODE="${SIM_MODE:-false}"
+export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-15}"
 
-python3 src/gello_controller/gello_controller/yam_gello_controller.py
+source /opt/ros/humble/setup.bash
+source "$ROS_WS/install/setup.bash"
+[ "${USE_CYCLONEDDS:-0}" = "1" ] && [ -f "$HOME/tetheria/commands/ros2_dds_env.sh" ] && source "$HOME/tetheria/commands/ros2_dds_env.sh"
+
+echo "Starting yam_safe_controller (serial=$YAM_CAN_SERIAL, max_joint_vel=$MAX_JOINT_VEL rad/s, sim_mode=$SIM_MODE)"
+exec ros2 run robot_arms yam_safe_controller \
+  --ros-args \
+  -p can_serial:="$YAM_CAN_SERIAL" \
+  -p max_joint_vel:="$MAX_JOINT_VEL" \
+  -p sim_mode:="$SIM_MODE"

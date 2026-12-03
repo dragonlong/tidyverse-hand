@@ -1,0 +1,306 @@
+"""MuJoCo-backed 3D self-collision, joint-limit, and floor-clearance guard for Dragonbot.
+
+Validates single arm+hand configurations and interpolated joint-space paths BEFORE
+commands are applied in simulation or forwarded to the physical YAM arm / Aero Hand.
+
+Checks enforced:
+  1. YAM 6-DOF joint limits with configurable soft safety margin.
+  2. Full 3D convex mesh self-collision between:
+       - YAM links (link_1..link_6, wrist_adapter) <-> TidyBot2 chassis/bumper/top_plate
+       - Aero Hand (palm + all finger links) <-> TidyBot2 chassis/bumper/top_plate
+       - Aero Hand <-> YAM base / upper links (link_1..link_4)
+       - Non-adjacent YAM links <-> each other
+       - Arm/hand <-> base_cam keep-out box above the front camera
+  3. Minimum floor height clearance (default 25 mm during calibration; adjustable for floor pickup).
+  4. Swept-path validation (0.05 rad substeps) so mid-trajectory swings cannot clip the base.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+import mujoco
+import numpy as np
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_DRAGONBOT_XML = _REPO_ROOT / "simulation" / "dragonbot" / "dragonbot.xml"
+
+# YAM v1 joint ranges (rad) from yam.xml / dragonbot.xml
+YAM_JOINT_LOW = np.array([-2.61799, 0.0, 0.0, -1.69297, -1.5708, -2.0944], dtype=np.float64)
+YAM_JOINT_HIGH = np.array([3.14159, 3.66519, 3.14159, 1.5708, 1.5708, 2.0944], dtype=np.float64)
+
+# Default safe park / zero-joint home pose
+YAM_HOME_Q = np.zeros(6, dtype=np.float64)
+
+# Adjacent body pairs whose links share a joint or mechanical mount and are exempt
+_EXEMPT_BODY_PAIRS: set[frozenset[str]] = {
+    frozenset({"base_link", "yam_mount"}),
+    frozenset({"base_link", "link_1"}),
+    frozenset({"yam_mount", "link_1"}),
+    frozenset({"yam_mount", "link_2"}),
+    frozenset({"link_1", "link_2"}),
+    frozenset({"link_2", "link_3"}),
+    frozenset({"link_3", "link_4"}),
+    frozenset({"link_4", "link_5"}),
+    frozenset({"link_5", "link_6"}),
+    frozenset({"link_5", "hand_palm"}),
+    frozenset({"link_6", "hand_palm"}),
+}
+
+# 2-hop YAM link pairs whose mechanical geometry sits ~10-12 mm apart even in normal poses
+_TWO_HOP_ARM_PAIRS: set[frozenset[str]] = {
+    frozenset({"link_2", "link_4"}),
+    frozenset({"link_3", "link_5"}),
+    frozenset({"link_4", "link_6"}),
+}
+
+
+@dataclass
+class CollisionCheckResult:
+  safe: bool
+  min_clearance_m: float
+  violation: str = ""
+  offending_pair: tuple[str, str] | None = None
+  clamped_q: np.ndarray | None = None
+
+
+class DragonbotCollisionGuard:
+  """Real-time kinematic self-collision and workspace guard using dragonbot.xml."""
+
+  def __init__(
+      self,
+      xml_path: str | Path = _DRAGONBOT_XML,
+      self_margin_m: float = 0.015,
+      floor_clearance_m: float = 0.025,
+      joint_margin_rad: float = 0.02,
+  ) -> None:
+    self.self_margin_m = float(self_margin_m)
+    self.floor_clearance_m = float(floor_clearance_m)
+    self.joint_margin_rad = float(joint_margin_rad)
+
+    spec = mujoco.MjSpec.from_file(str(xml_path))
+    # Add a ground plane at z=0 for floor-clearance enforcement
+    floor = spec.worldbody.add_geom()
+    floor.name = "guard_floor"
+    floor.type = mujoco.mjtGeom.mjGEOM_PLANE
+    floor.size = [0.0, 0.0, 0.05]
+    floor.pos = [0.0, 0.0, 0.0]
+    floor.contype = 1
+    floor.conaffinity = 1
+
+    self.model = spec.compile()
+    self.data = mujoco.MjData(self.model)
+
+    # Precompute geom metadata for fast contact filtering
+    self._arm_geom_ids: set[int] = set()
+    self._hand_geom_ids: set[int] = set()
+    self._base_geom_ids: set[int] = set()
+    self._floor_geom_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "guard_floor")
+    self._geom_body_names: list[str] = []
+    self._geom_names: list[str] = []
+
+    for g in range(self.model.ngeom):
+      gname = self.model.geom(g).name or f"geom_{g}"
+      bname = self.model.body(self.model.geom_bodyid[g]).name or f"body_{self.model.geom_bodyid[g]}"
+      self._geom_names.append(gname)
+      self._geom_body_names.append(bname)
+      if self.model.geom_contype[g] == 0 and self.model.geom_conaffinity[g] == 0:
+        continue
+      if bname.startswith("hand_"):
+        self._hand_geom_ids.add(g)
+      elif bname.startswith("link_") or bname == "yam_mount":
+        self._arm_geom_ids.add(g)
+      elif bname == "base_link":
+        self._base_geom_ids.add(g)
+
+    # Soft joint limits (keep slightly inside mechanical hard stops; allow exact 0.0 home)
+    self.j_low = np.where(
+        YAM_JOINT_LOW == 0.0,
+        0.0,
+        YAM_JOINT_LOW + self.joint_margin_rad,
+    )
+    self.j_high = YAM_JOINT_HIGH - self.joint_margin_rad
+
+    # Set contact detection margin to catch near-collisions up to max(self_margin, floor_clearance)
+    self._update_geom_margins()
+
+  def _update_geom_margins(self) -> None:
+    halo = max(self.self_margin_m, self.floor_clearance_m) + 0.015
+    for g in range(self.model.ngeom):
+      if self.model.geom_contype[g] != 0 or self.model.geom_conaffinity[g] != 0:
+        self.model.geom_margin[g] = halo
+
+  def set_margins(self, self_margin_m: float | None = None, floor_clearance_m: float | None = None) -> None:
+    if self_margin_m is not None:
+      self.self_margin_m = max(0.0, float(self_margin_m))
+    if floor_clearance_m is not None:
+      self.floor_clearance_m = max(0.0, float(floor_clearance_m))
+    self._update_geom_margins()
+
+  def clamp_joints(self, q_arm: np.ndarray) -> np.ndarray:
+    return np.clip(np.asarray(q_arm, dtype=np.float64), self.j_low, self.j_high)
+
+  def _is_monitored_pair(self, g1: int, g2: int) -> tuple[bool, float]:
+    """Returns (should_check, required_clearance_m) for a contact geom pair."""
+    b1 = self._geom_body_names[g1]
+    b2 = self._geom_body_names[g2]
+
+    # Ignore floor <-> base_link (the robot base sits on the floor!)
+    if self._floor_geom_id in (g1, g2):
+      other = g2 if g1 == self._floor_geom_id else g1
+      if other in self._arm_geom_ids or other in self._hand_geom_ids:
+        return True, self.floor_clearance_m
+      return False, 0.0
+
+    # Ignore intra-base and intra-hand contacts (fingers are allowed to touch during grasps)
+    if g1 in self._base_geom_ids and g2 in self._base_geom_ids:
+      return False, 0.0
+    if g1 in self._hand_geom_ids and g2 in self._hand_geom_ids:
+      return False, 0.0
+
+    # Ignore mechanically adjacent bodies
+    pair = frozenset({b1, b2})
+    if pair in _EXEMPT_BODY_PAIRS:
+      return False, 0.0
+
+    # 2-hop arm links sit ~10-12 mm apart natively; guard against actual contact (< 4 mm)
+    if pair in _TWO_HOP_ARM_PAIRS:
+      return True, min(0.004, self.self_margin_m)
+
+    # Monitor arm/hand <-> base, hand <-> arm, distant arm <-> arm with full safety margin
+    return True, self.self_margin_m
+
+  def check_pose(
+      self,
+      q_arm: np.ndarray,
+      q_hand: np.ndarray | None = None,
+  ) -> CollisionCheckResult:
+    """Checks joint limits, 3D self-collision, and floor clearance at a single pose."""
+    q_arr = np.asarray(q_arm, dtype=np.float64)
+    if q_arr.shape != (6,) or not np.all(np.isfinite(q_arr)):
+      return CollisionCheckResult(
+          safe=False,
+          min_clearance_m=-1.0,
+          violation="Invalid/NaN 6-DOF arm joint vector",
+          clamped_q=YAM_HOME_Q.copy(),
+      )
+
+    # Check hard mechanical limits (allow tiny 1e-4 numerical tolerance)
+    if np.any(q_arr < YAM_JOINT_LOW - 1e-4) or np.any(q_arr > YAM_JOINT_HIGH + 1e-4):
+      bad = [
+          f"joint{i + 1}={q_arr[i]:.3f} (range [{YAM_JOINT_LOW[i]:.2f}, {YAM_JOINT_HIGH[i]:.2f}])"
+          for i in range(6)
+          if q_arr[i] < YAM_JOINT_LOW[i] - 1e-4 or q_arr[i] > YAM_JOINT_HIGH[i] + 1e-4
+      ]
+      return CollisionCheckResult(
+          safe=False,
+          min_clearance_m=-1.0,
+          violation="Joint limit exceeded: " + ", ".join(bad),
+          clamped_q=self.clamp_joints(q_arr),
+      )
+
+    q_clamped = self.clamp_joints(q_arr)
+    self.data.qpos[:] = 0.0
+    self.data.qpos[3:9] = q_clamped
+    if q_hand is not None and len(q_hand) == 16:
+      self.data.qpos[9:25] = np.asarray(q_hand, dtype=np.float64)
+
+    mujoco.mj_kinematics(self.model, self.data)
+    mujoco.mj_collision(self.model, self.data)
+
+    min_clearance = 1.0  # saturated upper bound (1.0 m) when far from obstacles
+    worst_pair: tuple[str, str] | None = None
+    worst_violation = ""
+
+    for c in range(self.data.ncon):
+      con = self.data.contact[c]
+      g1, g2 = int(con.geom1), int(con.geom2)
+      monitored, req_clear = self._is_monitored_pair(g1, g2)
+      if not monitored:
+        continue
+
+      dist = float(con.dist)
+      if dist < min_clearance:
+        min_clearance = dist
+        if dist < req_clear:
+          n1 = self._geom_names[g1]
+          n2 = self._geom_names[g2]
+          worst_pair = (n1, n2)
+          kind = "Floor clearance" if self._floor_geom_id in (g1, g2) else "Self-collision"
+          worst_violation = (
+              f"{kind}: {n1} <-> {n2} "
+              f"(dist={dist * 1000.0:.1f} mm < min {req_clear * 1000.0:.0f} mm)"
+          )
+
+    if worst_pair is not None:
+      return CollisionCheckResult(
+          safe=False,
+          min_clearance_m=min_clearance,
+          violation=worst_violation,
+          offending_pair=worst_pair,
+          clamped_q=q_clamped,
+      )
+
+    return CollisionCheckResult(
+        safe=True,
+        min_clearance_m=min_clearance,
+        violation="",
+        offending_pair=None,
+        clamped_q=q_clamped,
+    )
+
+  def check_path(
+      self,
+      q_start: np.ndarray,
+      q_end: np.ndarray,
+      q_hand: np.ndarray | None = None,
+      step_rad: float = 0.05,
+  ) -> CollisionCheckResult:
+    """Validates every interpolated substep along q_start -> q_end."""
+    qs = np.asarray(q_start, dtype=np.float64)
+    qe = np.asarray(q_end, dtype=np.float64)
+    max_delta = float(np.max(np.abs(qe - qs)))
+    n_steps = max(1, int(np.ceil(max_delta / max(step_rad, 1e-3))))
+
+    min_clear = 1.0
+    for k in range(1, n_steps + 1):
+      alpha = k / n_steps
+      qk = qs + alpha * (qe - qs)
+      res = self.check_pose(qk, q_hand=q_hand)
+      min_clear = min(min_clear, res.min_clearance_m)
+      if not res.safe:
+        res.violation = f"Path blocked at {int(alpha * 100)}%: {res.violation}"
+        return res
+
+    return CollisionCheckResult(
+        safe=True,
+        min_clearance_m=min_clear,
+        clamped_q=self.clamp_joints(qe),
+    )
+
+  def project_safe_target(
+      self,
+      q_cur: np.ndarray,
+      q_des: np.ndarray,
+      q_hand: np.ndarray | None = None,
+      step_rad: float = 0.05,
+  ) -> tuple[np.ndarray, CollisionCheckResult]:
+    """Returns q_des if the full path is safe, else the furthest safe point along q_cur -> q_des."""
+    qs = self.clamp_joints(q_cur)
+    qe = self.clamp_joints(q_des)
+    full = self.check_path(qs, qe, q_hand=q_hand, step_rad=step_rad)
+    if full.safe:
+      return qe, full
+
+    # Binary search for largest safe fraction along segment
+    lo, hi = 0.0, 1.0
+    best_q = qs.copy()
+    for _ in range(7):
+      mid = 0.5 * (lo + hi)
+      q_mid = qs + mid * (qe - qs)
+      if self.check_path(qs, q_mid, q_hand=q_hand, step_rad=step_rad).safe:
+        lo = mid
+        best_q = q_mid
+      else:
+        hi = mid
+    return best_q, full

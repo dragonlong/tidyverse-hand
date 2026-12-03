@@ -88,9 +88,9 @@ _HAND_JOINT_BASE_NAMES: list[str] = [
 
 _HAND_JOINT_NAMES: list[str] = [f"hand_{n}" for n in _HAND_JOINT_BASE_NAMES]
 
-_DEFAULT_SCENE = (
-    "/home/dragonx/tetheria/tidyverse-hand"
-    "/models/yam_with_hand/scene_yam_with_hand.xml"
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+_DEFAULT_SCENE = str(
+    _REPO_ROOT / "simulation" / "yam_with_hand" / "scene_yam_with_hand.xml"
 )
 
 
@@ -188,8 +188,16 @@ class YamHandMujocoViewer(Node):
                 f"Expected ≥6 arm positions, got {len(positions)}"
             )
             return
+        if msg.name and len(msg.name) == len(positions):
+            by_name = {n.replace("_", ""): p for n, p in zip(msg.name, positions)}
+            if all(n in by_name for n in _ARM_JOINT_NAMES):
+                ordered = [by_name[n] for n in _ARM_JOINT_NAMES]
+            else:
+                ordered = positions[:6]
+        else:
+            ordered = positions[:6]
         with self._lock:
-            self._arm_joints = positions[:6]
+            self._arm_joints = ordered
             self._arm_frame_count += 1
 
     def _hand_cb(self, msg: JointControl) -> None:

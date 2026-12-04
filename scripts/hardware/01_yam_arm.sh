@@ -12,7 +12,7 @@
 #   MAX_JOINT_VEL=0.40    (rad/s, cap 0.75)
 #   SIM_MODE=false        (set true to dry-run without CAN hardware)
 # ──────────────────────────────────────────────────────────────────────────────
-set -euo pipefail
+set -eo pipefail
 
 # Drop conda env if active — use system Python for ROS 2
 export PATH=$(echo "$PATH" | tr ':' '\n' | grep -v -E 'miniforge3|anaconda|miniconda' | tr '\n' ':' | sed 's/:$//')

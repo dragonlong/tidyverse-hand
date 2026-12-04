@@ -68,9 +68,10 @@ if [ -n "$BASE_CUR" ]; then
   if [ "$BASE_CUR" != "can0" ]; then
     ip link set "$BASE_CUR" name can0
   fi
-  ip link set can0 type can bitrate 1000000
+  # CTR CANivore Phoenix 6 uses CAN-FD (mtu 72, 1 Mbps nominal / 2 Mbps data)
+  ip link set can0 type can bitrate 1000000 dbitrate 2000000 fd on
   ip link set can0 up
-  echo "[OK] TidyBot2 Base (CANivore) -> can0 UP @ 1 Mbps"
+  echo "[OK] TidyBot2 Base (CANivore) -> can0 UP @ CAN-FD 1M/2M"
 fi
 
 if [ -n "$YAM_CUR" ]; then

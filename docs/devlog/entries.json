@@ -1,0 +1,140 @@
+{
+  "project": "Dragonbot v0.2 — TidyVerse",
+  "last_updated": "2026-12-03",
+  "robot_host": "dragonx@dragonx-MINI-S.local",
+  "ros_domain_id": 15,
+  "roadmap": [
+    {
+      "id": "stage0",
+      "phase": "Bring-Up",
+      "title": "Stage 0: Serial-Locked CAN + Passive Read-Only Check",
+      "status": "done",
+      "date": "2026-12-03",
+      "notes": "can0 (CAN-FD mtu 72) & can_yam (1M) locked by USB serial; 6 YAM motors + 8 TalonFX (12.12V) + 4 CANcoders + Aero Hand all verified OK."
+    },
+    {
+      "id": "stage1",
+      "phase": "Bring-Up",
+      "title": "Stage 1: Aero Hand Smooth Tracking & Stall Guard",
+      "status": "done",
+      "date": "2026-12-03",
+      "notes": "Fixed 8000 mA tug-of-war & vibration; 20 Hz polling, on-change publish, smooth slew, peak 494 mA, 0 UART errors."
+    },
+    {
+      "id": "stage2",
+      "phase": "Bring-Up",
+      "title": "Stage 2: YAM 6-DOF Arm Signs, Wrist Mount & Collision Guard",
+      "status": "done",
+      "date": "2026-12-03",
+      "notes": "All 6 joint signs & wrist orientation match dragonbot.xml 1-to-1; dual 3D self-collision guard + drop-proof park verified."
+    },
+    {
+      "id": "stage3",
+      "phase": "Bring-Up",
+      "title": "Stage 3: TidyBot2 Base CAN-FD + MacBook SpaceMouse Teleop",
+      "status": "done",
+      "date": "2026-12-03",
+      "notes": "Holonomic vx/vy/wz live from SpaceMouse Wireless BT with L-Btn Deadman, R-Btn E-STOP & 0.25s auto-neutral."
+    },
+    {
+      "id": "task1",
+      "phase": "Next Calibration",
+      "title": "Task 1: Base Straight-Line Drift & Caster Magnet Offsets",
+      "status": "next",
+      "date": "TBD",
+      "notes": "Re-zero ENCODER_MAGNET_OFFSETS (# TODO in constants.py) with straightedge jig + 1.5 m tape straight-line & odometry scale check."
+    },
+    {
+      "id": "task2",
+      "phase": "Next Calibration",
+      "title": "Task 2: YAM Arm Base Extrinsics (T_base_yam) & Floor Height",
+      "status": "todo",
+      "date": "TBD",
+      "notes": "Measure + touch-probe/AprilTag solve exact yam_mount (x,y,z,rpy) relative to TidyBot2 center and update dragonbot.xml."
+    },
+    {
+      "id": "task3",
+      "phase": "Next Calibration",
+      "title": "Task 3: 4-Camera Intrinsics & Extrinsics (T_base_cam0..3)",
+      "status": "todo",
+      "date": "TBD",
+      "notes": "Lock 4 cameras by serial, ChArUco intrinsics (<0.5 px RMS), wrist AX=XB + 3 fixed base transforms, MuJoCo overlay check."
+    },
+    {
+      "id": "task4",
+      "phase": "Manipulation",
+      "title": "Task 4: Real Manipulation Tasks (Garage Sim -> Real World)",
+      "status": "todo",
+      "date": "TBD",
+      "notes": "Transfer calibrated shoe-tidying & whole-body manipulation from Garage Digital Twin (Opt 0 center arena) to real garage."
+    }
+  ],
+  "calibration_params": [
+    { "name": "YAM CAN Interface", "value": "can_yam (serial 004E003C594E501820313332, 1 Mbps)", "status": "verified", "updated": "2026-12-03" },
+    { "name": "Base CAN Interface", "value": "can0 (CANivore DragonDrive, CAN-FD 1M/2M, mtu 72)", "status": "verified", "updated": "2026-12-03" },
+    { "name": "Aero Hand Port", "value": "/dev/serial/by-id/usb-Espressif_..._10:20:BA:05:57:6C-if00 (20 Hz)", "status": "verified", "updated": "2026-12-03" },
+    { "name": "Hand Mounting (dragonbot.xml)", "value": "wrist_adapter=35mm, aero_hand_mount=(0,0,0.046) quat=(0,0,0,1)", "status": "verified", "updated": "2026-12-03" },
+    { "name": "ENCODER_MAGNET_OFFSETS", "value": "[1733, -986, 1860, 1443] / 4096 (# TODO — slight drift)", "status": "needs_calib", "updated": "2026-12-03" },
+    { "name": "YAM Mount (T_base_yam)", "value": "pos=(0.06, 0.00, 0.275) m (photo estimate)", "status": "needs_calib", "updated": "2026-12-03" },
+    { "name": "4 Cameras (T_base_cam0..3)", "value": "Not calibrated yet (target: config/cameras.yaml)", "status": "pending", "updated": "2026-12-03" }
+  ],
+  "devlog": [
+    {
+      "date": "2026-12-03",
+      "title": "Full-Stack Hardware Bring-Up, Aero Hand 8A Fix, CAN-FD Base & Studio UI",
+      "file": "devlog/2026-12-03_hardware_bringup.md",
+      "tags": ["bringup", "aero-hand", "yam-arm", "tidybot2", "mujoco-studio"],
+      "highlights": [
+        "Verified all 3 hardware stages live from MacBook MuJoCo Studio + SpaceMouse Wireless BT.",
+        "Diagnosed & fixed Aero Hand ~8000 mA spikes & vibration (instant 850 mA auto-open fight loop + 50 Hz UART saturation -> smooth <500 mA peak, 0 errors).",
+        "Switched can0 to CAN-FD (mtu 72); verified 8 TalonFX (12.12V, 19-21C) & 4 CANcoders OK.",
+        "Added active/inactive opacity + color highlights and click flash to Studio controller panel.",
+        "Built one-click start/preflight/drop-proof stop scripts and verified knowledge base."
+      ]
+    }
+  ],
+  "lessons": [
+    {
+      "date": "2026-12-03",
+      "subsystem": "Aero Hand",
+      "symptom": "Finger vibrating & ~8000 mA current spikes",
+      "cause": "Instant 850 mA auto-open guard tripped on normal 20 ms servo startup pulse and fought 30 Hz commands in reverse",
+      "fix": "Sustained-stall debounce (1500 mA/0.8s, 4500 mA/0.35s) + latch open once + on-change 20 Hz publish + slider slew limit"
+    },
+    {
+      "date": "2026-12-03",
+      "subsystem": "TidyBot2 Base",
+      "symptom": "Phoenix 6 RX_TIMEOUT (0.00V) despite CAN traffic",
+      "cause": "can0 brought up in classic CAN (mtu 16) instead of CAN-FD (mtu 72)",
+      "fix": "bitrate 1000000 dbitrate 2000000 fd on in setup_can_by_serial.sh + mtu check in 04_mobile_base.sh"
+    },
+    {
+      "date": "2026-12-03",
+      "subsystem": "CAN Bus Safety",
+      "symptom": "can0 / can1 ambiguity between Base and YAM Arm",
+      "cause": "Linux assigns CAN numbers by USB enumeration order",
+      "fix": "Serial-locked udev rule + setup_can_by_serial.sh + yam_safe_controller refuses VID 29ca"
+    },
+    {
+      "date": "2026-12-03",
+      "subsystem": "ROS2 Scripts",
+      "symptom": "AMENT_TRACE_SETUP_FILES: unbound variable",
+      "cause": "set -euo pipefail (-u) incompatible with /opt/ros/humble/setup.bash",
+      "fix": "Use set -eo pipefail in all ROS2 hardware scripts"
+    },
+    {
+      "date": "2026-12-03",
+      "subsystem": "Studio UI",
+      "symptom": "Unclear whether mode/preset buttons were selected or clicked",
+      "cause": "Uniform ImGui button style with no opacity/selection state",
+      "fix": "Dim unselected toggles to 0.45 alpha, brighten selected (1.0 alpha + *), add 0.35s cyan click flash"
+    },
+    {
+      "date": "2026-12-03",
+      "subsystem": "TidyBot2 Base",
+      "symptom": "Slight straight-line driving drift (Open — Task 1)",
+      "cause": "ENCODER_MAGNET_OFFSETS still marked # TODO in ~/tidybot2/constants.py",
+      "fix": "Next session: align all 4 casters with straightedge jig + re-zero offsets + 1.5 m tape check"
+    }
+  ]
+}

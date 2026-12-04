@@ -47,8 +47,9 @@ ARM_PRESETS = {
 }
 
 # Aero Hand slider presets: [thumb_abd, thumb_flex, index, middle, ring, pinky] in [0, 1]
+# Open keeps thumb_abd slightly off 0.0 (~10 deg) to avoid pressing the 0-deg mechanical stop.
 HAND_SLIDER_PRESETS = {
-    "open":     [0.00, 0.00, 0.00, 0.00, 0.00, 0.00],
+    "open":     [0.12, 0.00, 0.00, 0.00, 0.00, 0.00],
     "pregrasp": [0.85, 0.00, 0.00, 0.00, 0.00, 0.00],
     "pinch":    [0.90, 0.72, 0.78, 0.15, 0.10, 0.10],
     "grasp":    [0.95, 0.80, 0.85, 0.85, 0.85, 0.85],
@@ -151,6 +152,8 @@ class SimPlugin(plugin.SimPlugin):
 
   hand_preset: str = "open"
   hand_sliders: list[float] = HAND_SLIDER_PRESETS["open"].copy()
+  hand_sliders_cmd: np.ndarray = np.array(HAND_SLIDER_PRESETS["open"], dtype=np.float64)
+  _hand_curr_ema: np.ndarray = np.zeros(7, dtype=np.float64)
   base_pose_cmd: np.ndarray = np.zeros(3, dtype=np.float64)
   base_jog_vel: np.ndarray = np.zeros(3, dtype=np.float64)
   base_active_cmd_vel: np.ndarray = np.zeros(3, dtype=np.float64)
@@ -207,13 +210,15 @@ class SimPlugin(plugin.SimPlugin):
     mujoco.mj_resetData(event.model, event.data)
     self.q_target = YAM_HOME_Q.copy()
     self.q_cmd = YAM_HOME_Q.copy()
+    self.hand_sliders_cmd = np.asarray(self.hand_sliders, dtype=np.float64)
+    self._hand_curr_ema = np.zeros(7, dtype=np.float64)
     self.base_pose_cmd = np.zeros(3, dtype=np.float64)
     self.base_jog_vel = np.zeros(3, dtype=np.float64)
     event.data.qpos[0:3] = self.base_pose_cmd
     event.data.qpos[3:9] = self.q_cmd
     event.data.ctrl[0:3] = self.base_pose_cmd
     event.data.ctrl[3:9] = self.q_cmd
-    event.data.ctrl[9:16] = _sliders_to_hand_ctrl(self.hand_sliders)
+    event.data.ctrl[9:16] = _sliders_to_hand_ctrl(self.hand_sliders_cmd.tolist())
     mujoco.mj_forward(event.model, event.data)
     self._sync_ee_from_q(self.q_cmd)
     self._update_mocap(event.data)
@@ -462,10 +467,17 @@ class SimPlugin(plugin.SimPlugin):
     self.base_pose_cmd[1] += (bv[0] * s + bv[1] * c) * dt
     self.base_pose_cmd[2] = (th + bv[2] * dt + math.pi) % (2.0 * math.pi) - math.pi
 
-    # 3. Apply commands to MuJoCo actuators
+    # 3. Smoothly slew-rate limit Aero Hand sliders so presets glide gently on hardware
+    h_target = np.asarray(self.hand_sliders, dtype=np.float64)
+    max_h_step = (1.1 if armed else 3.0) * dt
+    self.hand_sliders_cmd = self.hand_sliders_cmd + np.clip(
+        h_target - self.hand_sliders_cmd, -max_h_step, max_h_step
+    )
+
+    # 4. Apply commands to MuJoCo actuators
     event.data.ctrl[0:3] = self.base_pose_cmd
     event.data.ctrl[3:9] = self.q_cmd
-    event.data.ctrl[9:16] = _sliders_to_hand_ctrl(self.hand_sliders)
+    event.data.ctrl[9:16] = _sliders_to_hand_ctrl(self.hand_sliders_cmd.tolist())
     self._update_mocap(event.data)
 
   @messages.handler
@@ -510,7 +522,13 @@ class SimPlugin(plugin.SimPlugin):
     has_real_hand = bool(
         telem is not None and telem.hand_currents_ma is not None and 0.0 <= telem.hand_age_s < 2.0
     )
-    max_ma = max((abs(c) for c in telem.hand_currents_ma), default=0.0) if has_real_hand else 0.0
+    if has_real_hand and len(telem.hand_currents_ma) == 7:
+      raw_abs = np.abs(np.asarray(telem.hand_currents_ma, dtype=np.float64))
+      # 0.25s EMA smooths single-frame 20ms Feetech acceleration transients while preserving sustained load
+      self._hand_curr_ema = 0.80 * self._hand_curr_ema + 0.20 * raw_abs
+      max_ma = float(np.max(self._hand_curr_ema))
+    else:
+      max_ma = 0.0
     max_temp = max(telem.hand_temps_c, default=0.0) if (has_real_hand and telem.hand_temps_c) else 0.0
 
     sm = self.spacemouse.get_state() if self.spacemouse is not None else None

@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 import sys
+import time
 
 from mujoco.studio import messages
 from mujoco.studio import plugin
@@ -37,6 +38,78 @@ _HAND_SLIDER_LABELS = [
     "Pinky",
 ]
 
+_ARM_PRESET_Q = {
+    "home":    [0.0, 0.00, 0.00,  0.00, 0.0, 0.0],
+    "ready":   [0.0, 0.80, 1.20, -0.40, 0.0, 0.0],
+    "forward": [0.0, 1.45, 1.25,  0.20, 0.0, 0.0],
+    "floor":   [0.0, 2.35, 1.15,  0.45, 0.0, 0.0],
+}
+
+
+def _colored_text(text: str, rgba: tuple[float, float, float, float]) -> None:
+  imgui.PushStyleColor(imgui.Col.Text, imgui.Vec4(*rgba))
+  try:
+    imgui.TextUnformatted(text)
+  finally:
+    imgui.PopStyleColor(1)
+
+
+def _toggle_button(
+    label: str,
+    widget_id: str,
+    selected: bool,
+    active_rgb: tuple[float, float, float] = (0.16, 0.52, 0.86),
+) -> bool:
+  """Selectable toggle button: bright opaque when selected, dimmed (0.45 alpha) when unselected."""
+  r, g, b = active_rgb if selected else (0.30, 0.33, 0.38)
+  alpha = 1.0 if selected else 0.45
+  display = f"* {label}###{widget_id}" if selected else f"{label}###{widget_id}"
+  imgui.PushStyleVar(imgui.StyleVar.Alpha, alpha)
+  imgui.PushStyleColor(imgui.Col.Button, imgui.Vec4(r, g, b, 1.0))
+  imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.Vec4(min(1.0, r + 0.12), min(1.0, g + 0.12), min(1.0, b + 0.12), 1.0))
+  imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.Vec4(max(0.0, r - 0.08), max(0.0, g - 0.08), max(0.0, b - 0.08), 1.0))
+  try:
+    return bool(imgui.Button(display))
+  finally:
+    imgui.PopStyleColor(3)
+    imgui.PopStyleVar(1)
+
+
+def _action_button(
+    label: str,
+    widget_id: str,
+    click_ts: dict[str, float],
+    base_rgb: tuple[float, float, float] = (0.26, 0.34, 0.44),
+    alpha: float = 0.90,
+    flash_s: float = 0.35,
+) -> bool:
+  """One-shot action button that visibly flashes bright cyan/opaque on click."""
+  now = time.monotonic()
+  flashing = (now - click_ts.get(widget_id, -10.0)) < flash_s
+  r, g, b = (0.20, 0.72, 0.90) if flashing else base_rgb
+  a = 1.0 if flashing else alpha
+  imgui.PushStyleVar(imgui.StyleVar.Alpha, a)
+  imgui.PushStyleColor(imgui.Col.Button, imgui.Vec4(r, g, b, 1.0))
+  imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.Vec4(min(1.0, r + 0.12), min(1.0, g + 0.12), min(1.0, b + 0.12), 1.0))
+  imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.Vec4(0.18, 0.78, 0.95, 1.0))
+  try:
+    pressed = bool(imgui.Button(f"{label}###{widget_id}"))
+  finally:
+    imgui.PopStyleColor(3)
+    imgui.PopStyleVar(1)
+  if pressed:
+    click_ts[widget_id] = now
+  return pressed
+
+
+def _match_arm_preset(q: list[float]) -> str:
+  if len(q) != 6:
+    return ""
+  for key, pq in _ARM_PRESET_Q.items():
+    if max(abs(a - b) for a, b in zip(q, pq)) < 0.035:
+      return key
+  return ""
+
 
 class ViewerPlugin(plugin.ViewerPlugin):
   """Interactive calibration, arm/hand control, self-collision HUD, and Robot-PC sync panel."""
@@ -48,13 +121,14 @@ class ViewerPlugin(plugin.ViewerPlugin):
   ui_q_deg: list[float] = [0.0] * 6
   ui_ee_pos: list[float] = [0.20, 0.0, 0.55]
   ui_ee_rpy: list[float] = [0.0, 0.0, 0.0]
-  ui_hand: list[float] = [0.0] * 6
+  ui_hand: list[float] = [0.12, 0.0, 0.0, 0.0, 0.0, 0.0]
   ui_base: list[float] = [0.0, 0.0, 0.0]
   ui_sm_enabled: bool = True
   ui_sm_deadman: bool = True
   ui_sm_max_xy: float = 0.20
   ui_sm_max_wz: float = 0.60
   _initialized_from_sim: bool = False
+  _click_ts: dict[str, float] = {}
 
   @messages.handler
   def on_snapshot(self, snapshot: user_messages.TwinSnapshot) -> None:
@@ -88,60 +162,71 @@ class ViewerPlugin(plugin.ViewerPlugin):
 
       # ── 1. Safety & Robot-PC Bridge Header ────────────────────────────────
       if s.bridge_estop:
-        mode_str = "E-STOP ACTIVE (HOLDING)"
+        mode_str, mode_col = "E-STOP ACTIVE (HOLDING)", (1.0, 0.30, 0.30, 1.0)
       elif not s.collision_safe:
-        mode_str = "COLLISION GUARD BLOCKED"
+        mode_str, mode_col = "COLLISION GUARD BLOCKED", (1.0, 0.35, 0.30, 1.0)
       elif s.bridge_armed:
-        mode_str = f"ARMED LIVE SYNC ({s.bridge_latency_ms:.0f} ms)"
+        mode_str, mode_col = f"ARMED LIVE SYNC ({s.bridge_latency_ms:.0f} ms)", (1.0, 0.68, 0.18, 1.0)
       elif s.bridge_connected:
-        mode_str = f"CONNECTED — PREVIEW ONLY ({s.bridge_latency_ms:.0f} ms)"
+        mode_str, mode_col = f"CONNECTED — PREVIEW ONLY ({s.bridge_latency_ms:.0f} ms)", (0.35, 0.90, 0.50, 1.0)
       else:
-        mode_str = "OFFLINE — SIM PREVIEW ONLY"
+        mode_str, mode_col = "OFFLINE — SIM PREVIEW ONLY", (0.72, 0.75, 0.80, 1.0)
 
-      imgui.TextUnformatted(f"State: {mode_str}")
+      _colored_text(f"State: {mode_str}", mode_col)
       if s.bridge_fault:
-        imgui.TextUnformatted(f"Alert: {s.bridge_fault}")
+        _colored_text(f"Alert: {s.bridge_fault}", (1.0, 0.45, 0.35, 1.0))
 
-      if imgui.Button("Connect/Retry##bridge"):
+      if _action_button("Connect/Retry", "bridge_connect", self._click_ts, (0.24, 0.36, 0.48)):
         self.viewer.send_to_sim(user_messages.BridgeAction(action="connect"))
       imgui.SameLine()
-      if imgui.Button("Sync Twin <- Real##bridge"):
+      if _action_button("Sync Twin <- Real", "bridge_sync", self._click_ts, (0.20, 0.45, 0.58)):
         self.viewer.send_to_sim(user_messages.BridgeAction(action="sync_from_real"))
         self._initialized_from_sim = False
       imgui.SameLine()
-      if imgui.Button("SAFE PARK [0..0]##bridge"):
+      if _action_button("SAFE PARK [0..0]", "bridge_park", self._click_ts, (0.20, 0.48, 0.38)):
         self.ui_base = [0.0, 0.0, 0.0]
         self.viewer.send_to_sim(user_messages.BridgeAction(action="park"))
         self._initialized_from_sim = False
 
       if not s.bridge_armed:
-        if imgui.Button("ARM REAL ROBOT##bridge"):
+        if _action_button("ARM REAL ROBOT", "bridge_arm_toggle", self._click_ts, (0.16, 0.58, 0.28), alpha=1.0):
           self.viewer.send_to_sim(user_messages.BridgeAction(action="arm"))
       else:
-        if imgui.Button("DISARM (Preview)##bridge"):
+        if _action_button("* ARMED -> Click to DISARM", "bridge_arm_toggle", self._click_ts, (0.85, 0.46, 0.10), alpha=1.0):
           self.ui_base = [0.0, 0.0, 0.0]
           self.viewer.send_to_sim(user_messages.BridgeAction(action="disarm"))
       imgui.SameLine()
-      if imgui.Button("E-STOP / HOLD##bridge"):
+      estop_lbl = "* E-STOP ACTIVE" if s.bridge_estop else "E-STOP / HOLD"
+      if _action_button(
+          estop_lbl,
+          "bridge_estop",
+          self._click_ts,
+          (0.82, 0.16, 0.16),
+          alpha=1.0 if (s.bridge_armed or s.bridge_estop) else 0.65,
+      ):
         self.ui_base = [0.0, 0.0, 0.0]
         self.viewer.send_to_sim(user_messages.BridgeAction(action="estop"))
 
       # ── 2. Self-Collision Guard Status ────────────────────────────────────
       imgui.Separator()
       clear_str = f"{s.min_clearance_mm:.1f} mm" if s.min_clearance_mm < 500.0 else ">500 mm"
-      imgui.TextUnformatted(
+      _colored_text(
           f"Self-Collision Guard: {'CLEAR' if s.collision_safe else 'BLOCKED'} "
-          f"(min clearance: {clear_str})"
+          f"(min clearance: {clear_str})",
+          (0.40, 0.90, 0.50, 1.0) if s.collision_safe else (1.0, 0.35, 0.30, 1.0),
       )
       if not s.collision_safe:
-        imgui.TextUnformatted(f"  {s.collision_msg}")
-      if imgui.Button("Floor Margin 25mm (Calib)##flr"):
+        _colored_text(f"  {s.collision_msg}", (1.0, 0.45, 0.35, 1.0))
+
+      flr_is_25 = abs(s.floor_clearance_mm - 25.0) < 2.0
+      flr_is_5 = abs(s.floor_clearance_mm - 5.0) < 2.0
+      if _toggle_button("Floor Margin 25mm (Calib)", "flr_25", flr_is_25, (0.16, 0.52, 0.80)):
         self.viewer.send_to_sim(user_messages.SetFloorClearance(clearance_mm=25.0))
       imgui.SameLine()
-      if imgui.Button("Floor Margin 5mm (Pickup)##flr"):
+      if _toggle_button("Floor Margin 5mm (Pickup)", "flr_5", flr_is_5, (0.16, 0.52, 0.80)):
         self.viewer.send_to_sim(user_messages.SetFloorClearance(clearance_mm=5.0))
       imgui.SameLine()
-      imgui.TextUnformatted(f"[now: {s.floor_clearance_mm:.0f} mm]")
+      imgui.TextUnformatted(f"[{s.floor_clearance_mm:.0f} mm]")
 
       # ── 3. YAM Arm Control (Joint Jog OR Cartesian IK) ───────────────────
       imgui.Separator()
@@ -150,17 +235,18 @@ class ViewerPlugin(plugin.ViewerPlugin):
           f"{f'{math.degrees(s.max_arm_err_rad):.1f} deg' if s.has_real_arm else 'no real feedback'}"
       )
 
-      if imgui.Button("Mode: Joint Jog (Calib)##armmode"):
+      if _toggle_button("Mode: Joint Jog (Calib)", "armmode_joint", s.arm_mode == "joint", (0.16, 0.52, 0.86)):
         self.viewer.send_to_sim(user_messages.SetArmMode(mode="joint"))
         self._sync_local_sliders()
       imgui.SameLine()
-      if imgui.Button("Mode: Cartesian IK##armmode"):
+      if _toggle_button("Mode: Cartesian IK", "armmode_cart", s.arm_mode == "cartesian", (0.16, 0.52, 0.86)):
         self.viewer.send_to_sim(user_messages.SetArmMode(mode="cartesian"))
         self._sync_local_sliders()
 
-      # Quick safe presets
+      # Quick safe presets (active preset bright, others dimmed)
+      active_arm_preset = _match_arm_preset(s.target_arm_q)
       for lbl, key in [("Home", "home"), ("Ready", "ready"), ("Forward", "forward"), ("Floor", "floor")]:
-        if imgui.Button(f"{lbl}##preset_{key}"):
+        if _toggle_button(lbl, f"preset_{key}", active_arm_preset == key, (0.20, 0.56, 0.78)):
           self.viewer.send_to_sim(user_messages.ApplyArmPreset(preset=key))
           self._initialized_from_sim = False
         if key != "floor":
@@ -172,11 +258,11 @@ class ViewerPlugin(plugin.ViewerPlugin):
         for i in range(6):
           lo_d = math.degrees(float(YAM_JOINT_LOW[i]))
           hi_d = math.degrees(float(YAM_JOINT_HIGH[i]))
-          if imgui.Button(f"-5°##stepm_{i}"):
+          if _action_button("-5 deg", f"stepm_{i}", self._click_ts, (0.30, 0.34, 0.42), alpha=0.82, flash_s=0.25):
             self.viewer.send_to_sim(user_messages.StepArmJoint(joint_idx=i, delta_deg=-5.0))
             self._initialized_from_sim = False
           imgui.SameLine()
-          if imgui.Button(f"+5°##stepp_{i}"):
+          if _action_button("+5 deg", f"stepp_{i}", self._click_ts, (0.30, 0.34, 0.42), alpha=0.82, flash_s=0.25):
             self.viewer.send_to_sim(user_messages.StepArmJoint(joint_idx=i, delta_deg=5.0))
             self._initialized_from_sim = False
           imgui.SameLine()
@@ -214,7 +300,7 @@ class ViewerPlugin(plugin.ViewerPlugin):
       )
       imgui.TextUnformatted(f"Aero Hand (16-DOF -> /right/joint_control) | {hand_status}")
       for lbl, key in [("Open", "open"), ("Pre-Grasp", "pregrasp"), ("Pinch", "pinch"), ("Grasp", "grasp")]:
-        if imgui.Button(f"{lbl}##hp_{key}"):
+        if _toggle_button(lbl, f"hp_{key}", s.hand_preset == key, (0.16, 0.62, 0.42)):
           self.viewer.send_to_sim(user_messages.SetHandPreset(preset=key))
           self._initialized_from_sim = False
         if key != "grasp":
@@ -242,12 +328,16 @@ class ViewerPlugin(plugin.ViewerPlugin):
         if s.sm_btn_right:
           btns.append("R-ESTOP")
         btn_txt = " ".join(btns) if btns else "idle"
-        imgui.TextUnformatted(
+        sm_col = (1.0, 0.35, 0.30, 1.0) if s.sm_btn_right else (
+            (0.35, 0.92, 0.50, 1.0) if s.sm_btn_left else (0.80, 0.85, 0.90, 1.0)
+        )
+        _colored_text(
             f"Mac SpaceMouse: {s.sm_name} [{btn_txt}] | "
-            f"vx={s.sm_vel[0]:+.2f} vy={s.sm_vel[1]:+.2f} wz={s.sm_vel[2]:+.2f}"
+            f"vx={s.sm_vel[0]:+.2f} vy={s.sm_vel[1]:+.2f} wz={s.sm_vel[2]:+.2f}",
+            sm_col,
         )
       else:
-        imgui.TextUnformatted("Mac SpaceMouse: not detected (connect BT/USB)")
+        _colored_text("Mac SpaceMouse: not detected (connect BT/USB)", (0.75, 0.70, 0.55, 1.0))
 
       sm_c1, self.ui_sm_enabled = imgui.Checkbox("Enable SpaceMouse##sm_en", self.ui_sm_enabled)
       imgui.SameLine()
@@ -271,7 +361,7 @@ class ViewerPlugin(plugin.ViewerPlugin):
         self.viewer.send_to_sim(
             user_messages.SetBaseJog(vx=self.ui_base[0], vy=self.ui_base[1], wz=self.ui_base[2])
         )
-      if imgui.Button("Stop Base Jog (0,0,0)##bstop"):
+      if _action_button("Stop Base Jog (0,0,0)", "bstop", self._click_ts, (0.55, 0.24, 0.24), alpha=0.88):
         self.ui_base = [0.0, 0.0, 0.0]
         self.viewer.send_to_sim(user_messages.SetBaseJog(vx=0.0, vy=0.0, wz=0.0))
 

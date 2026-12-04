@@ -61,7 +61,8 @@ except ImportError:
   _HAS_AERO_MSGS = False
 
 YAM_JOINT_NAMES = ["joint1", "joint2", "joint3", "joint4", "joint5", "joint6"]
-HAND_OPEN_16 = [0.0] * 16
+# Keep thumb_cmc_abd ~10 deg (0.18 rad) off the 0-deg mechanical hard stop so idle current stays low.
+HAND_OPEN_16 = [0.18] + [0.0] * 15
 
 
 class DragonbotMacBridge(Node):
@@ -75,7 +76,14 @@ class DragonbotMacBridge(Node):
     self.declare_parameter("telemetry_hz", 30.0)
     self.declare_parameter("watchdog_s", 0.6)
     self.declare_parameter("max_arm_sync_err_rad", 0.12)
-    self.declare_parameter("max_hand_current_ma", 850.0)
+    # Feetech HLS3606M servos emit brief 20-40ms acceleration inrush pulses (1000-3500 mA)
+    # during normal motion; only trip on SUSTAINED stall/overload, never on a 1-frame spike.
+    self.declare_parameter("max_hand_current_ma", 1500.0)
+    self.declare_parameter("hand_overcurrent_sustain_s", 0.8)
+    self.declare_parameter("hard_hand_current_ma", 4500.0)
+    self.declare_parameter("hand_hard_sustain_s", 0.35)
+    self.declare_parameter("hand_cmd_max_hz", 20.0)
+    self.declare_parameter("hand_cmd_change_rad", 0.015)
     self.declare_parameter("max_base_vel", [0.20, 0.20, 0.60])
     # 'spacemouse_raw' matches ~/tidybot2/gamepad_teleop_spacemouse.py:
     #   base_vel_local = [-msg.linear.y * 1.0, +msg.linear.x * 1.0, -msg.angular.z * 3.14]
@@ -94,6 +102,11 @@ class DragonbotMacBridge(Node):
     self.watchdog_s = float(self.get_parameter("watchdog_s").value)
     self.max_arm_sync_err = float(self.get_parameter("max_arm_sync_err_rad").value)
     self.max_hand_current_ma = float(self.get_parameter("max_hand_current_ma").value)
+    self.hand_overcurrent_sustain_s = float(self.get_parameter("hand_overcurrent_sustain_s").value)
+    self.hard_hand_current_ma = float(self.get_parameter("hard_hand_current_ma").value)
+    self.hand_hard_sustain_s = float(self.get_parameter("hand_hard_sustain_s").value)
+    self.hand_cmd_min_dt = 1.0 / max(float(self.get_parameter("hand_cmd_max_hz").value), 1.0)
+    self.hand_cmd_change_rad = float(self.get_parameter("hand_cmd_change_rad").value)
     self.max_base_vel = np.asarray(self.get_parameter("max_base_vel").value, dtype=np.float64)
     self.base_cmd_mode = str(self.get_parameter("base_cmd_mode").value)
     self.base_sm_max = np.asarray(self.get_parameter("base_spacemouse_max_vel").value, dtype=np.float64)
@@ -134,6 +147,11 @@ class DragonbotMacBridge(Node):
     self._hand_currents: Optional[list[float]] = None
     self._hand_temps: Optional[list[float]] = None
     self._hand_ts = 0.0
+    self._hand_overcurrent_since = 0.0
+    self._hand_hard_overcurrent_since = 0.0
+    self._hand_overload_latched = False
+    self._last_sent_hand_q: Optional[list[float]] = None
+    self._last_hand_tx_ts = 0.0
     self._base_vel = [0.0, 0.0, 0.0]
     self._base_ts = 0.0
 
@@ -180,18 +198,50 @@ class DragonbotMacBridge(Node):
 
   def _on_hand_state(self, msg) -> None:
     currents = [float(x) for x in msg.actuator_currents]
+    now = time.monotonic()
     with self._lock:
       self._hand_actuations = [float(x) for x in msg.actuations]
       self._hand_currents = currents
       self._hand_temps = [float(x) for x in msg.actuator_temperatures]
-      self._hand_ts = time.monotonic()
+      self._hand_ts = now
 
-      if currents and max(abs(c) for c in currents) > self.max_hand_current_ma:
+      if not self._armed or not currents:
+        self._hand_overcurrent_since = 0.0
+        self._hand_hard_overcurrent_since = 0.0
+        return
+
+      peak_ma = max(abs(c) for c in currents)
+      if peak_ma > self.max_hand_current_ma:
+        if self._hand_overcurrent_since <= 0.0:
+          self._hand_overcurrent_since = now
+      else:
+        self._hand_overcurrent_since = 0.0
+
+      if peak_ma > self.hard_hand_current_ma:
+        if self._hand_hard_overcurrent_since <= 0.0:
+          self._hand_hard_overcurrent_since = now
+      else:
+        self._hand_hard_overcurrent_since = 0.0
+
+      sustained_soft = (
+          self._hand_overcurrent_since > 0.0
+          and (now - self._hand_overcurrent_since) >= self.hand_overcurrent_sustain_s
+      )
+      sustained_hard = (
+          self._hand_hard_overcurrent_since > 0.0
+          and (now - self._hand_hard_overcurrent_since) >= self.hand_hard_sustain_s
+      )
+
+      if (sustained_soft or sustained_hard) and not self._hand_overload_latched:
+        self._hand_overload_latched = True
         self._fault = (
-            f"Aero Hand overcurrent ({max(abs(c) for c in currents):.0f} mA > "
-            f"{self.max_hand_current_ma:.0f} mA) — auto-opening hand!"
+            f"Aero Hand sustained overcurrent ({peak_ma:.0f} mA) — latched OPEN "
+            f"(Disarm & Re-Arm or press Open to clear)."
         )
+        self.get_logger().warn(self._fault)
         self._publish_hand_locked(HAND_OPEN_16)
+        self._last_sent_hand_q = list(HAND_OPEN_16)
+        self._last_hand_tx_ts = now
 
   # ── ROS2 publishers ─────────────────────────────────────────────────────────
 
@@ -287,6 +337,10 @@ class DragonbotMacBridge(Node):
     was_base = self._base_jog_active
     self._armed = False
     self._base_jog_active = False
+    self._hand_overload_latched = False
+    self._hand_overcurrent_since = 0.0
+    self._hand_hard_overcurrent_since = 0.0
+    self._last_sent_hand_q = None
     if reason:
       self._fault = reason
     self._publish_yam_mode("hold")
@@ -348,6 +402,10 @@ class DragonbotMacBridge(Node):
               )
               return
           self._armed = True
+          self._hand_overload_latched = False
+          self._hand_overcurrent_since = 0.0
+          self._hand_hard_overcurrent_since = 0.0
+          self._last_sent_hand_q = None
           self._fault = ""
           self.get_logger().info("Bridge ARMED — forwarding commands to real robot.")
         return
@@ -358,14 +416,16 @@ class DragonbotMacBridge(Node):
           self._publish_yam_cmd(arm_q)
 
         hand_q = pkt.get("hand_q")
-        if hand_q is not None and len(hand_q) == 16:
-          overcurrent = (
-              self._hand_currents is not None
-              and len(self._hand_currents) > 0
-              and max(abs(c) for c in self._hand_currents) > self.max_hand_current_ma
+        if hand_q is not None and len(hand_q) == 16 and not self._hand_overload_latched:
+          changed = (
+              self._last_sent_hand_q is None
+              or max(abs(float(a) - float(b)) for a, b in zip(hand_q, self._last_sent_hand_q))
+              >= self.hand_cmd_change_rad
           )
-          if not overcurrent:
+          if changed and (now - self._last_hand_tx_ts) >= self.hand_cmd_min_dt:
             self._publish_hand_locked(hand_q)
+            self._last_sent_hand_q = [float(x) for x in hand_q[:16]]
+            self._last_hand_tx_ts = now
 
         base_vel = pkt.get("base_vel")
         if base_vel is not None and len(base_vel) == 3:

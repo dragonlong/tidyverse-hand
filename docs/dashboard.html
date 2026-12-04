@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dragonbot Engineering Dashboard &amp; Devlog</title>
+  <style>
+    :root {
+      --bg: #0f1218;
+      --card: #171c26;
+      --border: #263042;
+      --text: #e6ecf5;
+      --muted: #93a1b8;
+      --blue: #4da3ff;
+      --green: #3ddc84;
+      --amber: #f5a623;
+      --red: #ff5c5c;
+      --code-bg: #0b0e13;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 20px 64px; }
+    header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end;
+      gap: 16px; border-bottom: 1px solid var(--border); padding-bottom: 18px; margin-bottom: 24px;
+    }
+    h1 { margin: 0; font-size: 1.75rem; letter-spacing: -0.02em; }
+    .subtitle { color: var(--muted); font-size: 0.92rem; margin-top: 4px; }
+    .meta-badges { display: flex; flex-wrap: wrap; gap: 8px; }
+    .badge {
+      font-size: 0.8rem; padding: 4px 10px; border-radius: 999px;
+      background: var(--card); border: 1px solid var(--border); color: var(--muted);
+    }
+    .badge strong { color: var(--text); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 18px; margin-bottom: 22px; }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+      padding: 18px 20px;
+    }
+    .card h2 {
+      margin: 0 0 12px; font-size: 1.05rem; display: flex; align-items: center;
+      justify-content: space-between; gap: 8px;
+    }
+    .progress-bar {
+      height: 8px; background: #0c0f15; border-radius: 999px; overflow: hidden;
+      border: 1px solid var(--border); margin-bottom: 14px;
+    }
+    .progress-fill { height: 100%; background: linear-gradient(90deg, var(--green), var(--blue)); transition: width 0.3s; }
+    .pill {
+      display: inline-block; font-size: 0.72rem; font-weight: 600; text-transform: uppercase;
+      padding: 2px 8px; border-radius: 999px; letter-spacing: 0.03em;
+    }
+    .pill.done, .pill.verified { background: rgba(61,220,132,0.16); color: var(--green); }
+    .pill.next, .pill.needs_calib { background: rgba(245,166,35,0.18); color: var(--amber); }
+    .pill.todo, .pill.pending { background: rgba(147,161,184,0.15); color: var(--muted); }
+    .roadmap-item {
+      padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,0.06);
+    }
+    .roadmap-item:last-child { border-bottom: none; }
+    .roadmap-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .roadmap-title { font-weight: 600; font-size: 0.93rem; }
+    .roadmap-notes { color: var(--muted); font-size: 0.84rem; margin-top: 3px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid rgba(255,255,255,0.06); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      background: var(--code-bg); padding: 2px 6px; border-radius: 5px; font-size: 0.82rem;
+    }
+    .cmd-row {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px;
+      padding: 8px 12px; margin-bottom: 8px;
+    }
+    .cmd-label { font-size: 0.76rem; color: var(--muted); margin-bottom: 2px; }
+    .cmd-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.82rem; color: #c9e4ff; word-break: break-all; }
+    button.copy-btn {
+      flex-shrink: 0; background: #222b3a; color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 5px 10px; font-size: 0.76rem; cursor: pointer;
+    }
+    button.copy-btn:hover { background: #2e3b50; border-color: var(--blue); }
+    .search-input {
+      width: 100%; background: var(--code-bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 12px; font-size: 0.86rem; margin-bottom: 12px;
+    }
+    .devlog-entry {
+      padding: 14px 16px; background: #121720; border: 1px solid var(--border);
+      border-radius: 10px; margin-bottom: 12px;
+    }
+    .devlog-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+    .devlog-date { font-family: ui-monospace, monospace; color: var(--blue); font-weight: 700; font-size: 0.88rem; }
+    .tag { font-size: 0.72rem; background: rgba(77,163,255,0.14); color: var(--blue); padding: 2px 7px; border-radius: 999px; margin-left: 4px; }
+    ul.highlights { margin: 8px 0 0 18px; padding: 0; color: #cfd8e8; font-size: 0.87rem; }
+    ul.highlights li { margin-bottom: 4px; }
+    .doc-links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
+    .doc-link {
+      text-decoration: none; color: var(--blue); background: rgba(77,163,255,0.10);
+      border: 1px solid rgba(77,163,255,0.28); padding: 6px 12px; border-radius: 8px; font-size: 0.84rem;
+    }
+    .doc-link:hover { background: rgba(77,163,255,0.20); }
+    footer { color: var(--muted); font-size: 0.8rem; margin-top: 28px; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1 id="proj-title">Dragonbot Engineering Dashboard</h1>
+        <div class="subtitle">Dated development tracker, verified calibration state &amp; lessons learned</div>
+        <div class="doc-links">
+          <a class="doc-link" href="KNOWLEDGE_BASE.md">Verified Knowledge Base</a>
+          <a class="doc-link" href="LESSONS_LEARNED.md">Lessons Learned</a>
+          <a class="doc-link" href="hardware_bringup_and_calibration_runbook.md">Bring-Up &amp; Roadmap Runbook</a>
+          <a class="doc-link" href="devlog/2026-12-03_hardware_bringup.md">Latest Devlog</a>
+        </div>
+      </div>
+      <div class="meta-badges">
+        <span class="badge">Updated: <strong id="meta-date">—</strong></span>
+        <span class="badge">Robot PC: <strong id="meta-host">—</strong></span>
+        <span class="badge">ROS_DOMAIN_ID: <strong id="meta-domain">—</strong></span>
+        <span class="badge">Source: <strong id="meta-source">inline</strong></span>
+      </div>
+    </header>
+
+    <div class="grid">
+      <section class="card">
+        <h2>
+          <span>Calibration &amp; Task Roadmap</span>
+          <span class="badge" id="roadmap-count">0 / 0</span>
+        </h2>
+        <div class="progress-bar"><div class="progress-fill" id="roadmap-fill" style="width:0%"></div></div>
+        <div id="roadmap-list"></div>
+      </section>
+
+      <section class="card">
+        <h2>One-Click Operations &amp; Safe Exit</h2>
+        <div class="cmd-row">
+          <div>
+            <div class="cmd-label">1. Once per Robot-PC boot (CAN-FD can0 + serial-locked can_yam)</div>
+            <div class="cmd-code">sudo bash ~/tetheria/tidyverse-hand/scripts/hardware/setup_can_by_serial.sh</div>
+          </div>
+          <button class="copy-btn" onclick="copyCmd(this)">Copy</button>
+        </div>
+        <div class="cmd-row">
+          <div>
+            <div class="cmd-label">2. MacBook Passive Preflight Check (zero torque)</div>
+            <div class="cmd-code">bash scripts/hardware/start_dragonbot_mac.sh --check-only</div>
+          </div>
+          <button class="copy-btn" onclick="copyCmd(this)">Copy</button>
+        </div>
+        <div class="cmd-row">
+          <div>
+            <div class="cmd-label">3. MacBook One-Click Start (Arm + Hand + Studio; Base OFF)</div>
+            <div class="cmd-code">bash scripts/hardware/start_dragonbot_mac.sh</div>
+          </div>
+          <button class="copy-btn" onclick="copyCmd(this)">Copy</button>
+        </div>
+        <div class="cmd-row">
+          <div>
+            <div class="cmd-label">4. MacBook Full Start incl. Mobile Base (clear 1 m floor first!)</div>
+            <div class="cmd-code">bash scripts/hardware/start_dragonbot_mac.sh --with-base</div>
+          </div>
+          <button class="copy-btn" onclick="copyCmd(this)">Copy</button>
+        </div>
+        <div class="cmd-row">
+          <div>
+            <div class="cmd-label">5. Safe Drop-Proof Exit (after Open -&gt; SAFE PARK -&gt; DISARM)</div>
+            <div class="cmd-code">bash scripts/hardware/start_dragonbot_mac.sh --stop</div>
+          </div>
+          <button class="copy-btn" onclick="copyCmd(this)">Copy</button>
+        </div>
+        <div class="cmd-row">
+          <div>
+            <div class="cmd-label">Serve this dashboard live locally</div>
+            <div class="cmd-code">python3 -m http.server 8090 --directory docs</div>
+          </div>
+          <button class="copy-btn" onclick="copyCmd(this)">Copy</button>
+        </div>
+      </section>
+    </div>
+
+    <section class="card" style="margin-bottom: 22px;">
+      <h2>Verified Hardware &amp; Calibration Parameter Snapshot</h2>
+      <table>
+        <thead>
+          <tr><th>Parameter</th><th>Current Verified Value</th><th>Status</th><th>Date</th></tr>
+        </thead>
+        <tbody id="params-body"></tbody>
+      </table>
+    </section>
+
+    <section class="card" style="margin-bottom: 22px;">
+      <h2>Dated Development Log</h2>
+      <div id="devlog-list"></div>
+    </section>
+
+    <section class="card">
+      <h2>Engineering Lessons Learned (Searchable)</h2>
+      <input id="lesson-search" class="search-input" type="text" placeholder="Filter lessons by subsystem, symptom, or fix (e.g. CAN-FD, 8000 mA, drift)..." />
+      <table>
+        <thead>
+          <tr><th>Date</th><th>Subsystem</th><th>Symptom</th><th>Root Cause</th><th>Permanent Fix</th></tr>
+        </thead>
+        <tbody id="lessons-body"></tbody>
+      </table>
+    </section>
+
+    <footer>
+      Tip: Append new sessions to <code>docs/devlog/entries.json</code>, <code>docs/LESSONS_LEARNED.md</code>, and <code>docs/KNOWLEDGE_BASE.md</code> at the end of each engineering day.
+    </footer>
+  </div>
+
+  <script>
+    // Inline fallback allows double-clicking docs/dashboard.html directly via file://
+    const FALLBACK_DATA = {
+      project: "Dragonbot v0.2 — TidyVerse",
+      last_updated: "2026-12-03",
+      robot_host: "dragonx@dragonx-MINI-S.local",
+      ros_domain_id: 15,
+      roadmap: [
+        { id: "stage0", title: "Stage 0: Serial-Locked CAN + Passive Read-Only Check", status: "done", date: "2026-12-03", notes: "can0 (CAN-FD mtu 72) & can_yam (1M) locked by USB serial; 6 YAM motors + 8 TalonFX (12.12V) + 4 CANcoders + Aero Hand all verified OK." },
+        { id: "stage1", title: "Stage 1: Aero Hand Smooth Tracking & Stall Guard", status: "done", date: "2026-12-03", notes: "Fixed 8000 mA tug-of-war & vibration; 20 Hz polling, on-change publish, smooth slew, peak 494 mA, 0 UART errors." },
+        { id: "stage2", title: "Stage 2: YAM 6-DOF Arm Signs, Wrist Mount & Collision Guard", status: "done", date: "2026-12-03", notes: "All 6 joint signs & wrist orientation match dragonbot.xml 1-to-1; dual 3D self-collision guard + drop-proof park verified." },
+        { id: "stage3", title: "Stage 3: TidyBot2 Base CAN-FD + MacBook SpaceMouse Teleop", status: "done", date: "2026-12-03", notes: "Holonomic vx/vy/wz live from SpaceMouse Wireless BT with L-Btn Deadman, R-Btn E-STOP & 0.25s auto-neutral." },
+        { id: "task1", title: "Task 1: Base Straight-Line Drift & Caster Magnet Offsets", status: "next", date: "TBD", notes: "Re-zero ENCODER_MAGNET_OFFSETS (# TODO in constants.py) with straightedge jig + 1.5 m tape straight-line & odometry scale check." },
+        { id: "task2", title: "Task 2: YAM Arm Base Extrinsics (T_base_yam) & Floor Height", status: "todo", date: "TBD", notes: "Measure + touch-probe/AprilTag solve exact yam_mount (x,y,z,rpy) relative to TidyBot2 center and update dragonbot.xml." },
+        { id: "task3", title: "Task 3: 4-Camera Intrinsics & Extrinsics (T_base_cam0..3)", status: "todo", date: "TBD", notes: "Lock 4 cameras by serial, ChArUco intrinsics (<0.5 px RMS), wrist AX=XB + 3 fixed base transforms, MuJoCo overlay check." },
+        { id: "task4", title: "Task 4: Real Manipulation Tasks (Garage Sim -> Real World)", status: "todo", date: "TBD", notes: "Transfer calibrated shoe-tidying & whole-body manipulation from Garage Digital Twin (Opt 0 center arena) to real garage." }
+      ],
+      calibration_params: [
+        { name: "YAM CAN Interface", value: "can_yam (serial 004E003C594E501820313332, 1 Mbps)", status: "verified", updated: "2026-12-03" },
+        { name: "Base CAN Interface", value: "can0 (CANivore DragonDrive, CAN-FD 1M/2M, mtu 72)", status: "verified", updated: "2026-12-03" },
+        { name: "Aero Hand Port", value: "/dev/serial/by-id/usb-Espressif_..._10:20:BA:05:57:6C-if00 (20 Hz)", status: "verified", updated: "2026-12-03" },
+        { name: "Hand Mounting (dragonbot.xml)", value: "wrist_adapter=35mm, aero_hand_mount=(0,0,0.046) quat=(0,0,0,1)", status: "verified", updated: "2026-12-03" },
+        { name: "ENCODER_MAGNET_OFFSETS", value: "[1733, -986, 1860, 1443] / 4096 (# TODO — slight drift)", status: "needs_calib", updated: "2026-12-03" },
+        { name: "YAM Mount (T_base_yam)", value: "pos=(0.06, 0.00, 0.275) m (photo estimate)", status: "needs_calib", updated: "2026-12-03" },
+        { name: "4 Cameras (T_base_cam0..3)", value: "Not calibrated yet (target: config/cameras.yaml)", status: "pending", updated: "2026-12-03" }
+      ],
+      devlog: [
+        {
+          date: "2026-12-03",
+          title: "Full-Stack Hardware Bring-Up, Aero Hand 8A Fix, CAN-FD Base & Studio UI",
+          file: "devlog/2026-12-03_hardware_bringup.md",
+          tags: ["bringup", "aero-hand", "yam-arm", "tidybot2", "mujoco-studio"],
+          highlights: [
+            "Verified all 3 hardware stages live from MacBook MuJoCo Studio + SpaceMouse Wireless BT.",
+            "Diagnosed & fixed Aero Hand ~8000 mA spikes & vibration (instant 850 mA auto-open fight loop + 50 Hz UART saturation -> smooth <500 mA peak, 0 errors).",
+            "Switched can0 to CAN-FD (mtu 72); verified 8 TalonFX (12.12V, 19-21C) & 4 CANcoders OK.",
+            "Added active/inactive opacity + color highlights and click flash to Studio controller panel.",
+            "Built one-click start/preflight/drop-proof stop scripts and verified knowledge base."
+          ]
+        }
+      ],
+      lessons: [
+        { date: "2026-12-03", subsystem: "Aero Hand", symptom: "Finger vibrating & ~8000 mA current spikes", cause: "Instant 850 mA auto-open guard tripped on normal 20 ms servo startup pulse and fought 30 Hz commands in reverse", fix: "Sustained-stall debounce (1500 mA/0.8s, 4500 mA/0.35s) + latch open once + on-change 20 Hz publish + slider slew limit" },
+        { date: "2026-12-03", subsystem: "TidyBot2 Base", symptom: "Phoenix 6 RX_TIMEOUT (0.00V) despite CAN traffic", cause: "can0 brought up in classic CAN (mtu 16) instead of CAN-FD (mtu 72)", fix: "bitrate 1000000 dbitrate 2000000 fd on in setup_can_by_serial.sh + mtu check in 04_mobile_base.sh" },
+        { date: "2026-12-03", subsystem: "CAN Bus Safety", symptom: "can0 / can1 ambiguity between Base and YAM Arm", cause: "Linux assigns CAN numbers by USB enumeration order", fix: "Serial-locked udev rule + setup_can_by_serial.sh + yam_safe_controller refuses VID 29ca" },
+        { date: "2026-12-03", subsystem: "ROS2 Scripts", symptom: "AMENT_TRACE_SETUP_FILES: unbound variable", cause: "set -euo pipefail (-u) incompatible with /opt/ros/humble/setup.bash", fix: "Use set -eo pipefail in all ROS2 hardware scripts" },
+        { date: "2026-12-03", subsystem: "Studio UI", symptom: "Unclear whether mode/preset buttons were selected or clicked", cause: "Uniform ImGui button style with no opacity/selection state", fix: "Dim unselected toggles to 0.45 alpha, brighten selected (1.0 alpha + *), add 0.35s cyan click flash" },
+        { date: "2026-12-03", subsystem: "TidyBot2 Base", symptom: "Slight straight-line driving drift (Open — Task 1)", cause: "ENCODER_MAGNET_OFFSETS still marked # TODO in ~/tidybot2/constants.py", fix: "Next session: align all 4 casters with straightedge jig + re-zero offsets + 1.5 m tape check" }
+      ]
+    };
+
+    function copyCmd(btn) {
+      const code = btn.parentElement.querySelector(".cmd-code").textContent;
+      navigator.clipboard.writeText(code).then(() => {
+        const old = btn.textContent;
+        btn.textContent = "Copied!";
+        setTimeout(() => (btn.textContent = old), 1100);
+      });
+    }
+
+    let allLessons = [];
+
+    function renderLessons(filterText = "") {
+      const q = filterText.trim().toLowerCase();
+      const rows = allLessons.filter(l =>
+        !q || [l.date, l.subsystem, l.symptom, l.cause, l.fix].join(" ").toLowerCase().includes(q)
+      );
+      document.getElementById("lessons-body").innerHTML = rows.map(l => `
+        <tr>
+          <td><code>${l.date}</code></td>
+          <td><strong>${l.subsystem}</strong></td>
+          <td>${l.symptom}</td>
+          <td style="color:#b8c4d9">${l.cause}</td>
+          <td style="color:#a7f3c8">${l.fix}</td>
+        </tr>
+      `).join("") || `<tr><td colspan="5" style="color:#93a1b8">No matching lessons.</td></tr>`;
+    }
+
+    function render(data, sourceLabel) {
+      document.getElementById("proj-title").textContent = data.project;
+      document.getElementById("meta-date").textContent = data.last_updated;
+      document.getElementById("meta-host").textContent = data.robot_host;
+      document.getElementById("meta-domain").textContent = data.ros_domain_id;
+      document.getElementById("meta-source").textContent = sourceLabel;
+
+      const done = data.roadmap.filter(r => r.status === "done").length;
+      document.getElementById("roadmap-count").textContent = `${done} / ${data.roadmap.length} done`;
+      document.getElementById("roadmap-fill").style.width = `${Math.round((done / Math.max(1, data.roadmap.length)) * 100)}%`;
+
+      document.getElementById("roadmap-list").innerHTML = data.roadmap.map(r => `
+        <div class="roadmap-item">
+          <div class="roadmap-top">
+            <span class="roadmap-title">${r.title}</span>
+            <span><span class="pill ${r.status}">${r.status}</span></span>
+          </div>
+          <div class="roadmap-notes">${r.notes}</div>
+        </div>
+      `).join("");
+
+      document.getElementById("params-body").innerHTML = data.calibration_params.map(p => `
+        <tr>
+          <td><strong>${p.name}</strong></td>
+          <td><code>${p.value}</code></td>
+          <td><span class="pill ${p.status}">${p.status.replace("_", " ")}</span></td>
+          <td><code>${p.updated}</code></td>
+        </tr>
+      `).join("");
+
+      document.getElementById("devlog-list").innerHTML = data.devlog.map(d => `
+        <div class="devlog-entry">
+          <div class="devlog-head">
+            <div>
+              <span class="devlog-date">${d.date}</span> — <strong>${d.title}</strong>
+              ${(d.tags || []).map(t => `<span class="tag">${t}</span>`).join("")}
+            </div>
+            <a class="doc-link" style="padding:3px 9px;font-size:0.78rem" href="${d.file}">Read Markdown</a>
+          </div>
+          <ul class="highlights">${d.highlights.map(h => `<li>${h}</li>`).join("")}</ul>
+        </div>
+      `).join("");
+
+      allLessons = data.lessons || [];
+      renderLessons();
+    }
+
+    document.getElementById("lesson-search").addEventListener("input", e => renderLessons(e.target.value));
+
+    fetch("devlog/entries.json")
+      .then(r => { if (!r.ok) throw new Error(); return r.json(); })
+      .then(d => render(d, "entries.json (live)"))
+      .catch(() => render(FALLBACK_DATA, "inline (file://)"));
+  </script>
+</body>
+</html>

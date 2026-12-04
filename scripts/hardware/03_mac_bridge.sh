@@ -5,7 +5,7 @@
 #
 #   On MacBook: ssh -N -L 18765:127.0.0.1:18765 <robot-pc>
 # ──────────────────────────────────────────────────────────────────────────────
-set -euo pipefail
+set -eo pipefail
 
 export PATH=$(echo "$PATH" | tr ':' '\n' | grep -v -E 'miniforge3|anaconda|miniconda' | tr '\n' ':' | sed 's/:$//')
 unset CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_EXE CONDA_PYTHON_EXE CONDA_SHLVL 2>/dev/null || true

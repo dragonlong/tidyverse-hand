@@ -7,7 +7,7 @@
 #   export RIGHT_PORT=/dev/serial/by-id/usb-FTDI_...
 #   Find it with: ls /dev/serial/by-id/ | grep -i FTDI
 # ──────────────────────────────────────────────────────────────────────────────
-set -euo pipefail
+set -eo pipefail
 
 export PATH=$(echo "$PATH" | tr ':' '\n' | grep -v -E 'miniforge3|anaconda|miniconda' | tr '\n' ':' | sed 's/:$//')
 unset CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_EXE CONDA_PYTHON_EXE CONDA_SHLVL 2>/dev/null || true
@@ -16,7 +16,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ROS_WS="${ROS_WS:-$REPO_ROOT/ros2}"
 RIGHT_PORT="${RIGHT_PORT:-/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_10:20:BA:05:57:6C-if00}"
 BAUD="${BAUD:-921600}"
-FEEDBACK_HZ="${FEEDBACK_HZ:-50.0}"
+FEEDBACK_HZ="${FEEDBACK_HZ:-20.0}"
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-15}"
 
 source /opt/ros/humble/setup.bash

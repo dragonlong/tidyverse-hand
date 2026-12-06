@@ -46,6 +46,9 @@ from garage_layout import (
     HUSKY_TIER_ZS,
     HUSKY_W,
     HUSKY_Y,
+    LOVESEAT_D,
+    LOVESEAT_H,
+    LOVESEAT_W,
     SERVER_H,
     SERVER_L,
     SERVER_W,
@@ -166,22 +169,62 @@ def _add_vive_tracker_puck(body: mujoco.MjsBody, prefix: str, pos: list[float]) 
     _add_vis_cyl(body, f"{prefix}_lobe_{idx}", [x + 0.030 * math.cos(ang), y + 0.030 * math.sin(ang), z], 0.018, 0.012, "vive_body")
 
 
-def _add_vive_station_tripod(body: mujoco.MjsBody, prefix: str, show_fov: bool) -> None:
-  h = VIVE_TRIPOD_H
+def _add_live_vive_tracker_body(body: mujoco.MjsBody, idx: int) -> None:
+  """Realistic HTC Vive Tracker 3.0 puck + glowing status collar + RGB XYZ axes."""
+  prefix = f"live_vt_{idx}"
+  ring_mat = f"vive_ring_{idx % 4}"
+  _add_vis_cyl(body, f"{prefix}_core", [0.0, 0.0, 0.0], 0.038, 0.015, "vive_body")
+  _add_vis_cyl(body, f"{prefix}_collar", [0.0, 0.0, -0.002], 0.052, 0.005, ring_mat)
+  _add_vis_cyl(body, f"{prefix}_led", [0.0, 0.0, 0.016], 0.014, 0.004, ring_mat)
+  for lobe in range(3):
+    ang = math.radians(lobe * 120.0)
+    _add_vis_cyl(
+        body,
+        f"{prefix}_lobe_{lobe}",
+        [0.032 * math.cos(ang), 0.032 * math.sin(ang), 0.0],
+        0.018,
+        0.013,
+        "vive_body",
+    )
+  # Crisp local RGB coordinate axes (0.14 m each) for immediate 6-DOF orientation readout
+  axis_len = 0.070  # half-length -> 14 cm axis arrow
+  _add_vis_cyl(body, f"{prefix}_ax_x", [axis_len, 0.0, 0.0], 0.0045, axis_len, "axis_x", quat=euler_deg_to_quat(0.0, 90.0, 0.0))
+  _add_vis_cyl(body, f"{prefix}_ax_y", [0.0, axis_len, 0.0], 0.0045, axis_len, "axis_y", quat=euler_deg_to_quat(-90.0, 0.0, 0.0))
+  _add_vis_cyl(body, f"{prefix}_ax_z", [0.0, 0.0, axis_len], 0.0045, axis_len, "axis_z")
+
+
+def _add_vive_station_tripod(
+    body: mujoco.MjsBody,
+    prefix: str,
+    show_fov: bool,
+    height_m: float = VIVE_TRIPOD_H,
+    tripod_style: str = "black",
+) -> None:
+  """Builds a tripod (bronze camera or tall black lightstand) + HTC Vive Base Station 2.0."""
+  h = float(height_m)
+  leg_mat = "tripod_bronze" if tripod_style == "bronze" else "husky_black"
+  # Splayed legs (wider stance on bronze camera tripod as in photos IMG_8154-8156!)
+  leg_h = min(0.88, h * 0.56) if tripod_style == "bronze" else 0.52
+  leg_r = 0.24 if tripod_style == "bronze" else 0.16
+  tilt_deg = math.degrees(math.atan2(leg_r, leg_h))
+  half_leg = math.hypot(leg_r, leg_h) * 0.5
   for idx in range(3):
     ang = math.radians(idx * 120.0 + 30.0)
-    q = euler_deg_to_quat(0.0, -24.0, math.degrees(ang))
-    _add_vis_cyl(body, f"{prefix}_leg_{idx}", [0.13 * math.cos(ang), 0.13 * math.sin(ang), 0.26], 0.011, 0.28, "husky_black", quat=q)
-  _add_vis_cyl(body, f"{prefix}_mast_lo", [0.0, 0.0, 0.88], 0.016, 0.62, "husky_black")
-  _add_vis_cyl(body, f"{prefix}_mast_hi", [0.0, 0.0, 1.74], 0.011, 0.42, "husky_black")
-  head_q = euler_deg_to_quat(0.0, 30.0, 0.0)
+    q = euler_deg_to_quat(0.0, -tilt_deg, math.degrees(ang))
+    _add_vis_cyl(body, f"{prefix}_leg_{idx}", [leg_r * 0.5 * math.cos(ang), leg_r * 0.5 * math.sin(ang), leg_h * 0.5], 0.011, half_leg, leg_mat, quat=q)
+  # Central telescoping mast from leg collar up to base station head
+  mast_span = max(0.20, h - leg_h * 0.65)
+  _add_vis_cyl(body, f"{prefix}_mast", [0.0, 0.0, leg_h * 0.65 + mast_span * 0.5], 0.013, mast_span * 0.5, leg_mat)
+  # Pitch downward steeper when elevated at 2.15m, gentler (-14 deg) at 1.4m camera-tripod height
+  pitch_deg = 28.0 if h >= 1.75 else 14.0
+  head_q = euler_deg_to_quat(0.0, pitch_deg, 0.0)
   _add_vis_box(body, f"{prefix}_head", [0.02, 0.0, h], [0.042, 0.045, 0.045], "vive_body", quat=head_q)
-  _add_vis_box(body, f"{prefix}_face", [0.056, 0.0, h - 0.018], [0.008, 0.042, 0.042], "monitor_black", quat=head_q)
+  _add_vis_box(body, f"{prefix}_face", [0.056, 0.0, h - 0.014], [0.008, 0.042, 0.042], "monitor_black", quat=head_q)
   _add_vis_box(body, f"{prefix}_led", [0.058, 0.0, h + 0.015], [0.005, 0.008, 0.008], "led_green", quat=head_q)
   if show_fov:
     ray_len = 1.65
     for r_idx, yaw_off in enumerate((-22.0, 0.0, 22.0)):
-      rad_y, rad_p = math.radians(yaw_off), math.radians(30.0)
+      rad_y, rad_p = math.radians(yaw_off), math.radians(pitch_deg)
       dx, dy, dz = math.cos(rad_p) * math.cos(rad_y), math.cos(rad_p) * math.sin(rad_y), -math.sin(rad_p)
       mid = [0.05 + dx * ray_len * 0.5, dy * ray_len * 0.5, h + dz * ray_len * 0.5]
       _add_vis_box(
@@ -190,7 +233,7 @@ def _add_vive_station_tripod(body: mujoco.MjsBody, prefix: str, show_fov: bool) 
           mid,
           [ray_len * 0.5, 0.007 if r_idx == 1 else 0.005, 0.007 if r_idx == 1 else 0.005],
           "vive_ray" if r_idx == 1 else "vive_ray_edge",
-          quat=euler_deg_to_quat(0.0, 30.0, yaw_off),
+          quat=euler_deg_to_quat(0.0, pitch_deg, yaw_off),
       )
 
 
@@ -262,12 +305,12 @@ def _add_bmw_sedan(parent: mujoco.MjsBody) -> None:
 
 def build_garage_spec(
     stage: int = 0,
-    south_layout: int = 0,
+    south_layout: int = 1,
     server_tier: int = 2,
     show_bmw: bool = True,
     show_zones: bool = True,
     show_vive_fov: bool = True,
-    show_towel: bool = True,
+    show_towel: bool = False,
 ) -> mujoco.MjSpec:
   """Builds the true 2-car Garage Digital Twin MjSpec (v4)."""
   textures = _ensure_garage_textures()
@@ -362,6 +405,9 @@ def build_garage_spec(
       "cardboard": ([0.72, 0.54, 0.34, 1.0], 0.88, 0.0),
       "sofa_grey": ([0.52, 0.50, 0.49, 1.0], 0.90, 0.0),
       "sofa_cushion": ([0.58, 0.56, 0.55, 1.0], 0.92, 0.0),
+      "loveseat_charcoal": ([0.26, 0.27, 0.29, 1.0], 0.90, 0.0),
+      "tripod_bronze": ([0.44, 0.34, 0.24, 1.0], 0.35, 0.65),
+      "lamp_shade": ([0.88, 0.82, 0.72, 1.0], 0.85, 0.0),
       "stool_green": ([0.14, 0.42, 0.24, 1.0], 0.45, 0.45),
       "orange_fan": ([0.95, 0.38, 0.12, 1.0], 0.45, 0.0),
       "straw_hat": ([0.88, 0.80, 0.62, 1.0], 0.85, 0.0),
@@ -375,6 +421,15 @@ def build_garage_spec(
       "zone_vive": ([0.45, 0.30, 0.92, 0.10], 0.85, 0.0),
       "zone_dock": ([0.18, 0.72, 0.95, 0.32], 0.75, 0.0),
       "zone_trapped": ([0.92, 0.26, 0.22, 0.22], 0.80, 0.0),
+      "axis_x": ([0.98, 0.20, 0.20, 1.0], 0.25, 0.0),
+      "axis_y": ([0.18, 0.94, 0.34, 1.0], 0.25, 0.0),
+      "axis_z": ([0.22, 0.56, 1.00, 1.0], 0.25, 0.0),
+      "vive_ring_0": ([0.10, 0.98, 0.52, 0.95], 0.20, 0.0),
+      "vive_ring_1": ([0.16, 0.84, 1.00, 0.95], 0.20, 0.0),
+      "vive_ring_2": ([1.00, 0.72, 0.14, 0.95], 0.20, 0.0),
+      "vive_ring_3": ([0.94, 0.30, 0.92, 0.95], 0.20, 0.0),
+      "vive_trail_dot": ([0.18, 0.92, 0.98, 0.85], 0.25, 0.0),
+      "vive_lh_live": ([0.62, 0.36, 1.00, 0.72], 0.20, 0.15),
   }
   for name, (rgba, rough, metal) in mats.items():
     spec.add_material(name=name, rgba=rgba, roughness=rough, metallic=metal)
@@ -487,9 +542,10 @@ def build_garage_spec(
   _add_col_box(room, "trash_bin_blue_col", [WALL_EAST_X - 0.28, -2.42, 0.48], [0.24, 0.24, 0.48])
   _add_vis_box(room, "trash_bin_black", [WALL_EAST_X - 0.28, -2.82, 0.48], [0.24, 0.24, 0.48], "husky_black")
   _add_col_box(room, "trash_bin_black_col", [WALL_EAST_X - 0.28, -2.82, 0.48], [0.24, 0.24, 0.48])
-  # Green bicycle frame silhouette beside trash bins
-  _add_vis_box(room, "bike_frame", [WALL_EAST_X - 0.66, -2.48, 0.62], [0.05, 0.42, 0.22], "bike_green", quat=euler_deg_to_quat(0.0, 0.0, 15.0))
-  _add_col_box(room, "bike_col", [WALL_EAST_X - 0.66, -2.48, 0.50], [0.12, 0.42, 0.50])
+  # Green & Black mountain bikes beside trash bins near South Garage Door (photo IMG_8154)
+  _add_vis_box(room, "bike_frame", [WALL_EAST_X - 0.66, -2.42, 0.62], [0.05, 0.42, 0.22], "bike_green", quat=euler_deg_to_quat(0.0, 0.0, 15.0))
+  _add_col_box(room, "bike_col", [WALL_EAST_X - 0.66, -2.42, 0.50], [0.12, 0.42, 0.50])
+  _add_vis_box(room, "bike_black_frame", [WALL_EAST_X - 0.48, -2.68, 0.64], [0.05, 0.46, 0.24], "husky_black", quat=euler_deg_to_quat(0.0, 0.0, 8.0))
 
   # Roommate's BMW 330e Sedan in West Bay
   if show_bmw:
@@ -517,16 +573,17 @@ def build_garage_spec(
     _add_vis_box(zones, "arena_b_w", [acx - ahw, acy, 0.003], [bt, ahd, 0.002], "zone_arena_border")
 
     # 3. Robot Parking / Charging Dock right beside 199.5cm x 60cm standing desk
-    _add_vis_box(zones, "robot_dock_pad", [1.42, 0.50, 0.003], [0.34, 0.36, 0.002], "zone_dock")
+    _add_vis_box(zones, "robot_dock_pad", [1.64, 0.42, 0.003], [0.30, 0.34, 0.002], "zone_dock")
     if show_vive_fov and stage >= 3:
       _add_vis_box(zones, "vive_vol_pad", [acx, acy, 0.0015], [ahw + 0.04, ahd + 0.10, 0.0015], "zone_vive")
 
-  # ── Attach Real DragonBot + HTC Vive Trackers on Base & Wrist ───────────
+  # ── Attach Real DragonBot + Planned 2x Base & Wrist HTC Vive Trackers ───
   robot_spec = mujoco.MjSpec.from_file(str(DRAGONBOT_XML))
   base_body = robot_spec.body("base_link")
   if base_body is not None:
-    _add_vis_cyl(base_body, "vive_base_mast", [-0.18, 0.0, 0.39], 0.010, 0.06, "husky_black")
-    _add_vive_tracker_puck(base_body, "vive_tracker_base", [-0.18, 0.0, 0.46])
+    # Dual diagonal base trackers flush on TidyBot2 top-plate corners (front-left matches IMG_8159!)
+    _add_vive_tracker_puck(base_body, "vive_tracker_base_a", [0.205, 0.200, 0.345])
+    _add_vive_tracker_puck(base_body, "vive_tracker_base_b", [-0.205, -0.200, 0.345])
   wrist_body = robot_spec.body("link_5")
   if wrist_body is not None:
     _add_vive_tracker_puck(wrist_body, "vive_tracker_wrist", [0.0, 0.055, 0.0])
@@ -562,6 +619,9 @@ def build_garage_spec(
   if show_zones and stage >= 1:
     _add_vis_box(b_srv, "srv_air_in", [-SERVER_L * 0.5 - 0.10, 0.0, 0.0], [0.07, 0.14, 0.015], "airflow_in")
     _add_vis_box(b_srv, "srv_air_out", [SERVER_L * 0.5 + 0.12, 0.0, 0.0], [0.09, 0.14, 0.015], "airflow_out")
+  elif stage == 0:
+    # Yellow/teal/black striped towel draped on right half of 8-GPU server on Husky #1 Tier 1 (IMG_8155!)
+    _add_vis_box(b_srv, "srv_towel_drape", [0.16, -0.02, SERVER_H * 0.5 + 0.02], [0.22, 0.24, 0.025], "striped_towel")
 
   # 3. White PC Tower Case (photo b9ddfb33)
   b_pc = _add_mocap("white_pc")
@@ -578,13 +638,18 @@ def build_garage_spec(
   _add_vis_box(b_enc, "enc_a1_base", [-0.04, 0.0, 0.05], [0.13, 0.12, 0.04], "desk_leg")
   _add_vis_box(b_enc, "enc_a1_arm", [0.0, 0.0, 0.22], [0.12, 0.03, 0.03], "desk_leg")
 
-  # 5. Empty White Metal Table (photo 1d870d75)
+  # 5. White Metal Table (holding lamps beside East printer tent, photo IMG_8156)
   b_wt = _add_mocap("white_table")
   tw, td, th = 0.42, 0.26, 0.76
   _add_col_box(b_wt, "wt_col", [0.0, 0.0, th * 0.5], [tw, td, th * 0.5])
   _add_vis_box(b_wt, "wt_top", [0.0, 0.0, th], [tw, td, 0.016], "table_white")
   for idx, (lx, ly) in enumerate(((-tw + 0.03, -td + 0.03), (tw - 0.03, -td + 0.03), (-tw + 0.03, td - 0.03), (tw - 0.03, td - 0.03))):
     _add_vis_box(b_wt, f"wt_leg_{idx}", [lx, ly, th * 0.5], [0.016, 0.016, th * 0.5], "table_white")
+  # Table lamp & tall arched floor lamp beside the white table (photos IMG_8154 & IMG_8156)
+  _add_vis_cyl(b_wt, "wt_lamp_base", [-0.14, 0.02, th + 0.03], 0.07, 0.02, "wood_desk")
+  _add_vis_cyl(b_wt, "wt_lamp_shade", [-0.14, 0.02, th + 0.26], 0.09, 0.16, "lamp_shade")
+  _add_vis_cyl(b_wt, "wt_floor_lamp", [-0.34, -0.05, 0.88], 0.014, 0.88, "server_silver")
+  _add_vis_cyl(b_wt, "wt_floor_shade", [-0.34, -0.05, 1.56], 0.14, 0.12, "lamp_shade")
 
   # 6. Small Grey Side Table (with Piper arm on top in Stage 0, photo 5948f1c3)
   b_gt = _add_mocap("grey_side_table")
@@ -612,6 +677,17 @@ def build_garage_spec(
   _add_vis_box(b_sofa, "sofa_back_y", [0.0, -sfd + 0.055, 0.52], [sfw - 0.02, 0.05, 0.31], "sofa_grey")
   _add_vis_box(b_sofa, "sofa_pillow_big", [-0.10, -0.10, 0.58], [0.34, 0.12, 0.21], "sofa_cushion", quat=euler_deg_to_quat(14.0, 0.0, 45.0))
 
+  # 8b. Compact 2-Seater Charcoal Loveseat Sofa (photo IMG_8154 bottom-right!)
+  b_ls = _add_mocap("loveseat")
+  lsw, lsd, lsh = LOVESEAT_W * 0.5, LOVESEAT_D * 0.5, LOVESEAT_H
+  _add_col_box(b_ls, "ls_col", [0.0, 0.0, lsh * 0.48], [lsw, lsd, lsh * 0.48])
+  for idx, (lx, ly) in enumerate(((-lsw + 0.06, -lsd + 0.06), (lsw - 0.06, -lsd + 0.06), (-lsw + 0.06, lsd - 0.06), (lsw - 0.06, lsd - 0.06))):
+    _add_vis_cyl(b_ls, f"ls_leg_{idx}", [lx, ly, 0.11], 0.015, 0.11, "husky_black")
+  _add_vis_box(b_ls, "ls_seat", [0.0, 0.03, 0.30], [lsw - 0.06, lsd - 0.06, 0.10], "loveseat_charcoal")
+  _add_vis_box(b_ls, "ls_back", [0.0, -lsd + 0.10, 0.54], [lsw - 0.04, 0.10, 0.22], "loveseat_charcoal")
+  _add_vis_box(b_ls, "ls_arm_l", [-lsw + 0.06, 0.0, 0.42], [0.06, lsd - 0.02, 0.18], "loveseat_charcoal")
+  _add_vis_box(b_ls, "ls_arm_r", [lsw - 0.06, 0.0, 0.42], [0.06, lsd - 0.02, 0.18], "loveseat_charcoal")
+
   b_stool = _add_mocap("wood_stool")
   _add_col_box(b_stool, "stool_col", [0.0, 0.0, 0.24], [0.22, 0.18, 0.24])
   _add_vis_box(b_stool, "stool_top", [0.0, 0.0, 0.46], [0.22, 0.18, 0.015], "wood_desk")
@@ -627,11 +703,13 @@ def build_garage_spec(
   for idx, sx in enumerate((-1.0, 1.0)):
     _add_vis_box(b_wd, f"wd_leg_{idx}", [sx * (wdw - 0.09), 0.0, 0.37], [0.032, 0.04, 0.37], "table_white")
     _add_vis_box(b_wd, f"wd_foot_{idx}", [sx * (wdw - 0.09), 0.0, 0.02], [0.035, wdd * 0.85, 0.02], "table_white")
-  # Black monitor + laptop facing South toward the chair (so user looks North into robot arena!)
-  _add_vis_box(b_wd, "wd_monitor", [0.22, 0.18, 1.06], [0.32, 0.025, 0.19], "monitor_black")
-  _add_vis_box(b_wd, "wd_mon_stand", [0.22, 0.22, 0.86], [0.06, 0.04, 0.10], "husky_black")
-  _add_vis_box(b_wd, "wd_laptop_base", [-0.26, 0.04, 0.775], [0.16, 0.11, 0.008], "server_bezel")
-  _add_vis_box(b_wd, "wd_laptop_scr", [-0.26, 0.14, 0.87], [0.16, 0.008, 0.10], "monitor_black", quat=euler_deg_to_quat(-15.0, 0.0, 0.0))
+  # Angled black monitor (South end) + laptop (center) + keyboard & SpaceMouse (North end, photo IMG_8156!)
+  _add_vis_box(b_wd, "wd_monitor", [-0.46, 0.04, 1.06], [0.28, 0.024, 0.19], "monitor_black", quat=euler_deg_to_quat(0.0, 0.0, 28.0))
+  _add_vis_box(b_wd, "wd_mon_stand", [-0.50, 0.08, 0.86], [0.06, 0.04, 0.10], "husky_black")
+  _add_vis_box(b_wd, "wd_laptop_base", [-0.04, 0.06, 0.775], [0.16, 0.11, 0.008], "server_bezel")
+  _add_vis_box(b_wd, "wd_laptop_scr", [-0.04, 0.16, 0.87], [0.16, 0.008, 0.10], "monitor_black", quat=euler_deg_to_quat(15.0, 0.0, 0.0))
+  _add_vis_box(b_wd, "wd_keyboard", [0.36, -0.04, 0.776], [0.18, 0.065, 0.008], "server_bezel")
+  _add_vis_cyl(b_wd, "wd_spacemouse", [0.54, 0.14, 0.79], 0.036, 0.022, "husky_black")
 
   b_ch = _add_mocap("office_chair")
   _add_col_box(b_ch, "ch_col", [0.0, 0.0, 0.42], [0.25, 0.25, 0.42])
@@ -646,15 +724,63 @@ def build_garage_spec(
   _add_vis_box(b_towel, "towel_mid", [0.0, 0.0, 0.56], [0.24, 0.22, 0.14], "striped_towel")
   _add_vis_box(b_towel, "towel_top", [0.0, 0.0, 0.72], [0.16, 0.14, 0.06], "striped_towel")
 
-  # 11. 4 HTC Vive Base Stations on Tripods + External Trackers
-  for vname, _, _, _ in vive_station_poses(south_layout):
-    _add_vive_station_tripod(_add_mocap(vname), vname, show_fov=show_vive_fov)
+  # 11. ALL 4 HTC Vive Base Stations on Tripods (exact real heights & bronze/black styles!)
+  for vname, _, _, _, vh, vstyle in vive_station_poses(south_layout, stage=stage):
+    _add_vive_station_tripod(_add_mocap(vname), vname, show_fov=show_vive_fov, height_m=vh, tripod_style=vstyle)
   _add_vive_tracker_puck(_add_mocap("vive_tracker_shelf"), "vt_shelf", [0.0, 0.0, 0.0])
   b_wand = _add_mocap("vive_tracker_wand")
   _add_vis_cyl(b_wand, "vt_wand_h", [0.0, 0.0, 0.0], 0.012, 0.09, "husky_black", quat=euler_deg_to_quat(0.0, 90.0, 0.0))
   _add_vive_tracker_puck(b_wand, "vt_wand", [0.09, 0.0, 0.012])
 
+  # 12. Live Real-Time HTC Vive 3D Trackers, Solved Base Stations & 3D Motion Trail
+  for idx in range(4):
+    b_live = spec.worldbody.add_body(name=f"live_vive_tracker_{idx}", pos=[0.0, 0.0, -5.0])
+    b_live.mocap = True
+    _add_live_vive_tracker_body(b_live, idx)
+
+  for idx in range(4):
+    b_lh = spec.worldbody.add_body(name=f"live_vive_lh_{idx}", pos=[0.0, 0.0, -5.0])
+    b_lh.mocap = True
+    _add_vis_box(b_lh, f"live_lh_box_{idx}", [0.0, 0.0, 0.0], [0.045, 0.048, 0.048], "vive_lh_live")
+    _add_vis_cyl(b_lh, f"live_lh_ray_{idx}", [0.0, 0.0, -0.35], 0.006, 0.35, "vive_ray")
+
+  for idx in range(12):
+    b_dot = spec.worldbody.add_body(name=f"live_vive_trail_{idx}", pos=[0.0, 0.0, -5.0])
+    b_dot.mocap = True
+    b_dot.add_geom(
+        name=f"live_trail_g_{idx}",
+        type=mujoco.mjtGeom.mjGEOM_SPHERE,
+        size=[0.011],
+        material="vive_trail_dot",
+        contype=0,
+        conaffinity=0,
+        group=2,
+        density=0.0,
+        mass=0.0,
+    )
+
+  # Dual-tracker rigid-body baseline midpoint + heading arrow (visible when 2 trackers lock)
+  b_fused = spec.worldbody.add_body(name="live_vive_fused_pose", pos=[0.0, 0.0, -5.0])
+  b_fused.mocap = True
+  _add_vis_cyl(b_fused, "live_fused_ring", [0.0, 0.0, 0.0], 0.065, 0.008, "vive_ring_2")
+  _add_vis_cyl(b_fused, "live_fused_fwd", [0.14, 0.0, 0.01], 0.008, 0.14, "vive_ring_2", quat=euler_deg_to_quat(0.0, 90.0, 0.0))
+  _add_vis_box(b_fused, "live_fused_tip", [0.28, 0.0, 0.01], [0.025, 0.025, 0.012], "vive_ring_2", quat=euler_deg_to_quat(0.0, 0.0, 45.0))
+
   # ── Preset Cameras Matching Your Actual Photos + Architectural Views ────
+  # 0. Over-desk view of Sideways-West orange desk, DragonBot & Vive trackers (matches IMG_8156!)
+  spec.worldbody.add_camera(
+      name="wood_desk_vive_cam",
+      pos=[-0.72, -1.78, 1.52],
+      xyaxes=[0.0, -1.0, 0.0, 0.44, 0.0, 0.90],
+      fovy=58.0,
+  )
+  # 1. Wide panorama looking East across all 4 Vive tripods, DragonBot & orange desk (matches IMG_8154!)
+  spec.worldbody.add_camera(
+      name="panorama_east_cam",
+      pos=[-1.25, -0.45, 1.48],
+      xyaxes=[0.0, -1.0, 0.0, 0.16, 0.0, 0.987],
+      fovy=66.0,
+  )
   # 1. Isometric overview of full 2-car garage (from SW/South looking NE)
   spec.worldbody.add_camera(
       name="isometric_overview",

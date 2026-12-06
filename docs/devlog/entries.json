@@ -1,6 +1,6 @@
 {
   "project": "Dragonbot v0.2 — TidyVerse",
-  "last_updated": "2026-12-03",
+  "last_updated": "2026-12-05",
   "robot_host": "dragonx@dragonx-MINI-S.local",
   "ros_domain_id": 15,
   "roadmap": [
@@ -37,18 +37,26 @@
       "notes": "Holonomic vx/vy/wz live from SpaceMouse Wireless BT with L-Btn Deadman, R-Btn E-STOP & 0.25s auto-neutral."
     },
     {
+      "id": "stage3b",
+      "phase": "Bring-Up",
+      "title": "Stage 3B: HTC Vive 3.0 Wireless 3D Tracking & Garage Studio Twin",
+      "status": "done",
+      "date": "2026-12-04",
+      "notes": "Native macOS HIDAPI libsurvive + BLE Base Station channel manager + live 3D Garage visualization. Verified 0.01 mm / 0.009 deg @ 100.7 Hz on 3 healthy Base Stations (cracked LHB-A3C1D160 quarantined)."
+    },
+    {
       "id": "task1",
-      "phase": "Next Calibration",
-      "title": "Task 1: Base Straight-Line Drift & Caster Magnet Offsets",
-      "status": "next",
-      "date": "TBD",
-      "notes": "Re-zero ENCODER_MAGNET_OFFSETS (# TODO in constants.py) with straightedge jig + 1.5 m tape straight-line & odometry scale check."
+      "phase": "Calibration",
+      "title": "Task 1: Closed-Loop Mobile Base Drift & Caster Magnet Offsets (Vive 3D)",
+      "status": "done",
+      "date": "2026-12-05",
+      "notes": "Verified 2x wireless Vive base fusion (0.26 mm baseline err @ 102.9 Hz), real 550x510x375 mm Kinova dimensions, and calibrated ENCODER_MAGNET_OFFSETS=[1706,-1027,1848,1437]/4096: -0.37 deg/m settled straight drift (26x reduction), +0.88% linear scale, -0.17% angular scale across ±180/+360 deg, +0.42 deg holonomic loop closure."
     },
     {
       "id": "task2",
       "phase": "Next Calibration",
       "title": "Task 2: YAM Arm Base Extrinsics (T_base_yam) & Floor Height",
-      "status": "todo",
+      "status": "next",
       "date": "TBD",
       "notes": "Measure + touch-probe/AprilTag solve exact yam_mount (x,y,z,rpy) relative to TidyBot2 center and update dragonbot.xml."
     },
@@ -74,11 +82,37 @@
     { "name": "Base CAN Interface", "value": "can0 (CANivore DragonDrive, CAN-FD 1M/2M, mtu 72)", "status": "verified", "updated": "2026-12-03" },
     { "name": "Aero Hand Port", "value": "/dev/serial/by-id/usb-Espressif_..._10:20:BA:05:57:6C-if00 (20 Hz)", "status": "verified", "updated": "2026-12-03" },
     { "name": "Hand Mounting (dragonbot.xml)", "value": "wrist_adapter=35mm, aero_hand_mount=(0,0,0.046) quat=(0,0,0,1)", "status": "verified", "updated": "2026-12-03" },
-    { "name": "ENCODER_MAGNET_OFFSETS", "value": "[1733, -986, 1860, 1443] / 4096 (# TODO — slight drift)", "status": "needs_calib", "updated": "2026-12-03" },
-    { "name": "YAM Mount (T_base_yam)", "value": "pos=(0.06, 0.00, 0.275) m (photo estimate)", "status": "needs_calib", "updated": "2026-12-03" },
+    { "name": "HTC Vive 3-Station Ground Truth", "value": "3x BS2 (Ch 1,2,4) + 2x wireless base trackers: 0.004-0.008mm static, 0.26mm baseline err @ 102.9Hz", "status": "verified", "updated": "2026-12-05" },
+    { "name": "TidyBot2 Kinova Outer Frame", "value": "550mm (L) x 510mm (W) x 375mm (H), h_x=±0.19015m, h_y=±0.17015m, r=0.0508m (+0.88% lin, -0.17% ang)", "status": "verified", "updated": "2026-12-05" },
+    { "name": "ENCODER_MAGNET_OFFSETS", "value": "[1706, -1027, 1848, 1437] / 4096 (-0.37 deg/m straight drift, +0.42 deg 4-turn closure)", "status": "verified", "updated": "2026-12-05" },
+    { "name": "YAM Mount (T_base_yam)", "value": "pos=(0.06, 0.00, 0.325) m (Kinova 375mm deck estimate)", "status": "needs_calib", "updated": "2026-12-05" },
     { "name": "4 Cameras (T_base_cam0..3)", "value": "Not calibrated yet (target: config/cameras.yaml)", "status": "pending", "updated": "2026-12-03" }
   ],
   "devlog": [
+    {
+      "date": "2026-12-05",
+      "title": "Task 1 Complete: Closed-Loop TidyBot2 Mobile Base Calibration with 100 Hz Dual-Tracker Vive",
+      "file": "devlog/2026-12-05_tidybot2_base_vive_calibration.md",
+      "tags": ["tidybot2", "calibration", "vive-tracker", "kinova-frame", "mujoco-studio"],
+      "highlights": [
+        "Re-solved all 3 re-adjusted Vive Base Stations (<5s using cached OOTX) to 0.004-0.008 mm static std-dev and 0.26 mm dual-tracker baseline error @ 102.9 Hz.",
+        "Verified real TidyBot++ Kinova outer base dimensions (550 x 510 x 375 mm) across BOM, photos, and Vive metrology; updated dragonbot.xml & garage_layout.py (CollisionGuard verified safe).",
+        "Built base_calib_server.py, spacemouse_base_teleop.py, and geofenced calibrate_base_vive.py with 100 Hz Studio UDP :19877 mirror and automated scale/drift analyzer.",
+        "Calibrated ENCODER_MAGNET_OFFSETS to [1706, -1027, 1848, 1437] / 4096 -> cut straight-line drift 26x (-9.51 to -0.37 deg/m), +0.88% linear scale, -0.17% angular scale (±180/+360 deg), +0.42 deg 4-turn holonomic closure."
+      ]
+    },
+    {
+      "date": "2026-12-04",
+      "title": "HTC Vive Tracker 3.0 Sub-mm Wireless Tracking, BLE Channel Setup & Garage 3D Twin",
+      "file": "devlog/2026-12-04_vive_3d_tracking_bringup.md",
+      "tags": ["vive-tracker", "libsurvive", "ble", "garage-sim", "mujoco-studio"],
+      "highlights": [
+        "Built native macOS Apple Silicon libsurvive with IOKit HIDAPI (~/.local/libsurvive) for zero-sudo wireless & USB tracking.",
+        "Built vive_tracker_reader.py (multi-tracker ctypes reader, UDP stream, idle-only --pair, 2-tracker diagonal base fusion) and vive_basestation_ble.py (CoreBluetooth channel config).",
+        "Diagnosed 2.4 m static jitter via sensors-readout -> cracked front IR glass window on LHB-A3C1D160 (29 deg ghost beam); quarantined it and achieved 0.01 mm / 0.009 deg @ 100.7 Hz on 3 healthy Base Stations.",
+        "Integrated live 3D multi-tracker pucks, RGB axes, motion trail, solved Base Stations, and 2-tracker base fusion into simulation/garage_digital_twin/."
+      ]
+    },
     {
       "date": "2026-12-03",
       "title": "Full-Stack Hardware Bring-Up, Aero Hand 8A Fix, CAN-FD Base & Studio UI",
@@ -134,7 +168,49 @@
       "subsystem": "TidyBot2 Base",
       "symptom": "Slight straight-line driving drift (Open — Task 1)",
       "cause": "ENCODER_MAGNET_OFFSETS still marked # TODO in ~/tidybot2/constants.py",
-      "fix": "Next session: align all 4 casters with straightedge jig + re-zero offsets + 1.5 m tape check"
+      "fix": "Next session: align all 4 casters with straightedge jig + run 0.01 mm Vive closed-loop base drift & scale calibration"
+    },
+    {
+      "date": "2026-12-04",
+      "subsystem": "HTC Vive / libsurvive",
+      "symptom": "LIBUSB_ERROR_ACCESS opening Watchman Dongle on macOS",
+      "cause": "macOS AppleUserUSBHostHIDDevice blocks unprivileged libusb detach",
+      "fix": "Build libsurvive with -DUSE_HIDAPI=ON against native macOS IOKit hidapi (~/.local/libsurvive)"
+    },
+    {
+      "date": "2026-12-04",
+      "subsystem": "SteamVR Base Station 2.0",
+      "symptom": "All 4 factory stations collided on Channel 1 (ch 0)",
+      "cause": "Default Channel 1 rotor sync frequency shared by all units",
+      "fix": "Assign unique persistent channels over CoreBluetooth via scripts/hardware/vive_basestation_ble.py --assign-channels"
+    },
+    {
+      "date": "2026-12-04",
+      "subsystem": "HTC Vive Tracking Jitter",
+      "symptom": "Static tracker teleported 8.0 m ptp (2.4 m std, 87% MPFIT failures)",
+      "cause": "Cracked front IR window on LHB-A3C1D160 split laser into 29 deg ghost beam (var=0.06, Y missing)",
+      "fix": "Check per-channel variance with sensors-readout; unplugged LHB-A3C1D160 & cleared config.json -> 0.01 mm std / 0.009 deg yaw"
+    },
+    {
+      "date": "2026-12-04",
+      "subsystem": "HTC Vive Tracker 3.0 Power",
+      "symptom": "Solid green on USB gave 0 Hz wireless; Tracker 2 died on unplug with 0 HID interfaces",
+      "cause": "Solid green while charging = 100% charged (OFF); drained 0% cell locks into 500 mA trickle on MacBook USB-C",
+      "fix": "Unplug to check power state; charge 0% tracker on 5V USB-A wall charger + 15s VIVE button reset; keep dongles >30cm from USB 3.0 hubs"
+    },
+    {
+      "date": "2026-12-05",
+      "subsystem": "HTC Vive Re-Solve",
+      "symptom": "Deleting config.json stalled >25s waiting for OOTX; stale PositionSet=1 caused 9.4 mm distortion",
+      "cause": "Factory fcal* OOTX parameters never change when moving tripods — only PositionSet does",
+      "fix": "Keep cached fcal* + OOTXSet=1 and reset only PositionSet=0 on moved lighthouse(s) for <5s 0.005 mm re-solve"
+    },
+    {
+      "date": "2026-12-05",
+      "subsystem": "TidyBot2 Caster Zeroing",
+      "symptom": "Straight-line drift (-9.51 deg/m); --zero-offsets after backward roll read -178 deg",
+      "cause": "0.9-3.1 deg caster zero errors (+1.34 deg front-rear diff); -X roll aligns casters to 180 deg (inverting b_x if blindly applied)",
+      "fix": "Always preview --zero-offsets before --apply; calibrate via 0-torque alignment + Vive ±X differential trim -> [1706,-1027,1848,1437]/4096 (-0.37 deg/m)"
     }
   ]
 }

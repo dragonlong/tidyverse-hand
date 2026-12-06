@@ -11,12 +11,12 @@ class GarageConfigSnapshot(messages.Snapshot):
   """UI -> sim: layout configuration & stage selection."""
 
   stage: int = 0
-  south_layout: int = 0           # 0 = Sofa SW + Wood Desk SE (Recommended), 1 = Wood Desk SW + Sofa SE
+  south_layout: int = 1           # 1 = Face Side West (Real Setup!), 0 = Face Outside, 2 = Face Side East
   server_tier: int = 2            # 1 (0.14m current), 2 (0.58m recommended), 3 (1.06m)
   show_bmw: bool = True           # Show roommate's BMW sedan + door-opening safety buffer
   show_zones: bool = True         # Floor zones (BMW bay, safety line, robot arena, dock)
   show_vive_fov: bool = True      # HTC Vive 4-station IR sightlines & tracking volume
-  show_towel: bool = True         # Yellow striped dust towel over DragonBot in Stages 0-3
+  show_towel: bool = False        # Towel already removed from DragonBot (draped on 8-GPU server)
   smooth_transition: bool = True  # Animate furniture smoothly between stages
 
 
@@ -71,3 +71,60 @@ class GarageTelemetry(messages.Snapshot):
   base_x: float = 1.48
   base_y: float = -1.60
   base_th_deg: float = 90.0
+
+
+@dataclasses.dataclass(frozen=True)
+class ViveSourceSnapshot(messages.Snapshot):
+  """UI -> sim: live HTC Vive tracking input mode & visualization options."""
+
+  source: str = "direct_usb"      # "direct_usb", "udp", "mock_desk", "mock_dual", "off"
+  drive_robot_base: bool = False  # Drive DragonBot base from fused 2-tracker (or 1-tracker) pose
+  show_live_trail: bool = True    # Show 3D breadcrumb trail behind Tracker 0
+  show_live_lh: bool = True       # Show solved Base Station 2.0 markers
+  yaw_offset_deg: float = 0.0     # Fine Z-yaw rotation aligning libsurvive -> Garage frame
+
+
+@dataclasses.dataclass(frozen=True)
+class ViveAnchorEvent(messages.Event):
+  """UI -> sim: 1-click coordinate anchor or save calibration."""
+
+  action: str = "wood_desk"       # "wood_desk", "arena_center", "dragonbot_base", "reset", "save_calib", "clear_trail"
+
+
+@dataclasses.dataclass(frozen=True)
+class ViveTrackerTelemetry:
+  """Single live HTC Vive tracker reading in Garage coordinates."""
+
+  name: str = ""
+  serial: str = ""
+  tracking_valid: bool = False
+  x: float = 0.0
+  y: float = 0.0
+  z: float = 0.0
+  roll_deg: float = 0.0
+  pitch_deg: float = 0.0
+  yaw_deg: float = 0.0
+  hz: float = 0.0
+  battery_pct: int = 0
+  charging: bool = False
+
+
+@dataclasses.dataclass(frozen=True)
+class ViveTelemetrySnapshot(messages.Snapshot):
+  """sim -> UI: live HTC Vive status, tracker 6-DOF poses, and 2-tracker base fusion."""
+
+  source: str = "direct_usb"
+  status: str = "Initializing libsurvive..."
+  anchor_name: str = "auto_wood_desk"
+  yaw_offset_deg: float = 0.0
+  drive_robot_base: bool = False
+  num_lighthouses: int = 0
+  trackers: tuple[ViveTrackerTelemetry, ...] = ()
+  base_valid: bool = False
+  base_mode: str = "NONE"
+  base_x: float = 0.0
+  base_y: float = 0.0
+  base_yaw_deg: float = 0.0
+  baseline_measured_cm: float = 0.0
+  baseline_err_mm: float = 0.0
+  calib_saved_msg: str = ""

@@ -72,25 +72,30 @@ SOFA_W = 0.99
 SOFA_D = 0.99
 SOFA_H = 0.83
 
+# Compact 2-seater charcoal loveseat sofa beside orange desk (1.22 m x 0.70 m x 0.76 m; photo IMG_8154)
+LOVESEAT_W = 1.22
+LOVESEAT_D = 0.70
+LOVESEAT_H = 0.76
+
 # 8-GPU 4U Server (76 cm L x 44 cm W x 21 cm H)
 SERVER_L = 0.76
 SERVER_W = 0.44
 SERVER_H = 0.21
 
 # Dedicated Robot Calibration & Test Arena bounds per layout option (all strictly East of x = -0.30!)
-# Option 0 (Face Outside / Open Garage Door):  x in [-0.20, +1.90] (2.10m W) x y in [-0.95, +2.05] (3.00m D = 6.30 m^2)
-# Option 1 (Face Side West — Max Open Arena):  x in [-0.20, +1.90] (2.10m W) x y in [-1.35, +2.05] (3.40m D = 7.14 m^2)
-# Option 2 (Face Side East — East Wall Power): x in [-0.20, +1.90] (2.10m W) x y in [-0.95, +2.05] (3.00m D = 6.30 m^2)
-ARENA_CENTER_XY = (0.85, 0.55)
+# Option 1 (CURRENT REAL SETUP - Face Side West!): x in [-0.20, +1.90] (2.10m W) x y in [-1.05, +2.05] (3.10m D = 6.51 m^2)
+# Option 0 (Face Outside / Open Garage Door):       x in [-0.20, +1.90] (2.10m W) x y in [-0.95, +2.05] (3.00m D = 6.30 m^2)
+# Option 2 (Face Side East — East Wall Power):      x in [-0.20, +1.90] (2.10m W) x y in [-0.95, +2.05] (3.00m D = 6.30 m^2)
+ARENA_CENTER_XY = (0.85, 0.50)
 ARENA_HALF_W = 1.05      # 2.10 m wide (x in [-0.20, +1.90], 10 cm East of BMW line!)
-ARENA_HALF_D = 1.50      # 3.00 m deep in Option 0 (y in [-0.95, +2.05])
+ARENA_HALF_D = 1.55      # 3.10 m deep in Option 1 (y in [-1.05, +2.05])
 
 
 def arena_bounds_for_layout(south_layout: int) -> tuple[float, float, float, float]:
   """Returns (center_x, center_y, half_w, half_d) for the empty center debugging arena."""
   if south_layout == 1:
-    return (0.85, 0.35, 1.05, 1.70)   # 2.10 m x 3.40 m = 7.14 m^2 (Max Open Center + Side West!)
-  return (0.85, 0.55, 1.05, 1.50)     # 2.10 m x 3.00 m = 6.30 m^2 (Face Outside or Side East!)
+    return (0.85, 0.50, 1.05, 1.55)   # 2.10 m x 3.10 m = 6.51 m^2 (Face Side West - Real Setup!)
+  return (0.85, 0.55, 1.05, 1.50)     # 2.10 m x 3.00 m = 6.30 m^2 (Face Outside or Side East)
 
 VIVE_TRIPOD_H = 2.18
 NUM_STAGES = 6
@@ -122,14 +127,14 @@ class StageInfo:
 STAGES: tuple[StageInfo, ...] = (
     StageInfo(
         index=0,
-        short_name="0: Now",
-        title="Stage 0: Current Garage State (Right Now)",
-        summary="Both Husky racks are built side-by-side on the North wall; BMW is in West bay; center floor is cluttered.",
+        short_name="0: Real Now",
+        title="Stage 0: Real Current Garage (Sideways-West Desk + 4 Live Vive Stations)",
+        summary="Exact 1:1 digital twin of your latest photos (IMG_8154-8156): Sideways-West orange desk, 4 Vive tripods & unveiled DragonBot!",
         steps=(
-            "North Wall: Water heater + narrow shelf + BOTH 77-in Husky racks side-by-side (zero gap between them).",
-            "East Wall: Small parts shelf -> 199.5cm x 60cm standing desk (under slatwall) -> shoe shelf -> printer tent -> bikes.",
-            "West Bay (x < -0.30m): Roommate's BMW sedan + door-opening lane (hard no-go boundary!).",
-            "Center/South clutter: IKEA 1m x 1m corner sofa, empty white table, grey side table, white PC, wooden desk & DragonBot under desk.",
+            "Orange/wood desk is Face Sideways West (yaw=+90 deg) w/ White PC tucked under South end & charcoal loveseat behind it.",
+            "All 4 HTC Vive Base Stations are deployed: 2x bronze camera tripods (SW @ 1.38m, NW @ 1.45m) + 2x tall black tripods (NE @ 1.82m, SE @ 1.88m).",
+            "DragonBot is unveiled in front of the 199.5cm x 60cm grey desk (white 3-tier cart tucked underneath; yellow towel over 8-GPU server on Husky #1 Tier 1).",
+            "IKEA Soderhamn corner sofa + grey side table (Piper arm) sit in the NW corner; white table w/ lamps sits by the East printer tent.",
         ),
     ),
     StageInfo(
@@ -238,130 +243,137 @@ def interpolate_pose(p0: Pose6D, p1: Pose6D, alpha: float) -> tuple[list[float],
   return pos, _slerp_quat(euler_deg_to_quat(p0.roll, p0.pitch, p0.yaw), euler_deg_to_quat(p1.roll, p1.pitch, p1.yaw), s)
 
 
-def vive_station_poses(south_layout: int = 0) -> list[tuple[str, float, float, float]]:
-  """Returns (name, x, y, yaw_deg) for the 4 HTC Vive Base Stations surrounding arena.
+def vive_station_poses(south_layout: int = 1, stage: int = 0) -> list[tuple[str, float, float, float, float, str]]:
+  """Returns (name, x, y, yaw_deg, height_m, tripod_style) for all 4 HTC Vive Base Stations.
 
-  Stations 1 & 2 match the 2 tripods ALREADY standing along the East Wall!
-  Station 3 sits tight at the Husky #1/#2 seam (zero legs near BMW 330e).
-  Station 4 sits strictly East of the BMW 330e expansion joint (x = -0.18 > -0.30).
+  Stage 0 matches exact real positions & heights from photos IMG_8154, IMG_8155, IMG_8156:
+    - vive_station_1 (NE): Tall black tripod by small parts shelf (x=1.98, y=1.84, H=1.82m)
+    - vive_station_2 (SE): Tall black tripod by shoe shelf & floor lamp (x=1.92, y=-1.32, H=1.88m)
+    - vive_station_3 (NW): Bronze camera tripod in front of Husky #1 (x=0.76, y=1.86, H=1.45m)
+    - vive_station_4 (SW): Bronze camera tripod by NW corner of orange desk (x=-0.10, y=-0.68, H=1.38m)
+  Stage 3+ elevates all 4 tripods to optimal 2.15m overhead height for zero-occlusion full-arena tracking.
   """
-  cx, cy, _, hd = arena_bounds_for_layout(south_layout)
-  sw_y = -1.40 if south_layout == 1 else -0.90
-  se_y = -1.42 if south_layout == 1 else -1.05
-  corners = [
-      ("vive_station_1", 1.94, 2.08),    # NE: ALREADY set up by small parts shelf!
-      ("vive_station_2", 1.94, se_y),    # SE: East wall by shoe shelf (clear of desk!)
-      ("vive_station_3", 0.56, 2.26),    # NW: Tight against Husky #1/#2 center post!
-      ("vive_station_4", -0.18, sw_y),   # SW: Strictly East of BMW 330e door-swing line!
-  ]
-  return [(n, x, y, math.degrees(math.atan2(cy - y, cx - x))) for n, x, y in corners]
+  cx, cy, _, _ = arena_bounds_for_layout(south_layout)
+  if stage <= 2:
+    # Exact real-world tripod locations & heights from photos IMG_8154-8156!
+    specs = [
+        ("vive_station_1", 1.98, 1.84, 1.82, "black"),   # NE: tall black tripod by small parts shelf
+        ("vive_station_2", 1.92, -1.32, 1.88, "black"),  # SE: tall black tripod by shoe shelf & lamp
+        ("vive_station_3", 0.76, 1.86, 1.45, "bronze"),  # NW: bronze tripod in front of Husky #1
+        ("vive_station_4", -0.10, -0.68, 1.38, "bronze"),  # SW: bronze tripod by orange desk NW corner
+    ]
+  else:
+    # Optimized elevated overhead positions (all 4 @ 2.15m, wider perimeter)
+    sw_y = -1.05 if south_layout == 1 else -0.90
+    se_y = -1.32 if south_layout == 1 else -1.05
+    specs = [
+        ("vive_station_1", 1.96, 2.02, 2.15, "black"),
+        ("vive_station_2", 1.94, se_y, 2.15, "black"),
+        ("vive_station_3", 0.58, 2.24, 2.15, "bronze"),
+        ("vive_station_4", -0.14, sw_y, 2.15, "bronze"),
+    ]
+  return [(n, x, y, math.degrees(math.atan2(cy - y, cx - x)), h, st) for n, x, y, h, st in specs]
 
 
 def compute_stage_layout(
     stage: int,
-    south_layout: int = 0,
+    south_layout: int = 1,
     server_tier: int = 2,
-    show_towel: bool = True,
+    show_towel: bool = False,
 ) -> dict[str, Pose6D]:
-  """Computes exact 6-DoF target poses for all movable mocap bodies across Stages 0..5."""
+  """Computes exact 6-DoF target poses for all movable mocap bodies across Stages 0..5.
+
+  Stage 0 reflects the exact real garage shown in IMG_8154, IMG_8155, IMG_8156:
+    - Orange/wood desk ALREADY Face Sideways West (yaw=+90 deg) w/ White PC underneath
+    - Charcoal 2-seater loveseat tucked SE behind the orange desk
+    - All 4 HTC Vive Base Stations ALREADY deployed & tracking!
+    - DragonBot ALREADY unveiled in front of the 199.5cm x 60cm grey standing desk!
+  """
   stage = max(0, min(NUM_STAGES - 1, int(stage)))
 
-  # 1. Autonomous 199.5 cm x 60 cm standing desk top height
-  desk_z = 0.86 if stage == 0 else (0.95 if stage == 1 else 0.78)
+  # 1. Autonomous 199.5 cm x 60 cm standing desk top height (East wall; 36.2 in = 0.920 m surface -> z_center = 0.902)
+  desk_z = 0.902 if stage == 0 else (0.95 if stage == 1 else 0.78)
 
-  # 2. 8-GPU Server (Stage 0: ALREADY on Husky #1 Tier 1 -> Stage 1+: Tier 2 w/ birch pad)
+  # 2. 8-GPU Server (Stage 0: Husky #1 Tier 1 w/ yellow towel draped on top -> Stage 1+: Tier 2 w/ birch pad)
   tier_z = HUSKY_TIER_ZS.get(server_tier, HUSKY_TIER_ZS[2])
   if stage == 0:
-    gpu_server = Pose6D(HUSKY1_X - 0.30, HUSKY_Y, HUSKY_TIER_ZS[1] + 0.02 + SERVER_H * 0.5, yaw=0.0)
+    gpu_server = Pose6D(HUSKY1_X - 0.12, HUSKY_Y, HUSKY_TIER_ZS[1] + 0.02 + SERVER_H * 0.5, yaw=0.0)
   else:
     gpu_server = Pose6D(HUSKY1_X - 0.35, HUSKY_Y, tier_z + 0.026 + SERVER_H * 0.5, yaw=0.0)
 
-  # 3. White PC Tower Case (Stage 0: on floor by standing desk -> Stage 1+: Husky #1 Tier 2 beside server)
+  # 3. White PC Tower Case (Stage 0: ALREADY tucked under South end of Sideways-West orange desk, photo IMG_8154!)
   if stage == 0:
-    white_pc = Pose6D(1.52, 1.32, 0.24, yaw=25.0)
+    white_pc = Pose6D(0.18, -2.30, 0.24, yaw=90.0)
+  elif stage <= 2 and south_layout == 1:
+    white_pc = Pose6D(0.18, -2.30, 0.24, yaw=90.0)
   else:
     white_pc = Pose6D(HUSKY1_X + 0.56, HUSKY_Y, tier_z + 0.026 + 0.24, yaw=0.0)
 
-  # 4. Bambu A1 Mini in Blue Acrylic Enclosure (Stage 0: Husky #2 bottom -> Stage 1+: Husky #2 Tier 2)
+  # 4. Bambu A1 Mini in Blue Acrylic Enclosure (Husky #2 Tier 1 -> Tier 2)
   if stage == 0:
     printer_enclosure = Pose6D(HUSKY2_X + 0.32, HUSKY_Y, HUSKY_TIER_ZS[1] + 0.02, yaw=0.0)
   else:
     printer_enclosure = Pose6D(HUSKY2_X + 0.32, HUSKY_Y, HUSKY_TIER_ZS[2] + 0.02, yaw=0.0)
 
-  # 5. Empty White Metal Table (Stage 0: blocking Husky #2 -> Stage 1+: folded/stowed out of center arena)
-  if stage == 0:
-    white_table = Pose6D(-0.12, 1.85, 0.0, yaw=0.0)
-  else:
-    white_table = Pose6D(1.26, -2.56, -5.0, yaw=0.0)  # folded/stowed so South zone stays uncluttered
+  # 5. White Metal Table (ALREADY moved beside East printer tent holding lamps, photo IMG_8156!)
+  white_table = Pose6D(1.82, -1.78, 0.0, yaw=90.0)
 
-  # 6. Small Grey Side Table (Stage 0: center in front of Husky #1 w/ Piper arm -> Stage 1+: folded/stowed)
+  # 6. Small Grey Side Table (Stage 0: beside IKEA corner sofa in NW holding Piper arm -> Stage 1+: cleared)
   if stage == 0:
-    grey_side_table = Pose6D(1.18, 1.65, 0.0, yaw=0.0)
+    grey_side_table = Pose6D(0.84, 1.32, 0.0, yaw=0.0)
   else:
     grey_side_table = Pose6D(2.24, 1.52, -5.0, yaw=0.0)
 
-  # 7. White 3-Tier Rolling Cart (Stage 0: beside Husky #1 -> Stage 1+: tucked cleanly under 199.5cm standing desk!)
-  if stage == 0:
-    rolling_cart = Pose6D(1.66, 1.98, 0.0, yaw=90.0)
-  else:
-    rolling_cart = Pose6D(DESK_X - 0.02, DESK_Y + 0.65, 0.0, yaw=90.0)
+  # 7. White 3-Tier Rolling Cart (tucked under center of 199.5cm standing desk right beside DragonBot, photo IMG_8159!)
+  rolling_cart = Pose6D(DESK_X - 0.02, DESK_Y + 0.14, 0.0, yaw=90.0)
 
-  # 8 & 9. IKEA Soderhamn 1m x 1m Corner Sofa + Stool + Wooden Desk (1.36m x 0.66m) + Chair
-  # Local frame of sofa: closed L-backs on (-X) and (-Y), open deep seat faces (+X, +Y)!
-  if stage <= 1:
-    sofa = Pose6D(0.56, 1.58, 0.0, yaw=-25.0)
-    wood_stool = Pose6D(0.28, 0.72, 0.0, yaw=0.0)
-    wood_desk = Pose6D(1.46, -1.55, 0.0, yaw=0.0)
-    office_chair = Pose6D(1.22, -0.82, 0.0, yaw=195.0)
+  # 8 & 9. Orange/Wood Desk (Face Sideways West!) + Office Chair + IKEA Corner Sofa + Charcoal Loveseat + Stool
+  if stage == 0:
+    # Exact real current state from IMG_8154, IMG_8155, IMG_8156:
+    wood_desk = Pose6D(0.16, -1.78, 0.0, yaw=90.0)      # Face Sideways West (monitor on SW, laptop center, kb NW!)
+    office_chair = Pose6D(0.84, -1.76, 0.0, yaw=90.0)   # Chair on East side facing West (-X)
+    loveseat = Pose6D(0.92, -2.54, 0.0, yaw=180.0)      # Compact charcoal 2-seater loveseat South of desk!
+    sofa = Pose6D(0.28, 1.66, 0.0, yaw=-90.0)           # IKEA Soderhamn corner sofa in NW corner near Husky #1
+    wood_stool = Pose6D(0.26, 0.85, -5.0, yaw=0.0)
   else:
-    if south_layout == 0:
-      # OPTION 0 (RECOMMENDED - Face Outside toward Open Garage Door! 2.10m x 3.00m = 6.30 m^2):
-      # Wooden desk sits along South opening (yaw=180 -> monitor on South edge, chair on North side
-      # facing straight OUTSIDE -Y with zero sun glare!). IKEA corner sofa (yaw=-90) has L-backs on
-      # BMW line (-X) & arena side (+Y) so it ALSO opens SE straight out the open garage door!
-      wood_desk = Pose6D(1.28, -2.44, 0.0, yaw=180.0)
-      office_chair = Pose6D(1.28, -1.72, 0.0, yaw=180.0)
+    if south_layout == 1:
+      # OPTION 1 (REAL ADOPTED LAYOUT — Face Sideways West! 2.10m x 3.10m = 6.51 m^2 open arena!):
+      wood_desk = Pose6D(0.16, -1.78, 0.0, yaw=90.0)
+      office_chair = Pose6D(0.84, -1.76, 0.0, yaw=90.0)
+      loveseat = Pose6D(0.96, -2.56, 0.0, yaw=180.0)
+      # Move NW IKEA corner sofa out of the robot arena so the full 2.10m x 3.10m center is clear!
+      sofa = Pose6D(0.28, 1.66, -5.0 if stage >= 2 else 0.0, yaw=-90.0)
+      wood_stool = Pose6D(0.26, 0.85, -5.0, yaw=0.0)
+    elif south_layout == 0:
+      # OPTION 0 (Alternate — Face Straight Outside -Y! 2.10m x 3.00m = 6.30 m^2):
+      wood_desk = Pose6D(1.22, -2.44, 0.0, yaw=180.0)
+      office_chair = Pose6D(1.22, -1.72, 0.0, yaw=180.0)
       sofa = Pose6D(0.23, -1.52, 0.0, yaw=-90.0)
+      loveseat = Pose6D(0.96, -2.56, -5.0, yaw=180.0)
       wood_stool = Pose6D(0.16, -2.42, 0.0, yaw=0.0)
-    elif south_layout == 1:
-      # OPTION 1 (Face Side West + Max Open Arena! 2.10m x 3.40m = 7.14 m^2):
-      # Wooden desk rotated +90 deg along SW BMW line -> YOU sit facing SIDEWAYS West (-X) with open
-      # garage door on your LEFT & huge 7.14 m^2 DragonBot arena on your RIGHT!
-      # IKEA corner sofa tucked SE (yaw=180) opening SW straight out the open garage door!
-      wood_desk = Pose6D(0.04, -2.18, 0.0, yaw=90.0)
-      office_chair = Pose6D(0.70, -1.96, 0.0, yaw=90.0)
-      sofa = Pose6D(1.52, -2.36, 0.0, yaw=180.0)
-      wood_stool = Pose6D(1.16, -1.56, 0.0, yaw=0.0)
     else:
-      # OPTION 2 (Face Side East — Wall Power! 2.10m x 3.00m = 6.30 m^2):
-      # Wooden desk rotated -90 deg near East-South side -> YOU sit facing SIDEWAYS East (+X) with
-      # open garage door on your RIGHT & DragonBot arena on your LEFT!
-      # IKEA corner sofa (yaw=-90) along SW BMW line opens SE straight out the open garage door!
-      wood_desk = Pose6D(1.54, -2.18, 0.0, yaw=-90.0)
-      office_chair = Pose6D(0.88, -2.18, 0.0, yaw=-90.0)
+      # OPTION 2 (Alternate — Face Sideways East +X! 2.10m x 3.00m = 6.30 m^2):
+      wood_desk = Pose6D(1.48, -2.18, 0.0, yaw=-90.0)
+      office_chair = Pose6D(0.82, -2.18, 0.0, yaw=-90.0)
       sofa = Pose6D(0.23, -1.52, 0.0, yaw=-90.0)
+      loveseat = Pose6D(0.96, -2.56, -5.0, yaw=180.0)
       wood_stool = Pose6D(0.23, -2.42, 0.0, yaw=0.0)
 
-  # 10. Yellow/Teal Striped Dust Towel over DragonBot (removed Stage 4+)
+  # 10. Yellow/Teal Striped Dust Towel (ALREADY removed from DragonBot & draped over 8-GPU server in IMG_8155!)
   rx0, ry0, rth0 = compute_robot_target(0, south_layout=south_layout)
-  if stage <= 3 and show_towel:
+  if show_towel:
     robot_towel = Pose6D(rx0, ry0, 0.0, yaw=math.degrees(rth0))
   else:
     robot_towel = Pose6D(HUSKY1_X, HUSKY_Y, -5.0, yaw=0.0)
 
-  # 11. 4 HTC Vive Base Stations on Tripods
-  # Stations 1 & 2 are ALREADY deployed on East Wall in Stage 0!
-  # Stations 3 & 4 deploy in Stage 3+.
+  # 11. ALL 4 HTC Vive Base Stations on Tripods — ALREADY LIVE IN STAGE 0!
   vive_poses: dict[str, Pose6D] = {}
-  for vname, vx, vy, vyaw in vive_station_poses(south_layout):
-    if vname in ("vive_station_1", "vive_station_2") or stage >= 3:
-      vive_poses[vname] = Pose6D(vx, vy, 0.0, yaw=vyaw)
-    else:
-      vive_poses[vname] = Pose6D(vx, vy, -5.0, yaw=vyaw)
+  for vname, vx, vy, vyaw, _, _ in vive_station_poses(south_layout, stage=stage):
+    vive_poses[vname] = Pose6D(vx, vy, 0.0, yaw=vyaw)
 
-  # External HTC Vive Trackers (on East-Wall shoe shelf & standing desk wand, Stage 3+)
-  vive_tracker_shelf = Pose6D(WALL_EAST_X - 0.18, -0.98, 0.74 if stage >= 3 else -5.0, yaw=0.0)
-  vive_tracker_wand = Pose6D(DESK_X - 0.08, DESK_Y + 0.10, desk_z + 0.03 if stage >= 3 else -5.0, yaw=0.0)
+  # External HTC Vive Trackers (2 trackers visible on grey standing desk in IMG_8155 + 1 on shoe shelf!)
+  vive_tracker_shelf = Pose6D(WALL_EAST_X - 0.18, -0.98, 0.74, yaw=0.0)
+  vive_tracker_wand = Pose6D(DESK_X - 0.08, DESK_Y + 0.12, desk_z + 0.03, yaw=0.0)
 
   res = {
       "desk_top": Pose6D(DESK_X, DESK_Y, desk_z, yaw=0.0),
@@ -372,6 +384,7 @@ def compute_stage_layout(
       "grey_side_table": grey_side_table,
       "rolling_cart": rolling_cart,
       "sofa": sofa,
+      "loveseat": loveseat,
       "wood_stool": wood_stool,
       "wood_desk": wood_desk,
       "office_chair": office_chair,
@@ -383,12 +396,14 @@ def compute_stage_layout(
   return res
 
 
-def compute_robot_target(stage: int, south_layout: int = 0) -> tuple[float, float, float]:
+def compute_robot_target(stage: int, south_layout: int = 1) -> tuple[float, float, float]:
   """Returns DragonBot base target (x, y, theta_rad) for a given stage & layout."""
   if stage <= 3:
-    return (1.62, -1.52, math.pi * 0.5)
+    # Vive-measured parking pose (IMG_8159 + Tracker 2 @ front-left corner [1.461, 0.607, 0.406]m):
+    # Facing North (+Y, +90 deg) parallel to the 199.5cm East standing desk!
+    return (1.66, 0.40, math.pi * 0.5)
   if stage == 4:
-    return (1.42, 0.50, math.pi)
+    return (1.56, 0.48, math.pi * 0.5)
   cx, cy, _, _ = arena_bounds_for_layout(south_layout)
   return (cx, cy, 0.0)
 
@@ -397,18 +412,18 @@ def compute_spatial_metrics(
     stage: int,
     south_layout: int = 0,
     server_tier: int = 2,
-    robot_xy: tuple[float, float] = (1.62, -1.52),
+    robot_xy: tuple[float, float] = (1.66, 0.40),
 ) -> dict[str, object]:
   """Computes real-time arena dimensions, BMW 330e buffer, Vive & server status."""
   bmw_right_edge = BMW_X + BMW_W * 0.5  # -0.975 m (body); mirror tip -0.855 m
   bmw_buffer_cm = (BMW_LINE_X - bmw_right_edge) * 100.0  # ~67.5 cm driver-door + PHEV charge clearance!
   acx, acy, ahw, ahd = arena_bounds_for_layout(south_layout)
 
-  if stage <= 3:
-    robot_trapped = True
-    clear_w = 0.0 if stage == 0 else (1.35 if stage == 1 else 2.0 * ahw)
-    clear_d = 0.0 if stage == 0 else (1.50 if stage == 1 else 2.0 * ahd)
-    min_clearance_cm = 8.0 if stage == 0 else 28.0
+  if stage == 0:
+    robot_trapped = False
+    clear_w = 1.65
+    clear_d = 1.85
+    min_clearance_cm = 38.0
   else:
     robot_trapped = False
     x_min = acx - ahw
@@ -418,31 +433,31 @@ def compute_spatial_metrics(
     clear_w = x_max - x_min
     clear_d = y_max - y_min
     rx, ry = robot_xy
-    robot_r = 0.28
+    robot_r = 0.38  # Full circumradius of real 550mm x 510mm TidyBot2 Kinova frame (hypot(0.275, 0.255)=0.375m)
     dists = [rx - x_min - robot_r, x_max - rx - robot_r, y_max - ry - robot_r, ry - y_min - robot_r]
     min_clearance_cm = max(0.0, min(dists) * 100.0)
 
   tier_z = HUSKY_TIER_ZS.get(server_tier, HUSKY_TIER_ZS[2])
   if stage == 0:
-    server_status = "Husky #1 Tier 1 (bottom floor level)"
+    server_status = "Husky #1 Tier 1 (w/ yellow towel draped on top)"
   else:
     server_status = f"Husky #1 Tier {server_tier} (z={tier_z:.2f}m + birch pad) | 0 overhang"
 
-  if stage < 3:
-    vive_status = "2/4 East-Wall stations only (need NW + SW)"
+  if stage <= 2:
+    vive_status = "4/4 Live Stations Active (2x Bronze SW/NW 1.4m + 2x Black NE/SE 1.85m)"
   else:
-    vive_status = "4/4 Stations @ 2.18m (-30 deg) | 0 BMW 330e overlap"
+    vive_status = "4/4 Stations @ 2.15m (-30 deg) | 0 BMW 330e overlap"
 
-  if stage <= 1:
-    sofa_status = "Blocking center floor in front of Husky racks"
+  if stage == 0:
+    sofa_status = "Side-West Desk + Charcoal Loveseat SE + IKEA Sofa NW (real setup)"
+  elif south_layout == 1:
+    sofa_status = "Opt 1 (Real): Face Side West | Loveseat SE | 6.51 m^2 arena"
   elif south_layout == 0:
     sofa_status = "Opt 0: Face Outside (-Y open door!) | Sofa SE | 6.30 m^2 arena"
-  elif south_layout == 1:
-    sofa_status = "Opt 1: Face Side West (door on left!) | Sofa SW | 7.14 m^2 arena"
   else:
     sofa_status = "Opt 2: Face Side East (door on right!) | Sofa SE | 6.30 m^2 arena"
 
-  desk_z = 0.86 if stage == 0 else (0.95 if stage == 1 else 0.78)
+  desk_z = 0.92 if stage == 0 else (0.95 if stage == 1 else 0.78)
 
   return {
       "robot_trapped": robot_trapped,

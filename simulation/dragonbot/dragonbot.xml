@@ -64,12 +64,12 @@
     <material name="yam_light"     rgba="0.72 0.74 0.76 1"/>
     <material name="adapter_white" rgba="0.90 0.90 0.90 1"/>
 
-    <!-- TidyBot2 base meshes (relative to meshdir="../assets") -->
-    <mesh name="base/bumper"       file="base/bumper.stl"       maxhullvert="64"/>
-    <mesh name="base/bottom_plate" file="base/bottom_plate.stl" maxhullvert="64"/>
-    <mesh name="base/body"         file="base/body.stl"         maxhullvert="64"/>
-    <mesh name="base/top_plate"    file="base/top_plate.stl"    maxhullvert="64"/>
-    <mesh name="base/arm_plate"    file="base/arm_plate.stl"    maxhullvert="64"/>
+    <!-- TidyBot2 Kinova-frame base meshes (real 550mm L x 510mm W x 375mm H deck, scaled from 465x465x325mm STL) -->
+    <mesh name="base/bumper"       file="base/bumper.stl"       scale="1.1828 1.0968 1.1538" maxhullvert="64"/>
+    <mesh name="base/bottom_plate" file="base/bottom_plate.stl" scale="1.1828 1.0968 1.1538" maxhullvert="64"/>
+    <mesh name="base/body"         file="base/body.stl"         scale="1.1828 1.0968 1.1538" maxhullvert="64"/>
+    <mesh name="base/top_plate"    file="base/top_plate.stl"    scale="1.1828 1.0968 1.1538" maxhullvert="64"/>
+    <mesh name="base/arm_plate"    file="base/arm_plate.stl"    scale="1.1828 1.0968 1.1538" maxhullvert="64"/>
 
     <!-- I2RT YAM v1 arm meshes (relative to meshdir="../assets") -->
     <mesh name="yam/base"  file="yam/assets/base.stl"  maxhullvert="64"/>
@@ -107,13 +107,17 @@
       <geom name="base_top_plate_col"    class="base/collision" mesh="base/top_plate"/>
       <geom name="base_arm_plate_col"    class="base/collision" mesh="base/arm_plate"/>
 
+      <!-- Vive Tracker 3.0 diagonal top-plate mount sites (verified 68.42 cm baseline on 550x510x375 mm Kinova deck) -->
+      <site name="vive_mount_a" pos="0.251 0.233 0.414" size="0.014" rgba="0.15 0.90 0.95 0.85" group="4"/>
+      <site name="vive_mount_b" pos="-0.251 -0.233 0.414" size="0.014" rgba="0.95 0.45 0.15 0.85" group="4"/>
+
       <!-- Forward-facing base camera -->
-      <camera name="base_cam" pos="0.2525 0 0.335"
+      <camera name="base_cam" pos="0.285 0 0.385"
               euler="0 -0.7853981634 -1.5707963268"
               fovy="52.23384539951277" resolution="640 360"/>
 
-      <!-- ── I2RT YAM v1 arm recessed in top-plate cutout (matches IMG_8140..8142: z = 0.275 m, x = +0.06 m) -->
-      <body name="yam_mount" pos="0.06 0 0.275" quat="1 0 0 0" childclass="yam">
+      <!-- ── I2RT YAM v1 arm recessed ~50 mm below the 375 mm Kinova top plate (matches IMG_8160..8161) -->
+      <body name="yam_mount" pos="0.06 0 0.325" quat="1 0 0 0" childclass="yam">
         <inertial pos="-3.8391e-05 2.4007e-05 0.024768"
                   quat="0.499381 0.500740 -0.500087 -0.499791"
                   mass="0.873654"

@@ -23,23 +23,148 @@ class ViewerPlugin(plugin.ViewerPlugin):
   """Dear ImGui panel for 6-stage rearrangement from current state (w/ BMW bay)."""
 
   stage: int = 0
-  south_layout: int = 0
+  south_layout: int = 1
   server_tier: int = 2
   show_bmw: bool = True
   show_zones: bool = True
   show_vive_fov: bool = True
-  show_towel: bool = True
+  show_towel: bool = False
   smooth_transition: bool = True
   jog_vx: float = 0.0
   jog_vy: float = 0.0
   jog_wz: float = 0.0
   telemetry: user_messages.GarageTelemetry = user_messages.GarageTelemetry()
+  vive_tel: user_messages.ViveTelemetrySnapshot = user_messages.ViveTelemetrySnapshot()
+  vive_source: str = "direct_usb"
+  vive_drive_robot_base: bool = True
+  vive_show_trail: bool = True
+  vive_show_lh: bool = True
+  vive_yaw_offset_deg: float = 0.0
   window_open: bool = True
 
   @messages.handler
   def on_telemetry(self, snapshot: user_messages.GarageTelemetry) -> None:
     self.telemetry = snapshot
     self.stage = snapshot.target_stage
+
+  @messages.handler
+  def on_vive_telemetry(self, snapshot: user_messages.ViveTelemetrySnapshot) -> None:
+    self.vive_tel = snapshot
+    self.vive_source = snapshot.source
+    self.vive_drive_robot_base = snapshot.drive_robot_base
+    self.vive_yaw_offset_deg = snapshot.yaw_offset_deg
+
+  def _send_vive_source(self) -> None:
+    self.viewer.send_to_sim(
+        user_messages.ViveSourceSnapshot(
+            source=self.vive_source,
+            drive_robot_base=self.vive_drive_robot_base,
+            show_live_trail=self.vive_show_trail,
+            show_live_lh=self.vive_show_lh,
+            yaw_offset_deg=self.vive_yaw_offset_deg,
+        )
+    )
+
+  def _send_vive_anchor(self, action: str) -> None:
+    self.viewer.send_to_sim(user_messages.ViveAnchorEvent(action=action))
+
+  def _toggle_button(self, label: str, stable_id: str, active: bool) -> bool:
+    shown = f"* {label}###{stable_id}" if active else f"{label}###{stable_id}"
+    imgui.PushStyleVar(imgui.StyleVar.Alpha, 1.0 if active else 0.45)
+    try:
+      return bool(imgui.Button(shown))
+    finally:
+      imgui.PopStyleVar()
+
+  def build_live_vive_gui(self) -> None:
+    vt = self.vive_tel
+    imgui.TextUnformatted("Live HTC Vive 3D Tracking (Desktop + 2x Base Closed Loop)")
+    imgui.TextWrapped(f"Status: {vt.status}")
+
+    # Input source toggle bar
+    modes = (
+        ("direct_usb", "Direct USB", "vive_src_usb"),
+        ("udp", "UDP :19876", "vive_src_udp"),
+        ("mock_desk", "Mock Desk", "vive_src_mock1"),
+        ("mock_dual", "Mock 2x Base", "vive_src_mock2"),
+        ("off", "Off", "vive_src_off"),
+    )
+    src_changed = False
+    for idx, (mode_key, lbl, sid) in enumerate(modes):
+      if idx > 0:
+        imgui.SameLine()
+      if self._toggle_button(lbl, sid, self.vive_source == mode_key):
+        self.vive_source = mode_key
+        src_changed = True
+
+    # 1-Click Garage Frame Anchor buttons
+    if imgui.Button("Zero -> Wood Desk###vive_zero_desk"):
+      self._send_vive_anchor("wood_desk")
+    imgui.SameLine()
+    if imgui.Button("Align 199.5cm Desk###vive_desk_2pt"):
+      self._send_vive_anchor("desk_edge_2pt")
+    imgui.SameLine()
+    if imgui.Button("Zero -> Arena###vive_zero_arena"):
+      self._send_vive_anchor("arena_center")
+    imgui.SameLine()
+    if imgui.Button("Zero -> Base###vive_zero_base"):
+      self._send_vive_anchor("dragonbot_base")
+    imgui.SameLine()
+    if imgui.Button("Save Calib###vive_save_calib"):
+      self._send_vive_anchor("save_calib")
+
+    # Yaw alignment + display & closed-loop toggles
+    c_yaw, self.vive_yaw_offset_deg = imgui.SliderFloat(
+        "Frame Yaw Align (deg)###vive_yaw_align", self.vive_yaw_offset_deg, -180.0, 180.0
+    )
+    c_drv, self.vive_drive_robot_base = imgui.Checkbox(
+        "Drive DragonBot Base from Vive###vive_drive_base", self.vive_drive_robot_base
+    )
+    imgui.SameLine()
+    c_tr, self.vive_show_trail = imgui.Checkbox("3D Trail###vive_trail", self.vive_show_trail)
+    imgui.SameLine()
+    c_lh, self.vive_show_lh = imgui.Checkbox("Solved BS2###vive_lh", self.vive_show_lh)
+    imgui.SameLine()
+    if imgui.Button("Clear Trail###vive_clr_trail"):
+      self._send_vive_anchor("clear_trail")
+    imgui.SameLine()
+    if imgui.Button("Pair Idle Dongle###vive_pair_btn"):
+      self._send_vive_anchor("pair_dongles")
+    imgui.SameLine()
+    if imgui.Button("Re-Solve BS2###vive_resolve_btn"):
+      self._send_vive_anchor("resolve_lh")
+
+    if src_changed or c_yaw or c_drv or c_tr or c_lh:
+      self._send_vive_source()
+
+    if vt.calib_saved_msg:
+      imgui.TextWrapped(f"Calib: {vt.calib_saved_msg}")
+
+    # Live 6-DOF tracker & 2-tracker base fusion telemetry table
+    if imgui.BeginTable("LiveViveTelemetryTable", 2):
+      rows = [
+          ("Anchor / Base Stations", f"{vt.anchor_name} | {vt.num_lighthouses} Base Station(s) solved"),
+      ]
+      for tr in vt.trackers:
+        lock_tag = "LOCK" if tr.tracking_valid else "WAIT"
+        sid_short = tr.serial[-8:] if tr.serial else "pairing"
+        rows.append((
+            f"{tr.name} ({sid_short}) [{lock_tag}]",
+            f"({tr.x:+.3f}, {tr.y:+.3f}, {tr.z:+.3f})m | rpy({tr.roll_deg:+.0f},{tr.pitch_deg:+.0f},{tr.yaw_deg:+.0f}) | {tr.hz:.0f}Hz {tr.battery_pct}%",
+        ))
+      if vt.base_valid:
+        dist_str = f"dist={vt.baseline_measured_cm:.1f}cm (err {vt.baseline_err_mm:.1f}mm)" if vt.base_mode == "DUAL_TRACKER" else "1-tracker fallback"
+        rows.append((
+            f"2x Base Fusion ({vt.base_mode})",
+            f"x={vt.base_x:+.3f}m y={vt.base_y:+.3f}m yaw={vt.base_yaw_deg:+.1f}deg | {dist_str}",
+        ))
+      for label, val in rows:
+        imgui.TableNextRow()
+        imgui.TableSetColumnIndex(0)
+        imgui.TextUnformatted(label)
+        imgui.TableSetColumnIndex(1)
+        imgui.TextUnformatted(val)
+      imgui.EndTable()
 
   def _send_config(self) -> None:
     self.viewer.send_to_sim(
@@ -96,15 +221,15 @@ class ViewerPlugin(plugin.ViewerPlugin):
     changed = False
 
     imgui.TextUnformatted("Seating View (Open Garage Door):")
-    if imgui.Button("0: Face Outside (6.3m2)*##sl0"):
-      self.south_layout = 0
-      changed = True
-    imgui.SameLine()
-    if imgui.Button("1: Side West (7.1m2)##sl1"):
+    if self._toggle_button("1: Side West (Real)*", "sl1", self.south_layout == 1):
       self.south_layout = 1
       changed = True
     imgui.SameLine()
-    if imgui.Button("2: Side East (6.3m2)##sl2"):
+    if self._toggle_button("0: Face Outside", "sl0", self.south_layout == 0):
+      self.south_layout = 0
+      changed = True
+    imgui.SameLine()
+    if self._toggle_button("2: Side East", "sl2", self.south_layout == 2):
       self.south_layout = 2
       changed = True
 
@@ -180,14 +305,17 @@ class ViewerPlugin(plugin.ViewerPlugin):
     try:
       if not expanded:
         return
-      self.build_stage_nav_gui()
+      self.build_live_vive_gui()
       imgui.Separator()
-      self.build_stage_checklist_gui()
-      imgui.Separator()
-      self.build_layout_options_gui()
-      imgui.Separator()
-      self.build_robot_test_gui()
-      imgui.Separator()
-      self.build_audit_table_gui()
+      if imgui.CollapsingHeader("Garage Rearrangement & Calibration Planner###GaragePlannerSec"):
+        self.build_stage_nav_gui()
+        imgui.Separator()
+        self.build_stage_checklist_gui()
+        imgui.Separator()
+        self.build_layout_options_gui()
+        imgui.Separator()
+        self.build_robot_test_gui()
+        imgui.Separator()
+        self.build_audit_table_gui()
     finally:
       imgui.End()

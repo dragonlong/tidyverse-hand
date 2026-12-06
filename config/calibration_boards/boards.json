@@ -1,0 +1,38 @@
+{
+  "board_A": {
+    "name": "board_A",
+    "filename_stem": "charuco_board_A_7x5_30mm",
+    "role": "Intrinsics, Wrist RealSense eye-in-hand, and floor 3-camera cross-check",
+    "squares_x": 7,
+    "squares_y": 5,
+    "square_length_mm": 30.0,
+    "marker_length_mm": 22.0,
+    "dictionary": "DICT_4X4_50",
+    "legacy_pattern": false,
+    "trim_margin_mm": 10.0,
+    "pdf": "charuco_board_A_7x5_30mm.pdf",
+    "board_width_mm": 210.0,
+    "board_height_mm": 150.0,
+    "num_corners": 24,
+    "num_markers": 17,
+    "page": "letter"
+  },
+  "board_B": {
+    "name": "board_B",
+    "filename_stem": "charuco_board_B_6x4_24mm",
+    "role": "Compact rigid board mounted on YAM wrist/hand for Head RealSense & Base Logitech eye-to-hand",
+    "squares_x": 6,
+    "squares_y": 4,
+    "square_length_mm": 24.0,
+    "marker_length_mm": 17.6,
+    "dictionary": "DICT_4X4_50",
+    "legacy_pattern": false,
+    "trim_margin_mm": 8.0,
+    "pdf": "charuco_board_B_6x4_24mm.pdf",
+    "board_width_mm": 144.0,
+    "board_height_mm": 96.0,
+    "num_corners": 15,
+    "num_markers": 12,
+    "page": "letter"
+  }
+}

@@ -71,13 +71,23 @@ if [ "$CHECK_ONLY" = true ]; then
   (
     export PATH=$(echo "$PATH" | tr ':' '\n' | grep -v -E 'miniforge3|anaconda|miniconda' | tr '\n' ':' | sed 's/:$//')
     unset CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_EXE CONDA_PYTHON_EXE CONDA_SHLVL 2>/dev/null || true
-    python3 "$REPO_ROOT/ros2/src/robot_arms/robot_arms/yam_safe_controller.py" --read-only
+    export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-15}"
+    source /opt/ros/humble/setup.bash
+    if pgrep -f "yam_safe_controller" >/dev/null 2>&1; then
+      echo "[INFO] yam_safe_controller already running — reading /yam/joint_states passively (no CAN contention):"
+      timeout 3 ros2 topic echo /yam/joint_states --once || true
+    else
+      python3 "$REPO_ROOT/ros2/src/robot_arms/robot_arms/yam_safe_controller.py" --read-only
+    fi
   )
 
   if [ "$CAN0_MTU" -ge 72 ] && [ -x "$HOME/miniforge3/envs/tidybot2/bin/python" ]; then
     echo ""
     echo "=== [3/3] Passive Read-Only TidyBot2 Phoenix 6 Check (Zero Torque) ==="
-    CTR_TARGET=Hardware "$HOME/miniforge3/envs/tidybot2/bin/python" -c "
+    if pgrep -f "gamepad_teleop_spacemouse.py" >/dev/null 2>&1; then
+      echo "[OK] TidyBot2 base driver (gamepad_teleop_spacemouse.py) is already active on can0 (skipping duplicate Phoenix 6 handle)."
+    else
+      CTR_TARGET=Hardware "$HOME/miniforge3/envs/tidybot2/bin/python" -c "
 import time
 from phoenix6 import hardware
 fx = [hardware.TalonFX(i) for i in range(1, 9)]
@@ -94,6 +104,7 @@ for i, c in enumerate(cc, 1):
     s = c.get_absolute_position().refresh()
     print(f'  CC{i}: pos={s.value:+.4f} rot  status={s.status.name}')
 "
+    fi
   fi
   echo ""
   echo "=== Preflight Check Complete ==="

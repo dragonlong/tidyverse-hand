@@ -2,20 +2,33 @@
 
 from __future__ import annotations
 
+from collections import deque
+import json
 import math
 from pathlib import Path
+import socket
 import sys
+import threading
+import time
+from typing import Any
 
 import mujoco
 from mujoco.studio import messages
 from mujoco.studio import plugin
 
 _DIR = Path(__file__).resolve().parent
-if str(_DIR) not in sys.path:
-  sys.path.insert(0, str(_DIR))
+_REPO_ROOT = _DIR.parents[1]
+_HW_DIR = _REPO_ROOT / "scripts" / "hardware"
+for _p in (str(_DIR), str(_HW_DIR)):
+  if _p not in sys.path:
+    sys.path.insert(0, _p)
 
 from garage_layout import (
     ARENA_CENTER_XY,
+    DESK_DEPTH,
+    DESK_LEN,
+    DESK_X,
+    DESK_Y,
     NUM_STAGES,
     STAGES,
     Pose6D,
@@ -29,6 +42,17 @@ from garage_layout import (
 )
 import messages as user_messages
 from scene_builder import DRAGONBOT_XML, build_garage_spec
+from vive_tracker_reader import (
+    DEFAULT_CALIB_PATH,
+    GarageFrameCalibration,
+    MockTrackerReader,
+    SurviveTrackerReader,
+    fuse_dual_tracker_base_pose,
+    pair_watchman_dongles,
+    quat_from_z_yaw,
+    quat_to_euler_deg,
+    rotate_vec_z,
+)
 
 _WATCH_FILES = [
     str(DRAGONBOT_XML),
@@ -46,12 +70,12 @@ _TOUR_HOLD_DUR_S = 1.8
 class SimPlugin(plugin.SimPlugin):
   """Animates 6-stage rearrangement from current state & controls real DragonBot."""
 
-  south_layout: int = 0
+  south_layout: int = 1
   server_tier: int = 2
   show_bmw: bool = True
   show_zones: bool = True
   show_vive_fov: bool = True
-  show_towel: bool = True
+  show_towel: bool = False
   smooth_transition: bool = True
 
   current_stage: int = 0
@@ -62,25 +86,268 @@ class SimPlugin(plugin.SimPlugin):
 
   calib_running: bool = False
   calib_t: float = 0.0
-  calib_phase: str = "UNDER WOOD DESK"
+  calib_phase: str = "DOCKED BY GREY DESK"
   manual_vx: float = 0.0
   manual_vy: float = 0.0
   manual_wz: float = 0.0
-  base_cmd_x: float = 1.62
-  base_cmd_y: float = -1.52
+  base_cmd_x: float = 1.66
+  base_cmd_y: float = 0.40
   base_cmd_th: float = math.pi * 0.5
 
   mocap_ids: dict[str, int] | None = None
   from_layout: dict[str, Pose6D] | None = None
   to_layout: dict[str, Pose6D] | None = None
-  from_robot: tuple[float, float, float] = (1.62, -1.52, math.pi * 0.5)
-  to_robot: tuple[float, float, float] = (1.62, -1.52, math.pi * 0.5)
+  from_robot: tuple[float, float, float] = (1.66, 0.40, math.pi * 0.5)
+  to_robot: tuple[float, float, float] = (1.66, 0.40, math.pi * 0.5)
   qpos_base_ids: tuple[int, int, int] = (0, 1, 2)
   act_base_ids: tuple[int, int, int] = (0, 1, 2)
   act_arm_ids: tuple[int, ...] = ()
   qpos_arm_ids: tuple[int, ...] = ()
   needs_robot_snap: bool = True
   last_sim_time: float = 0.0
+
+  # Live HTC Vive tracking state (class-level defaults for Studio --hot_reload)
+  vive_source: str = "direct_usb"
+  vive_active_source: str = ""
+  vive_drive_robot_base: bool = True
+  vive_show_trail: bool = True
+  vive_show_lh: bool = True
+  vive_reader: Any = None
+  vive_udp_sock: socket.socket | None = None
+  vive_mirror_sock: socket.socket | None = None
+  vive_calib: GarageFrameCalibration | None = None
+  vive_calib_mtime: float = 0.0
+  vive_last_raw_snap: dict[str, Any] | None = None
+  vive_last_udp_wall: float = 0.0
+  vive_last_tel_wall: float = 0.0
+  vive_last_mirror_wall: float = 0.0
+  vive_last_file_wall: float = 0.0
+  vive_calib_msg: str = ""
+  vive_mocap_trackers: tuple[int, ...] = ()
+  vive_mocap_lh: tuple[int, ...] = ()
+  vive_mocap_trail: tuple[int, ...] = ()
+  vive_mocap_fused: int = -1
+  vive_trail_pts: Any = None
+  vive_last_trail_pt: tuple[float, float, float] | None = None
+  vive_pairing_active: bool = False
+
+  def _ensure_vive_calib(self) -> GarageFrameCalibration:
+    try:
+      mtime = DEFAULT_CALIB_PATH.stat().st_mtime if DEFAULT_CALIB_PATH.exists() else 0.0
+    except OSError:
+      mtime = 0.0
+    if self.vive_calib is None or (mtime > 0.0 and mtime != self.vive_calib_mtime):
+      self.vive_calib = GarageFrameCalibration.load(DEFAULT_CALIB_PATH)
+      self.vive_calib_mtime = mtime
+    return self.vive_calib
+
+  def _wood_desk_anchor_pos(self) -> tuple[float, float, float]:
+    """Current wooden command desk surface point beside the laptop (matching IMG_8149)."""
+    layout = self._layout_for(self.target_stage)
+    wd = layout["wood_desk"]
+    off = rotate_vec_z((0.06, -0.06, 0.785), math.radians(wd.yaw))
+    return (wd.x + off[0], wd.y + off[1], wd.z + off[2])
+
+  def _stop_vive_backend(self) -> None:
+    if self.vive_reader is not None:
+      try:
+        self.vive_reader.stop()
+      except Exception:
+        pass
+      self.vive_reader = None
+    if self.vive_udp_sock is not None:
+      try:
+        self.vive_udp_sock.close()
+      except Exception:
+        pass
+      self.vive_udp_sock = None
+    self.vive_active_source = ""
+
+  def _ensure_vive_backend(self) -> None:
+    if self.vive_source == self.vive_active_source:
+      return
+    self._stop_vive_backend()
+    self.vive_last_raw_snap = None
+    src = self.vive_source
+    if src == "off":
+      self.vive_active_source = "off"
+      return
+    if src == "direct_usb":
+      try:
+        reader = SurviveTrackerReader()
+        reader.start()
+        self.vive_reader = reader
+        self.vive_active_source = "direct_usb"
+      except Exception as exc:
+        self.vive_last_raw_snap = {
+            "timestamp": time.time(),
+            "status": f"USB INIT ERROR: {exc}",
+            "trackers": [],
+            "lighthouses": [],
+        }
+        self.vive_active_source = "direct_usb"
+    elif src == "udp":
+      try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", 19876))
+        sock.setblocking(False)
+        self.vive_udp_sock = sock
+        self.vive_active_source = "udp"
+      except Exception as exc:
+        self.vive_last_raw_snap = {
+            "timestamp": time.time(),
+            "status": f"UDP BIND ERROR (:19876): {exc}",
+            "trackers": [],
+            "lighthouses": [],
+        }
+        self.vive_active_source = "udp"
+    elif src in ("mock_desk", "mock_dual"):
+      reader = MockTrackerReader(dual_mode=(src == "mock_dual"))
+      reader.start()
+      self.vive_reader = reader
+      self.vive_active_source = src
+      # Auto-anchor mock cleanly to wood desk (single) or arena center (dual)
+      calib = self._ensure_vive_calib()
+      if src == "mock_desk":
+        dp = self._wood_desk_anchor_pos()
+        calib.tx, calib.ty, calib.tz = dp[0], dp[1], dp[2]
+        calib.yaw_offset_deg = 0.0
+        calib.anchor_name = "mock_wood_desk"
+      else:
+        acx, acy, _, _ = arena_bounds_for_layout(self.south_layout)
+        calib.tx, calib.ty, calib.tz = acx, acy, 0.0
+        calib.yaw_offset_deg = 0.0
+        calib.anchor_name = "mock_arena_2x"
+
+  def _poll_vive_snapshot(self) -> dict[str, Any]:
+    self._ensure_vive_backend()
+    if self.vive_source == "off":
+      return {"timestamp": time.time(), "status": "OFF", "trackers": [], "lighthouses": []}
+    if self.vive_reader is not None:
+      snap = self.vive_reader.get_snapshot()
+      self.vive_last_raw_snap = snap
+      return snap
+    if self.vive_udp_sock is not None:
+      latest_bytes = None
+      while True:
+        try:
+          pkt, _ = self.vive_udp_sock.recvfrom(65535)
+          latest_bytes = pkt
+        except BlockingIOError:
+          break
+        except OSError:
+          break
+      if latest_bytes is not None:
+        try:
+          raw = json.loads(latest_bytes.decode("utf-8"))
+          self.vive_last_udp_wall = time.time()
+          self.vive_last_raw_snap = {
+              "timestamp": float(raw.get("timestamp", self.vive_last_udp_wall)),
+              "status": str(raw.get("status", "UDP STREAM")),
+              "trackers": list(raw.get("trackers_raw", [])),
+              "lighthouses": list(raw.get("lighthouses_raw", [])),
+          }
+        except Exception:
+          pass
+      if self.vive_last_raw_snap is not None and (time.time() - self.vive_last_udp_wall) < 2.0:
+        return self.vive_last_raw_snap
+      return {
+          "timestamp": time.time(),
+          "status": "UDP WAITING on 127.0.0.1:19876 (run vive_tracker_reader.py)",
+          "trackers": [],
+          "lighthouses": [],
+      }
+    return self.vive_last_raw_snap or {
+        "timestamp": time.time(),
+        "status": "NO BACKEND",
+        "trackers": [],
+        "lighthouses": [],
+    }
+
+  def _update_live_vive_scene(self, data: mujoco.MjData) -> tuple[dict[str, Any], list[dict[str, Any]], Any]:
+    snap = self._poll_vive_snapshot()
+    calib = self._ensure_vive_calib()
+    raw_trackers = snap.get("trackers", [])
+    raw_lhs = snap.get("lighthouses", [])
+
+    # Auto-anchor Tracker 0 onto wooden desk on very first optical lock if uncalibrated
+    first_valid = next((t for t in raw_trackers if t.get("tracking_valid")), None)
+    if first_valid is not None and calib.anchor_name == "uncalibrated":
+      dp = self._wood_desk_anchor_pos()
+      calib.anchor_tracker_to_garage_pose(
+          tuple(first_valid["pos"]),
+          tuple(first_valid["quat"]),
+          target_pos_g=dp,
+          target_yaw_deg=None,
+          anchor_name="auto_wood_desk",
+      )
+
+    trackers_g: list[dict[str, Any]] = []
+    for t in raw_trackers:
+      tg = dict(t)
+      if t.get("tracking_valid"):
+        pg, qg = calib.transform_pose(tuple(t["pos"]), tuple(t["quat"]))
+        tg["pos"] = list(pg)
+        tg["quat"] = list(qg)
+        tg["euler_deg"] = list(quat_to_euler_deg(qg))
+      else:
+        dp = self._wood_desk_anchor_pos()
+        tg["pos"] = list(dp)
+        tg["quat"] = [1.0, 0.0, 0.0, 0.0]
+        tg["euler_deg"] = [0.0, 0.0, 0.0]
+      trackers_g.append(tg)
+
+    # Update live tracker mocap bodies (up to 4): show all LOCKED trackers on slots 0..3;
+    # if none are locked yet, show a single desk preview puck on slot 0.
+    valid_trackers_g = [t for t in trackers_g if t.get("tracking_valid")]
+    for idx, mid in enumerate(self.vive_mocap_trackers):
+      if idx < len(valid_trackers_g):
+        data.mocap_pos[mid] = valid_trackers_g[idx]["pos"]
+        data.mocap_quat[mid] = valid_trackers_g[idx]["quat"]
+      elif idx == 0 and not valid_trackers_g and trackers_g:
+        data.mocap_pos[mid] = trackers_g[0]["pos"]
+        data.mocap_quat[mid] = trackers_g[0]["quat"]
+      else:
+        data.mocap_pos[mid] = [0.0, 0.0, -5.0]
+        data.mocap_quat[mid] = [1.0, 0.0, 0.0, 0.0]
+
+    # Update 3D motion trail behind primary locked tracker
+    if self.vive_trail_pts is None:
+      self.vive_trail_pts = deque(maxlen=max(1, len(self.vive_mocap_trail)))
+    if self.vive_show_trail and valid_trackers_g:
+      p0 = tuple(valid_trackers_g[0]["pos"])
+      if self.vive_last_trail_pt is None or math.dist(p0, self.vive_last_trail_pt) >= 0.025:
+        self.vive_trail_pts.append(p0)
+        self.vive_last_trail_pt = p0
+    for idx, mid in enumerate(self.vive_mocap_trail):
+      if self.vive_show_trail and idx < len(self.vive_trail_pts):
+        data.mocap_pos[mid] = list(self.vive_trail_pts[idx])
+      else:
+        data.mocap_pos[mid] = [0.0, 0.0, -5.0]
+
+    # Update detected Base Station 2.0 markers
+    valid_lhs = [lh for lh in raw_lhs if lh.get("tracking_valid")]
+    for idx, mid in enumerate(self.vive_mocap_lh):
+      if self.vive_show_lh and idx < len(valid_lhs):
+        pg, qg = calib.transform_pose(tuple(valid_lhs[idx]["pos"]), tuple(valid_lhs[idx]["quat"]))
+        data.mocap_pos[mid] = list(pg)
+        data.mocap_quat[mid] = list(qg)
+      else:
+        data.mocap_pos[mid] = [0.0, 0.0, -5.0]
+        data.mocap_quat[mid] = [1.0, 0.0, 0.0, 0.0]
+
+    base_est = fuse_dual_tracker_base_pose(trackers_g, calib)
+    if self.vive_mocap_fused >= 0:
+      if base_est.valid and base_est.mode == "DUAL_TRACKER" and len(valid_trackers_g) >= 2:
+        pa, pb = valid_trackers_g[0]["pos"], valid_trackers_g[1]["pos"]
+        mid_z = 0.5 * (pa[2] + pb[2])
+        data.mocap_pos[self.vive_mocap_fused] = [0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1]), mid_z]
+        data.mocap_quat[self.vive_mocap_fused] = list(quat_from_z_yaw(base_est.yaw_rad))
+      else:
+        data.mocap_pos[self.vive_mocap_fused] = [0.0, 0.0, -5.0]
+        data.mocap_quat[self.vive_mocap_fused] = [1.0, 0.0, 0.0, 0.0]
+    return snap, trackers_g, base_est
 
   def _layout_for(self, stage: int) -> dict[str, Pose6D]:
     return compute_stage_layout(
@@ -161,6 +428,20 @@ class SimPlugin(plugin.SimPlugin):
       bid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)
       if bid >= 0 and model.body_mocapid[bid] >= 0:
         self.mocap_ids[name] = int(model.body_mocapid[bid])
+
+    def _collect_mocap(prefix: str, count: int) -> tuple[int, ...]:
+      ids = []
+      for i in range(count):
+        bid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, f"{prefix}{i}")
+        if bid >= 0 and model.body_mocapid[bid] >= 0:
+          ids.append(int(model.body_mocapid[bid]))
+      return tuple(ids)
+
+    self.vive_mocap_trackers = _collect_mocap("live_vive_tracker_", 4)
+    self.vive_mocap_lh = _collect_mocap("live_vive_lh_", 4)
+    self.vive_mocap_trail = _collect_mocap("live_vive_trail_", 12)
+    bid_fused = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "live_vive_fused_pose")
+    self.vive_mocap_fused = int(model.body_mocapid[bid_fused]) if (bid_fused >= 0 and model.body_mocapid[bid_fused] >= 0) else -1
 
     self.from_layout = layout
     self.to_layout = layout
@@ -271,6 +552,163 @@ class SimPlugin(plugin.SimPlugin):
       self.calib_running = False
       self.calib_phase = "MANUAL JOG"
 
+  @messages.handler
+  def on_vive_source(self, snapshot: user_messages.ViveSourceSnapshot) -> None:
+    self.vive_source = str(snapshot.source)
+    self.vive_drive_robot_base = bool(snapshot.drive_robot_base)
+    self.vive_show_trail = bool(snapshot.show_live_trail)
+    self.vive_show_lh = bool(snapshot.show_live_lh)
+    calib = self._ensure_vive_calib()
+    if abs(calib.yaw_offset_deg - float(snapshot.yaw_offset_deg)) > 1e-4:
+      # Rotate around Tracker 0's current position if locked so the anchor stays pinned!
+      raw = self.vive_last_raw_snap or {}
+      first_valid = next((t for t in raw.get("trackers", []) if t.get("tracking_valid")), None)
+      if first_valid is not None:
+        cur_pg, _ = calib.transform_pose(tuple(first_valid["pos"]), tuple(first_valid["quat"]))
+        calib.yaw_offset_deg = float(snapshot.yaw_offset_deg)
+        calib.anchor_tracker_to_garage_pose(
+            tuple(first_valid["pos"]),
+            tuple(first_valid["quat"]),
+            target_pos_g=cur_pg,
+            target_yaw_deg=None,
+            anchor_name=calib.anchor_name,
+        )
+      else:
+        calib.yaw_offset_deg = float(snapshot.yaw_offset_deg)
+    self._ensure_vive_backend()
+
+  @messages.handler
+  def on_vive_anchor(self, event: user_messages.ViveAnchorEvent) -> None:
+    action = str(event.action)
+    calib = self._ensure_vive_calib()
+    if action == "clear_trail":
+      if self.vive_trail_pts is not None:
+        self.vive_trail_pts.clear()
+      self.vive_last_trail_pt = None
+      return
+    if action == "pair_dongles":
+      if self.vive_pairing_active:
+        return
+      self.vive_pairing_active = True
+      prev_src = self.vive_source if self.vive_source != "off" else "direct_usb"
+      self.vive_source = "off"
+      self._stop_vive_backend()
+      self.vive_calib_msg = "Pairing idle dongle (12s) — hold Tracker button 2s until BLINKING BLUE!"
+
+      def _run_pair() -> None:
+        try:
+          rc = pair_watchman_dongles(timeout_s=12.0, idle_only=True)
+          if rc == 0:
+            self.vive_calib_msg = "Paired OK! Reconnecting Direct USB..."
+          else:
+            self.vive_calib_msg = "Pair timeout — hold Tracker button 2s (blinking blue) and retry."
+        except Exception as exc:
+          self.vive_calib_msg = f"Pair error: {exc}"
+        finally:
+          self.vive_source = prev_src
+          self.vive_active_source = ""
+          self.vive_pairing_active = False
+
+      threading.Thread(target=_run_pair, daemon=True).start()
+      return
+    if action == "resolve_lh":
+      try:
+        cfg_p = Path.home() / ".config" / "libsurvive" / "config.json"
+        if cfg_p.exists():
+          cfg_p.unlink()
+        self._stop_vive_backend()
+        self.vive_active_source = ""
+        self.vive_calib_msg = "Cleared libsurvive cache — re-solving Base Stations (~15s)..."
+      except Exception as exc:
+        self.vive_calib_msg = f"Re-solve error: {exc}"
+      return
+    if action == "save_calib":
+      try:
+        calib.save(DEFAULT_CALIB_PATH)
+        self.vive_calib_mtime = DEFAULT_CALIB_PATH.stat().st_mtime
+        self.vive_calib_msg = f"Saved -> {DEFAULT_CALIB_PATH.name}"
+      except Exception as exc:
+        self.vive_calib_msg = f"Save failed: {exc}"
+      return
+    if action == "reset":
+      calib.tx = calib.ty = calib.tz = 0.0
+      calib.yaw_offset_deg = 0.0
+      calib.anchor_name = "raw_survive"
+      self.vive_calib_msg = "Reset to raw libsurvive frame"
+      if self.vive_trail_pts is not None:
+        self.vive_trail_pts.clear()
+      return
+
+    raw = self.vive_last_raw_snap or {}
+    first_valid = next((t for t in raw.get("trackers", []) if t.get("tracking_valid")), None)
+    if first_valid is None:
+      self.vive_calib_msg = "Wait for tracker LOCK before zeroing"
+      return
+
+    p_s = tuple(first_valid["pos"])
+    q_s = tuple(first_valid["quat"])
+    if action == "wood_desk":
+      dp = self._wood_desk_anchor_pos()
+      calib.anchor_tracker_to_garage_pose(p_s, q_s, dp, target_yaw_deg=None, anchor_name="wood_desk")
+      self.vive_calib_msg = f"Anchored to Wood Desk ({dp[0]:+.2f}, {dp[1]:+.2f}, {dp[2]:.2f}m)"
+    elif action == "arena_center":
+      acx, acy, _, _ = arena_bounds_for_layout(self.south_layout)
+      calib.anchor_tracker_to_garage_pose(p_s, q_s, (acx, acy, 0.03), target_yaw_deg=0.0, anchor_name="arena_center")
+      self.vive_calib_msg = f"Anchored to Arena ({acx:+.2f}, {acy:+.2f}, 0.03m)"
+    elif action == "dragonbot_base":
+      target = (self.base_cmd_x, self.base_cmd_y, 0.36)
+      calib.anchor_tracker_to_garage_pose(p_s, q_s, target, target_yaw_deg=math.degrees(self.base_cmd_th), anchor_name="dragonbot_base")
+      self.vive_calib_msg = f"Anchored to DragonBot ({target[0]:+.2f}, {target[1]:+.2f}m)"
+    elif action == "desk_edge_2pt":
+      valid_raw = [t for t in raw.get("trackers", []) if t.get("tracking_valid")]
+      if len(valid_raw) < 2:
+        self.vive_calib_msg = "Need BOTH trackers LOCKED on opposite ends of the 199.5cm desk edge"
+        return
+      p1 = tuple(valid_raw[0]["pos"])
+      p2 = tuple(valid_raw[1]["pos"])
+      dx, dy, dz = p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]
+      dist_m = math.sqrt(dx * dx + dy * dy + dz * dz)
+      horiz_m = math.hypot(dx, dy)
+      if horiz_m < 0.20:
+        self.vive_calib_msg = f"Trackers too close ({dist_m*100:.1f}cm) for desk-edge alignment"
+        return
+      # Align vector (p1 -> p2) along Garage +Y (North, +90 deg) along standing desk front edge,
+      # and auto-disambiguate the 180-deg sign flip so solved Base Stations lie inside the garage (West of East desk).
+      vec_yaw = math.atan2(dy, dx)
+      yaw_off_rad = math.atan2(math.sin(math.pi * 0.5 - vec_yaw), math.cos(math.pi * 0.5 - vec_yaw))
+      mid_s = (0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1]), 0.5 * (p1[2] + p2[2]))
+      front_x = DESK_X - DESK_DEPTH * 0.5 + 0.035  # ~3.5cm in from front edge (x ≈ +2.015m)
+      valid_lhs = [lh for lh in raw.get("lighthouses", []) if lh.get("tracking_valid")]
+      if valid_lhs:
+        rmid_a = rotate_vec_z(mid_s, yaw_off_rad)
+        tx_a = front_x - rmid_a[0]
+        mean_lh_x = sum(rotate_vec_z(tuple(lh["pos"]), yaw_off_rad)[0] + tx_a for lh in valid_lhs) / len(valid_lhs)
+        if mean_lh_x > front_x:
+          yaw_off_rad = math.atan2(math.sin(yaw_off_rad + math.pi), math.cos(yaw_off_rad + math.pi))
+      calib.yaw_offset_deg = math.degrees(yaw_off_rad)
+      rmid = rotate_vec_z(mid_s, yaw_off_rad)
+      layout = self._layout_for(self.target_stage)
+      desk_z = layout["desk_top"].z + 0.018 + 0.022  # exact tabletop surface + puck center
+      calib.tx = front_x - rmid[0]
+      calib.ty = DESK_Y - rmid[1]
+      calib.tz = desk_z - rmid[2]
+      calib.anchor_name = "desk_199.5cm_edge"
+      err_mm = (dist_m - DESK_LEN) * 1000.0
+      dz_mm = abs(dz) * 1000.0
+      self.vive_calib_msg = (
+          f"Desk 2-pt aligned! Measured={dist_m*100:.2f}cm vs {DESK_LEN*100:.1f}cm "
+          f"(err {err_mm:+.1f}mm, dZ={dz_mm:.1f}mm, yaw={calib.yaw_offset_deg:+.1f}deg)"
+      )
+
+    if self.vive_trail_pts is not None:
+      self.vive_trail_pts.clear()
+    self.vive_last_trail_pt = None
+
+  @messages.handler
+  def on_exit(self, event: messages.ExitEvent) -> None:
+    del event
+    self._stop_vive_backend()
+
   def _step_calibration_sweep(self, dt: float) -> tuple[float, float, float, tuple[float, ...]]:
     """Drives DragonBot strictly inside East-half empty center arena (never crosses BMW 330e line!)."""
     self.calib_t += dt
@@ -347,8 +785,19 @@ class SimPlugin(plugin.SimPlugin):
             self.calib_running = True
             self.calib_t = 0.0
 
+    # Update live HTC Vive trackers, base stations, and 3D motion trail
+    vive_snap, vive_trackers_g, vive_base_est = self._update_live_vive_scene(data)
+
     arm_cmd = _ARM_READY if self.target_stage >= 4 else _ARM_STOWED
-    if self.calib_running and self.transition_t >= 1.0 and self.target_stage >= NUM_STAGES - 1:
+    if self.vive_drive_robot_base and vive_base_est.valid:
+      self.calib_running = False
+      self.tour_running = False
+      # Gentle room bounds only so real Vive trajectory is faithfully mirrored
+      self.base_cmd_x = max(-2.75, min(2.35, float(vive_base_est.x)))
+      self.base_cmd_y = max(-2.75, min(2.75, float(vive_base_est.y)))
+      self.base_cmd_th = float(vive_base_est.yaw_rad)
+      self.calib_phase = f"LIVE VIVE ({vive_base_est.mode})"
+    elif self.calib_running and self.transition_t >= 1.0 and self.target_stage >= NUM_STAGES - 1:
       self.base_cmd_x, self.base_cmd_y, self.base_cmd_th, arm_cmd = self._step_calibration_sweep(dt)
     elif (
         self.target_stage >= 4
@@ -364,7 +813,7 @@ class SimPlugin(plugin.SimPlugin):
       self.base_cmd_y = max(acy - ahd + 0.05, min(acy + ahd - 0.05, self.base_cmd_y + wy * dt))
       self.base_cmd_th += self.manual_wz * dt
     elif not self.calib_running:
-      self.calib_phase = "UNDER WOOD DESK" if self.target_stage <= 3 else (
+      self.calib_phase = "DOCKED BY GREY DESK" if self.target_stage <= 3 else (
           "PARKING DOCK" if self.target_stage == 4 else "READY IN VIVE ARENA"
       )
 
@@ -375,6 +824,95 @@ class SimPlugin(plugin.SimPlugin):
         data.ctrl[self.act_arm_ids[idx]] = qval
     if model.nu >= 16:
       data.ctrl[9:16] = _HAND_OPEN
+
+    # Mirror live Vive + fused base telemetry at ~100 Hz over UDP :19877 & 10 Hz /tmp file
+    # so external calibration/verification scripts share the exact live Studio feed.
+    now_wall = time.time()
+    if now_wall - self.vive_last_mirror_wall >= 0.01:
+      self.vive_last_mirror_wall = now_wall
+      calib = self._ensure_vive_calib()
+      mirror_payload = {
+          "wall_time": now_wall,
+          "status": str(vive_snap.get("status", "")),
+          "anchor_name": calib.anchor_name,
+          "yaw_offset_deg": calib.yaw_offset_deg,
+          "drive_robot_base": self.vive_drive_robot_base,
+          "base_mount_a": list(calib.base_mount_a),
+          "base_mount_b": list(calib.base_mount_b),
+          "tracker_roles": dict(calib.tracker_roles),
+          "trackers_garage": vive_trackers_g,
+          "trackers_raw": vive_snap.get("trackers", []),
+          "num_lighthouses": sum(1 for lh in vive_snap.get("lighthouses", []) if lh.get("tracking_valid")),
+          "base_est": {
+              "valid": bool(vive_base_est.valid),
+              "mode": str(vive_base_est.mode),
+              "x": float(vive_base_est.x),
+              "y": float(vive_base_est.y),
+              "z": float(vive_base_est.z),
+              "yaw_rad": float(vive_base_est.yaw_rad),
+              "yaw_deg": float(vive_base_est.yaw_deg),
+              "baseline_measured_m": float(vive_base_est.baseline_measured_m),
+              "baseline_expected_m": float(vive_base_est.baseline_expected_m),
+              "baseline_err_mm": float(vive_base_est.baseline_err_mm),
+              "tracker_a_id": str(vive_base_est.tracker_a_id),
+              "tracker_b_id": str(vive_base_est.tracker_b_id),
+          },
+      }
+      try:
+        if self.vive_mirror_sock is None:
+          self.vive_mirror_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        raw_bytes = json.dumps(mirror_payload).encode("utf-8")
+        self.vive_mirror_sock.sendto(raw_bytes, ("127.0.0.1", 19877))
+        if now_wall - self.vive_last_file_wall >= 0.10:
+          self.vive_last_file_wall = now_wall
+          tmp_p = Path("/tmp/dragonbot_vive_live.json.tmp")
+          dst_p = Path("/tmp/dragonbot_vive_live.json")
+          tmp_p.write_bytes(raw_bytes)
+          tmp_p.replace(dst_p)
+      except Exception:
+        pass
+
+    # Publish live Vive telemetry snapshot to viewer at ~20 Hz
+    if now_wall - self.vive_last_tel_wall >= 0.05:
+      self.vive_last_tel_wall = now_wall
+      calib = self._ensure_vive_calib()
+      t_items = tuple(
+          user_messages.ViveTrackerTelemetry(
+              name=str(t["name"]),
+              serial=str(t.get("serial", "")),
+              tracking_valid=bool(t.get("tracking_valid", False)),
+              x=float(t["pos"][0]),
+              y=float(t["pos"][1]),
+              z=float(t["pos"][2]),
+              roll_deg=float(t["euler_deg"][0]),
+              pitch_deg=float(t["euler_deg"][1]),
+              yaw_deg=float(t["euler_deg"][2]),
+              hz=float(t.get("hz", 0.0)),
+              battery_pct=int(t.get("battery_pct", 0)),
+              charging=bool(t.get("charging", False)),
+          )
+          for t in vive_trackers_g[:4]
+      )
+      n_lh = sum(1 for lh in vive_snap.get("lighthouses", []) if lh.get("tracking_valid"))
+      self.handle.send_to_viewer(
+          user_messages.ViveTelemetrySnapshot(
+              source=self.vive_source,
+              status=str(vive_snap.get("status", "")),
+              anchor_name=calib.anchor_name,
+              yaw_offset_deg=calib.yaw_offset_deg,
+              drive_robot_base=self.vive_drive_robot_base,
+              num_lighthouses=n_lh,
+              trackers=t_items,
+              base_valid=bool(vive_base_est.valid),
+              base_mode=str(vive_base_est.mode),
+              base_x=float(vive_base_est.x),
+              base_y=float(vive_base_est.y),
+              base_yaw_deg=float(vive_base_est.yaw_deg),
+              baseline_measured_cm=float(vive_base_est.baseline_measured_m * 100.0),
+              baseline_err_mm=float(vive_base_est.baseline_err_mm),
+              calib_saved_msg=self.vive_calib_msg,
+          )
+      )
 
   @messages.handler
   def on_post_step(self, event: messages.PostStepEvent) -> None:

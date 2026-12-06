@@ -24,6 +24,7 @@ The goal is to enable robots with multi-finger hands and a mobile base to perfor
 ## Documentation
 
 For a deeper understanding of the system, see the [`docs/`](docs/) folder:
+- [`docs/QUICKSTART.md`](docs/QUICKSTART.md) — **Mac-terminal-only 5-step quick start, test & safe exit cheat sheet**
 - [`docs/KNOWLEDGE_BASE.md`](docs/KNOWLEDGE_BASE.md) — **compact verified hardware/bus/param knowledge base (start fresh sessions here)**
 - [`docs/hardware_bringup_and_calibration_runbook.md`](docs/hardware_bringup_and_calibration_runbook.md) — **one-click start/stop, safety/E-stop rules, hardware map, today's fixes & next-phase calibration roadmap**
 - [`docs/LESSONS_LEARNED.md`](docs/LESSONS_LEARNED.md) — dated failure/fix engineering ledger

@@ -1,0 +1,21 @@
+{
+  "tx": 1.5421,
+  "ty": 0.6852,
+  "tz": 0.2072,
+  "yaw_offset_deg": 87.9822,
+  "anchor_name": "desk_199.5cm_edge_3bs_adjusted",
+  "tracker_roles": {
+    "LHR-37E5D7F6": "base_a",
+    "LHR-9DEC1F7D": "base_b"
+  },
+  "base_mount_a": [
+    0.25,
+    0.232,
+    0.414
+  ],
+  "base_mount_b": [
+    -0.25,
+    -0.232,
+    0.414
+  ]
+}

@@ -8,6 +8,7 @@
     :root {
       --bg: #0f1218;
       --card: #171c26;
+      --card-2: #121720;
       --border: #263042;
       --text: #e6ecf5;
       --muted: #93a1b8;
@@ -23,7 +24,7 @@
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
       background: var(--bg);
       color: var(--text);
-      line-height: 1.5;
+      line-height: 1.55;
     }
     .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 20px 64px; }
     header {
@@ -59,19 +60,17 @@
     .pill.done, .pill.verified { background: rgba(61,220,132,0.16); color: var(--green); }
     .pill.next, .pill.needs_calib { background: rgba(245,166,35,0.18); color: var(--amber); }
     .pill.todo, .pill.pending { background: rgba(147,161,184,0.15); color: var(--muted); }
-    .roadmap-item {
-      padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,0.06);
-    }
+    .roadmap-item { padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,0.06); }
     .roadmap-item:last-child { border-bottom: none; }
     .roadmap-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
     .roadmap-title { font-weight: 600; font-size: 0.93rem; }
     .roadmap-notes { color: var(--muted); font-size: 0.84rem; margin-top: 3px; }
     table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
-    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid rgba(255,255,255,0.06); vertical-align: top; }
-    th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid rgba(255,255,255,0.07); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; background: rgba(255,255,255,0.02); }
     code {
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      background: var(--code-bg); padding: 2px 6px; border-radius: 5px; font-size: 0.82rem;
+      background: var(--code-bg); padding: 2px 6px; border-radius: 5px; font-size: 0.82rem; color: #c9e4ff;
     }
     .cmd-row {
       display: flex; justify-content: space-between; align-items: center; gap: 10px;
@@ -80,6 +79,16 @@
     }
     .cmd-label { font-size: 0.76rem; color: var(--muted); margin-bottom: 2px; }
     .cmd-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.82rem; color: #c9e4ff; word-break: break-all; }
+    button.btn, .doc-link {
+      display: inline-flex; align-items: center; gap: 6px;
+      text-decoration: none; color: var(--blue); background: rgba(77,163,255,0.10);
+      border: 1px solid rgba(77,163,255,0.28); padding: 6px 12px; border-radius: 8px;
+      font-size: 0.84rem; cursor: pointer; font-family: inherit;
+    }
+    button.btn:hover, .doc-link:hover { background: rgba(77,163,255,0.22); }
+    button.btn.active, .doc-link.active {
+      background: rgba(77,163,255,0.28); border-color: var(--blue); color: #fff; font-weight: 600;
+    }
     button.copy-btn {
       flex-shrink: 0; background: #222b3a; color: var(--text); border: 1px solid var(--border);
       border-radius: 6px; padding: 5px 10px; font-size: 0.76rem; cursor: pointer;
@@ -90,7 +99,7 @@
       border-radius: 8px; padding: 8px 12px; font-size: 0.86rem; margin-bottom: 12px;
     }
     .devlog-entry {
-      padding: 14px 16px; background: #121720; border: 1px solid var(--border);
+      padding: 14px 16px; background: var(--card-2); border: 1px solid var(--border);
       border-radius: 10px; margin-bottom: 12px;
     }
     .devlog-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
@@ -98,12 +107,51 @@
     .tag { font-size: 0.72rem; background: rgba(77,163,255,0.14); color: var(--blue); padding: 2px 7px; border-radius: 999px; margin-left: 4px; }
     ul.highlights { margin: 8px 0 0 18px; padding: 0; color: #cfd8e8; font-size: 0.87rem; }
     ul.highlights li { margin-bottom: 4px; }
-    .doc-links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
-    .doc-link {
-      text-decoration: none; color: var(--blue); background: rgba(77,163,255,0.10);
-      border: 1px solid rgba(77,163,255,0.28); padding: 6px 12px; border-radius: 8px; font-size: 0.84rem;
+    .doc-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+
+    /* Built-in Markdown Reader View */
+    #doc-view { display: none; }
+    .doc-toolbar {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 10px; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--border);
     }
-    .doc-link:hover { background: rgba(77,163,255,0.20); }
+    .doc-path { font-family: ui-monospace, monospace; color: var(--muted); font-size: 0.84rem; }
+    .md-body {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+      padding: 26px 30px; overflow-x: auto;
+    }
+    .md-body h1 { font-size: 1.65rem; margin: 0 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+    .md-body h2 { font-size: 1.28rem; margin: 26px 0 10px; padding-bottom: 6px; border-bottom: 1px solid rgba(255,255,255,0.08); color: #fff; }
+    .md-body h3 { font-size: 1.05rem; margin: 18px 0 8px; color: var(--blue); }
+    .md-body h4 { font-size: 0.95rem; margin: 14px 0 6px; color: #cfd8e8; }
+    .md-body p { margin: 0 0 12px; color: #d7e0ee; }
+    .md-body ul, .md-body ol { margin: 0 0 14px 22px; padding: 0; color: #d7e0ee; }
+    .md-body li { margin-bottom: 5px; }
+    .md-body hr { border: none; border-top: 1px solid var(--border); margin: 22px 0; }
+    .md-body blockquote {
+      margin: 0 0 14px; padding: 10px 14px; border-left: 3px solid var(--blue);
+      background: rgba(77,163,255,0.08); border-radius: 0 8px 8px 0; color: #d5e2f5;
+    }
+    .md-body pre {
+      background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px;
+      padding: 12px 14px; overflow-x: auto; margin: 0 0 14px; position: relative;
+    }
+    .md-body pre code { background: none; padding: 0; font-size: 0.83rem; line-height: 1.5; color: #d6e9ff; }
+    .md-body table { margin: 0 0 16px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+    .md-body a { color: var(--blue); text-decoration: none; }
+    .md-body a:hover { text-decoration: underline; }
+    .md-body details {
+      background: var(--card-2); border: 1px solid var(--border); border-radius: 8px;
+      padding: 10px 14px; margin-bottom: 14px;
+    }
+    .md-body summary { cursor: pointer; font-weight: 600; color: var(--blue); }
+    .md-check { display: inline-block; width: 16px; font-weight: 700; }
+    .md-check.checked { color: var(--green); }
+    .md-check.unchecked { color: var(--muted); }
+    .notice-box {
+      background: rgba(245,166,35,0.12); border: 1px solid rgba(245,166,35,0.38);
+      border-radius: 10px; padding: 14px 16px; color: #f9d89c; font-size: 0.9rem;
+    }
     footer { color: var(--muted); font-size: 0.8rem; margin-top: 28px; text-align: center; }
   </style>
 </head>
@@ -112,12 +160,14 @@
     <header>
       <div>
         <h1 id="proj-title">Dragonbot Engineering Dashboard</h1>
-        <div class="subtitle">Dated development tracker, verified calibration state &amp; lessons learned</div>
-        <div class="doc-links">
-          <a class="doc-link" href="KNOWLEDGE_BASE.md">Verified Knowledge Base</a>
-          <a class="doc-link" href="LESSONS_LEARNED.md">Lessons Learned</a>
-          <a class="doc-link" href="hardware_bringup_and_calibration_runbook.md">Bring-Up &amp; Roadmap Runbook</a>
-          <a class="doc-link" href="devlog/2026-12-03_hardware_bringup.md">Latest Devlog</a>
+        <div class="subtitle">Dated development tracker, verified calibration state &amp; rendered docs</div>
+        <div class="doc-links" id="nav-tabs">
+          <button class="btn active" data-nav="home" onclick="showHome()">Dashboard</button>
+          <button class="btn" data-nav="QUICKSTART.md" onclick="openDoc('QUICKSTART.md')">Quick Start</button>
+          <button class="btn" data-nav="KNOWLEDGE_BASE.md" onclick="openDoc('KNOWLEDGE_BASE.md')">Verified Knowledge Base</button>
+          <button class="btn" data-nav="LESSONS_LEARNED.md" onclick="openDoc('LESSONS_LEARNED.md')">Lessons Learned</button>
+          <button class="btn" data-nav="hardware_bringup_and_calibration_runbook.md" onclick="openDoc('hardware_bringup_and_calibration_runbook.md')">Bring-Up &amp; Roadmap</button>
+          <button class="btn" data-nav="devlog/2026-12-03_hardware_bringup.md" onclick="openDoc('devlog/2026-12-03_hardware_bringup.md')">Latest Devlog</button>
         </div>
       </div>
       <div class="meta-badges">
@@ -128,96 +178,113 @@
       </div>
     </header>
 
-    <div class="grid">
-      <section class="card">
-        <h2>
-          <span>Calibration &amp; Task Roadmap</span>
-          <span class="badge" id="roadmap-count">0 / 0</span>
-        </h2>
-        <div class="progress-bar"><div class="progress-fill" id="roadmap-fill" style="width:0%"></div></div>
-        <div id="roadmap-list"></div>
+    <!-- MAIN DASHBOARD VIEW -->
+    <main id="home-view">
+      <div class="grid">
+        <section class="card">
+          <h2>
+            <span>Calibration &amp; Task Roadmap</span>
+            <span class="badge" id="roadmap-count">0 / 0</span>
+          </h2>
+          <div class="progress-bar"><div class="progress-fill" id="roadmap-fill" style="width:0%"></div></div>
+          <div id="roadmap-list"></div>
+        </section>
+
+        <section class="card">
+          <h2>One-Click Operations &amp; Safe Exit</h2>
+          <div class="cmd-row">
+            <div>
+              <div class="cmd-label">1. Once per Robot-PC boot (CAN-FD can0 + serial-locked can_yam)</div>
+              <div class="cmd-code">sudo bash ~/tetheria/tidyverse-hand/scripts/hardware/setup_can_by_serial.sh</div>
+            </div>
+            <button class="copy-btn" onclick="copyCmd(this)">Copy</button>
+          </div>
+          <div class="cmd-row">
+            <div>
+              <div class="cmd-label">2. MacBook Passive Preflight Check (zero torque)</div>
+              <div class="cmd-code">bash scripts/hardware/start_dragonbot_mac.sh --check-only</div>
+            </div>
+            <button class="copy-btn" onclick="copyCmd(this)">Copy</button>
+          </div>
+          <div class="cmd-row">
+            <div>
+              <div class="cmd-label">3. MacBook One-Click Start (Arm + Hand + Studio; Base OFF)</div>
+              <div class="cmd-code">bash scripts/hardware/start_dragonbot_mac.sh</div>
+            </div>
+            <button class="copy-btn" onclick="copyCmd(this)">Copy</button>
+          </div>
+          <div class="cmd-row">
+            <div>
+              <div class="cmd-label">4. MacBook Full Start incl. Mobile Base (clear 1 m floor first!)</div>
+              <div class="cmd-code">bash scripts/hardware/start_dragonbot_mac.sh --with-base</div>
+            </div>
+            <button class="copy-btn" onclick="copyCmd(this)">Copy</button>
+          </div>
+          <div class="cmd-row">
+            <div>
+              <div class="cmd-label">5. Safe Drop-Proof Exit (after Open -&gt; SAFE PARK -&gt; DISARM)</div>
+              <div class="cmd-code">bash scripts/hardware/start_dragonbot_mac.sh --stop</div>
+            </div>
+            <button class="copy-btn" onclick="copyCmd(this)">Copy</button>
+          </div>
+          <div class="cmd-row">
+            <div>
+              <div class="cmd-label">Serve this dashboard + rendered Markdown docs locally</div>
+              <div class="cmd-code">python3 -m http.server 8090 --directory docs</div>
+            </div>
+            <button class="copy-btn" onclick="copyCmd(this)">Copy</button>
+          </div>
+        </section>
+      </div>
+
+      <section class="card" style="margin-bottom: 22px;">
+        <h2>Verified Hardware &amp; Calibration Parameter Snapshot</h2>
+        <table>
+          <thead>
+            <tr><th>Parameter</th><th>Current Verified Value</th><th>Status</th><th>Date</th></tr>
+          </thead>
+          <tbody id="params-body"></tbody>
+        </table>
+      </section>
+
+      <section class="card" style="margin-bottom: 22px;">
+        <h2>Dated Development Log</h2>
+        <div id="devlog-list"></div>
       </section>
 
       <section class="card">
-        <h2>One-Click Operations &amp; Safe Exit</h2>
-        <div class="cmd-row">
-          <div>
-            <div class="cmd-label">1. Once per Robot-PC boot (CAN-FD can0 + serial-locked can_yam)</div>
-            <div class="cmd-code">sudo bash ~/tetheria/tidyverse-hand/scripts/hardware/setup_can_by_serial.sh</div>
-          </div>
-          <button class="copy-btn" onclick="copyCmd(this)">Copy</button>
-        </div>
-        <div class="cmd-row">
-          <div>
-            <div class="cmd-label">2. MacBook Passive Preflight Check (zero torque)</div>
-            <div class="cmd-code">bash scripts/hardware/start_dragonbot_mac.sh --check-only</div>
-          </div>
-          <button class="copy-btn" onclick="copyCmd(this)">Copy</button>
-        </div>
-        <div class="cmd-row">
-          <div>
-            <div class="cmd-label">3. MacBook One-Click Start (Arm + Hand + Studio; Base OFF)</div>
-            <div class="cmd-code">bash scripts/hardware/start_dragonbot_mac.sh</div>
-          </div>
-          <button class="copy-btn" onclick="copyCmd(this)">Copy</button>
-        </div>
-        <div class="cmd-row">
-          <div>
-            <div class="cmd-label">4. MacBook Full Start incl. Mobile Base (clear 1 m floor first!)</div>
-            <div class="cmd-code">bash scripts/hardware/start_dragonbot_mac.sh --with-base</div>
-          </div>
-          <button class="copy-btn" onclick="copyCmd(this)">Copy</button>
-        </div>
-        <div class="cmd-row">
-          <div>
-            <div class="cmd-label">5. Safe Drop-Proof Exit (after Open -&gt; SAFE PARK -&gt; DISARM)</div>
-            <div class="cmd-code">bash scripts/hardware/start_dragonbot_mac.sh --stop</div>
-          </div>
-          <button class="copy-btn" onclick="copyCmd(this)">Copy</button>
-        </div>
-        <div class="cmd-row">
-          <div>
-            <div class="cmd-label">Serve this dashboard live locally</div>
-            <div class="cmd-code">python3 -m http.server 8090 --directory docs</div>
-          </div>
-          <button class="copy-btn" onclick="copyCmd(this)">Copy</button>
-        </div>
+        <h2>Engineering Lessons Learned (Searchable)</h2>
+        <input id="lesson-search" class="search-input" type="text" placeholder="Filter lessons by subsystem, symptom, or fix (e.g. CAN-FD, 8000 mA, drift)..." />
+        <table>
+          <thead>
+            <tr><th>Date</th><th>Subsystem</th><th>Symptom</th><th>Root Cause</th><th>Permanent Fix</th></tr>
+          </thead>
+          <tbody id="lessons-body"></tbody>
+        </table>
       </section>
-    </div>
+    </main>
 
-    <section class="card" style="margin-bottom: 22px;">
-      <h2>Verified Hardware &amp; Calibration Parameter Snapshot</h2>
-      <table>
-        <thead>
-          <tr><th>Parameter</th><th>Current Verified Value</th><th>Status</th><th>Date</th></tr>
-        </thead>
-        <tbody id="params-body"></tbody>
-      </table>
-    </section>
-
-    <section class="card" style="margin-bottom: 22px;">
-      <h2>Dated Development Log</h2>
-      <div id="devlog-list"></div>
-    </section>
-
-    <section class="card">
-      <h2>Engineering Lessons Learned (Searchable)</h2>
-      <input id="lesson-search" class="search-input" type="text" placeholder="Filter lessons by subsystem, symptom, or fix (e.g. CAN-FD, 8000 mA, drift)..." />
-      <table>
-        <thead>
-          <tr><th>Date</th><th>Subsystem</th><th>Symptom</th><th>Root Cause</th><th>Permanent Fix</th></tr>
-        </thead>
-        <tbody id="lessons-body"></tbody>
-      </table>
+    <!-- BUILT-IN MARKDOWN VIEWER -->
+    <section id="doc-view">
+      <div class="doc-toolbar">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <button class="btn" onclick="showHome()">&larr; Back to Dashboard</button>
+          <span class="doc-path" id="doc-path">docs/</span>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button class="copy-btn" id="copy-raw-btn" onclick="copyRawMarkdown()">Copy Raw Markdown</button>
+          <a class="copy-btn" id="open-raw-link" href="#" target="_blank" style="text-decoration:none;">Open Raw File</a>
+        </div>
+      </div>
+      <article class="md-body" id="md-content"></article>
     </section>
 
     <footer>
-      Tip: Append new sessions to <code>docs/devlog/entries.json</code>, <code>docs/LESSONS_LEARNED.md</code>, and <code>docs/KNOWLEDGE_BASE.md</code> at the end of each engineering day.
+      Tip: Run <code>python3 -m http.server 8090 --directory docs</code> and open <code>http://127.0.0.1:8090/dashboard.html</code> so all linked Markdown files render interactively in-browser.
     </footer>
   </div>
 
   <script>
-    // Inline fallback allows double-clicking docs/dashboard.html directly via file://
     const FALLBACK_DATA = {
       project: "Dragonbot v0.2 — TidyVerse",
       last_updated: "2026-12-03",
@@ -267,6 +334,229 @@
       ]
     };
 
+    // ── Lightweight, zero-dependency GitHub-Flavored Markdown -> HTML renderer ──
+    function escHtml(s) {
+      return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    function slugify(s) {
+      return s.toLowerCase().replace(/[^a-z0-9\s-]/g, "").trim().replace(/\s+/g, "-");
+    }
+
+    function renderInline(raw) {
+      // Preserve inline code spans first
+      const codes = [];
+      let s = raw.replace(/`([^`]+)`/g, (_, code) => {
+        codes.push("<code>" + escHtml(code) + "</code>");
+        return `\u0000CODE${codes.length - 1}\u0000`;
+      });
+      // Allow explicit <br> tags inside markdown tables
+      s = escHtml(s).replace(/&lt;br\s*\/?&gt;/gi, "<br>");
+      // Links [text](href)
+      s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, href) => {
+        if (href.endsWith(".md")) {
+          const clean = href.replace(/^docs\//, "");
+          return `<a href="#doc=${encodeURIComponent(clean)}" onclick="openDoc('${clean.replace(/'/g, "\\'")}');return false;">${label}</a>`;
+        }
+        if (href.startsWith("#")) {
+          return `<a href="${href}">${label}</a>`;
+        }
+        return `<a href="${href}" target="_blank" rel="noopener">${label}</a>`;
+      });
+      // Bold + italic
+      s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      s = s.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, "$1<em>$2</em>");
+      return s.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codes[Number(idx)]);
+    }
+
+    function renderMarkdown(md) {
+      const lines = md.replace(/\r\n/g, "\n").split("\n");
+      const out = [];
+      let i = 0;
+
+      const isTableSep = (line) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(line);
+      const splitRow = (line) => line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim());
+
+      while (i < lines.length) {
+        const line = lines[i];
+
+        // Blank line
+        if (!line.trim()) { i++; continue; }
+
+        // Fenced code block
+        const fence = line.match(/^\s*```(\w*)/);
+        if (fence) {
+          const buf = [];
+          i++;
+          while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) {
+            buf.push(lines[i]);
+            i++;
+          }
+          i++; // skip closing fence
+          out.push(`<pre><code>${escHtml(buf.join("\n"))}</code></pre>`);
+          continue;
+        }
+
+        // Raw <details>/<summary> passthrough
+        if (/^\s*<\/?(details|summary)/i.test(line)) {
+          out.push(line);
+          i++;
+          continue;
+        }
+
+        // Horizontal rule
+        if (/^\s*([-*_])\1{2,}\s*$/.test(line)) {
+          out.push("<hr>");
+          i++;
+          continue;
+        }
+
+        // Headings
+        const h = line.match(/^(#{1,4})\s+(.*)$/);
+        if (h) {
+          const lvl = h[1].length;
+          const id = slugify(h[2].replace(/`/g, ""));
+          out.push(`<h${lvl} id="${id}">${renderInline(h[2])}</h${lvl}>`);
+          i++;
+          continue;
+        }
+
+        // Blockquote
+        if (/^\s*>\s?/.test(line)) {
+          const qLines = [];
+          while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+            qLines.push(lines[i].replace(/^\s*>\s?/, ""));
+            i++;
+          }
+          out.push(`<blockquote>${qLines.map(l => renderInline(l)).join("<br>")}</blockquote>`);
+          continue;
+        }
+
+        // GFM Table
+        if (line.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+          const headers = splitRow(line);
+          i += 2;
+          const rows = [];
+          while (i < lines.length && lines[i].includes("|") && lines[i].trim() !== "") {
+            rows.push(splitRow(lines[i]));
+            i++;
+          }
+          out.push(
+            `<table><thead><tr>${headers.map(c => `<th>${renderInline(c)}</th>`).join("")}</tr></thead>` +
+            `<tbody>${rows.map(r => `<tr>${r.map(c => `<td>${renderInline(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`
+          );
+          continue;
+        }
+
+        // Unordered list (including task checkboxes)
+        if (/^\s*[-*]\s+/.test(line)) {
+          const items = [];
+          while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+            let txt = lines[i].replace(/^\s*[-*]\s+/, "");
+            if (/^\[x\]\s+/i.test(txt)) {
+              txt = `<span class="md-check checked">[x]</span> ` + renderInline(txt.replace(/^\[x\]\s+/i, ""));
+            } else if (/^\[ \]\s+/.test(txt)) {
+              txt = `<span class="md-check unchecked">[ ]</span> ` + renderInline(txt.replace(/^\[ \]\s+/, ""));
+            } else {
+              txt = renderInline(txt);
+            }
+            items.push(`<li>${txt}</li>`);
+            i++;
+          }
+          out.push(`<ul>${items.join("")}</ul>`);
+          continue;
+        }
+
+        // Ordered list
+        if (/^\s*\d+\.\s+/.test(line)) {
+          const items = [];
+          while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+            const txt = lines[i].replace(/^\s*\d+\.\s+/, "");
+            items.push(`<li>${renderInline(txt)}</li>`);
+            i++;
+          }
+          out.push(`<ol>${items.join("")}</ol>`);
+          continue;
+        }
+
+        // Paragraph
+        const pLines = [];
+        while (
+          i < lines.length &&
+          lines[i].trim() &&
+          !/^\s*(```|#{1,4}\s|>\s?|[-*]\s|\d+\.\s|[-*_]{3,}|<\/?(details|summary))/i.test(lines[i]) &&
+          !(lines[i].includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1]))
+        ) {
+          pLines.push(lines[i]);
+          i++;
+        }
+        out.push(`<p>${pLines.map(renderInline).join(" ")}</p>`);
+      }
+
+      return out.join("\n");
+    }
+
+    // ── View Switching & Document Loader ──
+    let currentRawMd = "";
+    let allLessons = [];
+
+    function setActiveNav(key) {
+      document.querySelectorAll("#nav-tabs [data-nav]").forEach(btn => {
+        btn.classList.toggle("active", btn.getAttribute("data-nav") === key);
+      });
+    }
+
+    function showHome(pushHash = true) {
+      document.getElementById("home-view").style.display = "block";
+      document.getElementById("doc-view").style.display = "none";
+      setActiveNav("home");
+      if (pushHash && location.hash) {
+        history.replaceState(null, "", location.pathname + location.search);
+      }
+    }
+
+    async function openDoc(relPath, pushHash = true) {
+      document.getElementById("home-view").style.display = "none";
+      document.getElementById("doc-view").style.display = "block";
+      document.getElementById("doc-path").textContent = "docs/" + relPath;
+      document.getElementById("open-raw-link").href = relPath;
+      document.getElementById("md-content").innerHTML = `<p style="color:#93a1b8">Loading <code>docs/${escHtml(relPath)}</code>...</p>`;
+      setActiveNav(relPath);
+      if (pushHash) {
+        location.hash = "doc=" + encodeURIComponent(relPath);
+      }
+      window.scrollTo({ top: 0, behavior: "instant" });
+
+      try {
+        const res = await fetch(relPath, { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        currentRawMd = await res.text();
+        document.getElementById("md-content").innerHTML = renderMarkdown(currentRawMd);
+      } catch (err) {
+        currentRawMd = "";
+        const isFile = location.protocol === "file:";
+        document.getElementById("md-content").innerHTML = `
+          <div class="notice-box">
+            <strong>Cannot load <code>docs/${escHtml(relPath)}</code> directly over <code>file://</code>.</strong><br><br>
+            ${isFile
+              ? `Browsers block local <code>fetch()</code> when opened via <code>file://</code>. Start the 1-line local server from your repo root so all Markdown docs render beautifully:<br><br>
+                 <code>python3 -m http.server 8090 --directory docs</code><br><br>
+                 Then open <code>http://127.0.0.1:8090/dashboard.html#doc=${encodeURIComponent(relPath)}</code>.`
+              : `Error loading file (${escHtml(String(err))}).`}
+          </div>`;
+      }
+    }
+
+    function copyRawMarkdown() {
+      if (!currentRawMd) return;
+      const btn = document.getElementById("copy-raw-btn");
+      navigator.clipboard.writeText(currentRawMd).then(() => {
+        const old = btn.textContent;
+        btn.textContent = "Copied!";
+        setTimeout(() => (btn.textContent = old), 1100);
+      });
+    }
+
     function copyCmd(btn) {
       const code = btn.parentElement.querySelector(".cmd-code").textContent;
       navigator.clipboard.writeText(code).then(() => {
@@ -276,8 +566,6 @@
       });
     }
 
-    let allLessons = [];
-
     function renderLessons(filterText = "") {
       const q = filterText.trim().toLowerCase();
       const rows = allLessons.filter(l =>
@@ -285,11 +573,11 @@
       );
       document.getElementById("lessons-body").innerHTML = rows.map(l => `
         <tr>
-          <td><code>${l.date}</code></td>
-          <td><strong>${l.subsystem}</strong></td>
-          <td>${l.symptom}</td>
-          <td style="color:#b8c4d9">${l.cause}</td>
-          <td style="color:#a7f3c8">${l.fix}</td>
+          <td><code>${escHtml(l.date)}</code></td>
+          <td><strong>${escHtml(l.subsystem)}</strong></td>
+          <td>${escHtml(l.symptom)}</td>
+          <td style="color:#b8c4d9">${escHtml(l.cause)}</td>
+          <td style="color:#a7f3c8">${escHtml(l.fix)}</td>
         </tr>
       `).join("") || `<tr><td colspan="5" style="color:#93a1b8">No matching lessons.</td></tr>`;
     }
@@ -308,19 +596,19 @@
       document.getElementById("roadmap-list").innerHTML = data.roadmap.map(r => `
         <div class="roadmap-item">
           <div class="roadmap-top">
-            <span class="roadmap-title">${r.title}</span>
-            <span><span class="pill ${r.status}">${r.status}</span></span>
+            <span class="roadmap-title">${escHtml(r.title)}</span>
+            <span><span class="pill ${escHtml(r.status)}">${escHtml(r.status)}</span></span>
           </div>
-          <div class="roadmap-notes">${r.notes}</div>
+          <div class="roadmap-notes">${escHtml(r.notes)}</div>
         </div>
       `).join("");
 
       document.getElementById("params-body").innerHTML = data.calibration_params.map(p => `
         <tr>
-          <td><strong>${p.name}</strong></td>
-          <td><code>${p.value}</code></td>
-          <td><span class="pill ${p.status}">${p.status.replace("_", " ")}</span></td>
-          <td><code>${p.updated}</code></td>
+          <td><strong>${escHtml(p.name)}</strong></td>
+          <td><code>${escHtml(p.value)}</code></td>
+          <td><span class="pill ${escHtml(p.status)}">${escHtml(p.status.replace("_", " "))}</span></td>
+          <td><code>${escHtml(p.updated)}</code></td>
         </tr>
       `).join("");
 
@@ -328,12 +616,12 @@
         <div class="devlog-entry">
           <div class="devlog-head">
             <div>
-              <span class="devlog-date">${d.date}</span> — <strong>${d.title}</strong>
-              ${(d.tags || []).map(t => `<span class="tag">${t}</span>`).join("")}
+              <span class="devlog-date">${escHtml(d.date)}</span> — <strong>${escHtml(d.title)}</strong>
+              ${(d.tags || []).map(t => `<span class="tag">${escHtml(t)}</span>`).join("")}
             </div>
-            <a class="doc-link" style="padding:3px 9px;font-size:0.78rem" href="${d.file}">Read Markdown</a>
+            <button class="btn" style="padding:3px 9px;font-size:0.78rem" onclick="openDoc('${d.file.replace(/'/g, "\\'")}')">Read Rendered Doc</button>
           </div>
-          <ul class="highlights">${d.highlights.map(h => `<li>${h}</li>`).join("")}</ul>
+          <ul class="highlights">${d.highlights.map(h => `<li>${escHtml(h)}</li>`).join("")}</ul>
         </div>
       `).join("");
 
@@ -342,11 +630,25 @@
     }
 
     document.getElementById("lesson-search").addEventListener("input", e => renderLessons(e.target.value));
+    window.addEventListener("keydown", e => {
+      if (e.key === "Escape" && document.getElementById("doc-view").style.display === "block") {
+        showHome();
+      }
+    });
+    window.addEventListener("hashchange", () => {
+      const m = location.hash.match(/^#doc=(.+)$/);
+      if (m) openDoc(decodeURIComponent(m[1]), false);
+      else showHome(false);
+    });
 
-    fetch("devlog/entries.json")
+    fetch("devlog/entries.json", { cache: "no-store" })
       .then(r => { if (!r.ok) throw new Error(); return r.json(); })
       .then(d => render(d, "entries.json (live)"))
       .catch(() => render(FALLBACK_DATA, "inline (file://)"));
+
+    // Restore #doc=... route on load
+    const initDoc = location.hash.match(/^#doc=(.+)$/);
+    if (initDoc) openDoc(decodeURIComponent(initDoc[1]), false);
   </script>
 </body>
 </html>

@@ -1,0 +1,362 @@
+{
+  "version": 1,
+  "server": {
+    "host": "127.0.0.1",
+    "port": 18775
+  },
+  "cameras": {
+    "head_cam": {
+      "role": "global_head",
+      "type": "realsense_rgbd",
+      "model": "Intel RealSense D455",
+      "serial": "318122301218",
+      "firmware": "5.17.0.10",
+      "usb_type_detected": "2.1",
+      "parent_body": "base_link",
+      "has_depth": true,
+      "depth_scale": 0.0010000000474974513,
+      "mount_note": "Mounted on rear-right vertical mast on TidyBot2 deck, upright, looking forward/down over YAM arm and workspace. Currently on USB 2.1 port (supports 640x480@30; move to USB 3.x port/cable for 1280x720@30).",
+      "stream": {
+        "width": 640,
+        "height": 480,
+        "fps": 15,
+        "fallback_fps": 15,
+        "align_depth_to_color": true,
+        "visual_preset": 1,
+        "laser_power": 300,
+        "jpeg_quality": 85,
+        "display_rotate_deg": 0
+      },
+      "intrinsics": {
+        "model": "pinhole",
+        "source": "realsense_factory_eeprom",
+        "calibrated": true,
+        "device_name": "Intel RealSense D455",
+        "width": 640,
+        "height": 480,
+        "fx": 384.414,
+        "fy": 383.8236,
+        "cx": 325.0288,
+        "cy": 240.0734,
+        "dist_coeffs": [
+          -0.055573,
+          0.065703,
+          -0.000157,
+          0.000322,
+          -0.020908
+        ],
+        "fovy_deg": 64.0283
+      },
+      "depth_intrinsics": {
+        "width": 640,
+        "height": 480,
+        "fx": 390.2259,
+        "fy": 390.2259,
+        "cx": 322.5354,
+        "cy": 240.6143
+      },
+      "mode": "eye_to_hand",
+      "extrinsics_opencv": {
+        "pos": [
+          -0.225863,
+          0.148563,
+          1.258204
+        ],
+        "quat_wxyz": [
+          0.386654,
+          -0.566368,
+          0.599701,
+          -0.412413
+        ],
+        "T_parent_cam": [
+          [
+            -0.05945184043135152,
+            -0.36038163939580314,
+            0.9309084555721465,
+            -0.22586307905474426
+          ],
+          [
+            -0.9982253820665111,
+            0.01828615292618645,
+            -0.0566718908218927,
+            0.1485633543067204
+          ],
+          [
+            0.0034007745431811026,
+            -0.9326256969425376,
+            -0.3608292451215022,
+            1.2582044375639905
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "extrinsics_mujoco": {
+        "pos": [
+          -0.225863,
+          0.148563,
+          1.258204
+        ],
+        "quat_wxyz": [
+          0.566368,
+          0.386654,
+          -0.412413,
+          -0.599701
+        ],
+        "fovy_deg": 64.0344,
+        "resolution": [
+          640,
+          480
+        ]
+      },
+      "calibration_metrics": {
+        "detector": "ecc_homography_board_B",
+        "init_method": "DANIILIDIS",
+        "init_reproj_rms_px": 2.8399,
+        "final_reproj_rms_px": 0.2573,
+        "loocv_reproj_rms_px": 0.3276,
+        "num_frames": 15,
+        "num_corners": 225
+      },
+      "depth_calibration_note": {
+        "status": "occ_and_tare_flashed_to_eeprom_2026_12_06",
+        "occ_health": -0.0323,
+        "tare_health": 0.0251,
+        "factory_backup_robot_pc": "/home/dragonx/d455_318122301218_calib_backup.bin",
+        "verified_valid_depth_pct": 84.8,
+        "verified_floor_flatness_std_mm": 4.4,
+        "verified_floor_slope_deg": 0.1,
+        "residual_scale_ratio": 0.978,
+        "note": "Direct Robot-PC USB port + power cycle + OCC/Tare fixed -168mm/-4.96deg warp to +0.10deg dead-flat (std=4.4mm) and -2.2% Board A Z residual (inside D455 spec)."
+      }
+    },
+    "wrist_cam": {
+      "role": "wrist_eye_in_hand",
+      "type": "realsense_rgbd",
+      "model": "Intel RealSense D435",
+      "serial": "332322072836",
+      "firmware": "5.17.0.10",
+      "usb_type_detected": "3.2",
+      "parent_body": "link_6",
+      "has_depth": true,
+      "depth_scale": 0.0010000000474974513,
+      "mount_note": "Eye-in-hand in white 3D-printed bracket beneath Aero Hand palm on YAM link_6, mounted inverted+rolled (~155 deg); fingers visible along bottom edge of native frame. Keep raw frames unrotated for exact intrinsics & hand-eye calibration.",
+      "stream": {
+        "width": 640,
+        "height": 480,
+        "fps": 15,
+        "fallback_fps": 15,
+        "align_depth_to_color": true,
+        "laser_power": 150,
+        "jpeg_quality": 85,
+        "display_rotate_deg": 0
+      },
+      "intrinsics": {
+        "model": "pinhole",
+        "source": "realsense_factory_eeprom",
+        "calibrated": true,
+        "device_name": "Intel RealSense D435",
+        "width": 640,
+        "height": 480,
+        "fx": 609.4088,
+        "fy": 609.6086,
+        "cx": 324.2021,
+        "cy": 247.8437,
+        "dist_coeffs": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fovy_deg": 42.9317
+      },
+      "depth_intrinsics": {
+        "width": 640,
+        "height": 480,
+        "fx": 384.0475,
+        "fy": 384.0475,
+        "cx": 319.6188,
+        "cy": 242.7168
+      },
+      "mode": "eye_in_hand",
+      "extrinsics_opencv": {
+        "pos": [
+          0.085119,
+          0.088565,
+          -0.018322
+        ],
+        "quat_wxyz": [
+          0.224086,
+          -0.019177,
+          -0.058939,
+          0.972596
+        ],
+        "T_parent_cam": [
+          [
+            -0.8988350902610706,
+            -0.43363051293467575,
+            -0.06371859043782374,
+            0.08511921019698165
+          ],
+          [
+            0.43815169207162663,
+            -0.8926231176660847,
+            -0.10605217839747458,
+            0.08856482004879031
+          ],
+          [
+            -0.010889226333561992,
+            -0.12324182755902867,
+            0.9923169235127289,
+            -0.01832201993077821
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "extrinsics_mujoco": {
+        "pos": [
+          0.085119,
+          0.088565,
+          -0.018322
+        ],
+        "quat_wxyz": [
+          0.019177,
+          0.224086,
+          0.972596,
+          0.058939
+        ],
+        "fovy_deg": 42.9786,
+        "resolution": [
+          640,
+          480
+        ]
+      },
+      "calibration_metrics": {
+        "init_method": "DANIILIDIS",
+        "init_reproj_rms_px": 3.2544,
+        "final_reproj_rms_px": 1.4066,
+        "loocv_reproj_rms_px": 2.0222,
+        "num_frames": 10,
+        "num_corners": 217,
+        "d435_depth_vs_pnp_mm": 0.3
+      }
+    },
+    "base_cam": {
+      "role": "mobile_base_front",
+      "type": "logitech_rgb",
+      "model": "Logitech Webcam C930e",
+      "serial": "881237AE",
+      "device": "/dev/v4l/by-id/usb-046d_Logitech_Webcam_C930e_881237AE-video-index0",
+      "usb_type_detected": "2.0",
+      "parent_body": "base_link",
+      "has_depth": false,
+      "depth_scale": null,
+      "mount_note": "Clipped at front-center of TidyBot2 base aluminum extrusion below top rail, upright, facing forward (+X) toward floor/workspace.",
+      "stream": {
+        "width": 640,
+        "height": 480,
+        "fps": 15,
+        "fourcc": "MJPG",
+        "autofocus": false,
+        "focus": 0,
+        "jpeg_quality": 85,
+        "display_rotate_deg": 0
+      },
+      "intrinsics": {
+        "model": "pinhole",
+        "source": "charuco_calibrated",
+        "calibrated": true,
+        "device_name": "Logitech Webcam C930e",
+        "width": 640,
+        "height": 480,
+        "fx": 507.8085,
+        "fy": 507.9013,
+        "cx": 334.1148,
+        "cy": 238.4177,
+        "dist_coeffs": [
+          0.092728,
+          -0.20904,
+          -0.00041,
+          0.000631,
+          0.028839
+        ],
+        "fovy_deg": 50.5845,
+        "reproj_rms_px": 0.2176,
+        "num_views": 28,
+        "focus_locked": 0
+      },
+      "mode": "bridge_from_wrist_cam",
+      "extrinsics_opencv": {
+        "pos": [
+          0.217923,
+          -0.035896,
+          0.312852
+        ],
+        "quat_wxyz": [
+          0.370976,
+          -0.591504,
+          0.601237,
+          -0.388605
+        ],
+        "T_parent_cam": [
+          [
+            -0.024999982476982385,
+            -0.42294157314833297,
+            0.9058120260732708,
+            0.21792336961817707
+          ],
+          [
+            -0.999594482943459,
+            -0.001781198299318549,
+            -0.028420010584398542,
+            -0.035896333387546824
+          ],
+          [
+            0.013633434825801802,
+            -0.9061552036132838,
+            -0.4227255332002301,
+            0.3128515131818848
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "extrinsics_mujoco": {
+        "pos": [
+          0.217923,
+          -0.035896,
+          0.312852
+        ],
+        "quat_wxyz": [
+          0.591504,
+          0.370976,
+          -0.388605,
+          -0.601237
+        ],
+        "fovy_deg": 50.5845,
+        "resolution": [
+          640,
+          480
+        ]
+      },
+      "calibration_metrics": {
+        "bridge_reproj_rms_px": 0.5232,
+        "num_frames": 32
+      }
+    }
+  }
+}

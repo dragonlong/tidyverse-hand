@@ -167,6 +167,9 @@ class SimPlugin(plugin.SimPlugin):
   min_clearance_mm: float = 100.0
   collision_msg: str = "CLEAR"
   floor_clearance_mm: float = 25.0
+  show_camera_frustums: bool = True
+  _preserve_pose_on_reload: bool = False
+  _q_waypoints: list[np.ndarray] | None = None
 
   guard: DragonbotCollisionGuard | None = None
   bridge: TwinBridgeClient | None = None
@@ -183,7 +186,7 @@ class SimPlugin(plugin.SimPlugin):
   def on_load_model(self, event: messages.LoadModelEvent) -> bool:
     if event.path:
       return False
-    spec = build_digital_twin_spec()
+    spec = build_digital_twin_spec(show_camera_frustums=self.show_camera_frustums)
     self.handle.set_model(spec, watch=_WATCH_FILES)
     return True
 
@@ -199,21 +202,25 @@ class SimPlugin(plugin.SimPlugin):
         for n in HAND_JOINT_NAMES_16
     ]
 
-    if self.guard is None:
-      self.guard = DragonbotCollisionGuard(floor_clearance_m=self.floor_clearance_mm / 1000.0)
+    # Always refresh guard on model load so dragonbot.xml edits take effect immediately
+    self.guard = DragonbotCollisionGuard(floor_clearance_m=self.floor_clearance_mm / 1000.0)
     if self.bridge is None:
       self.bridge = TwinBridgeClient(host="127.0.0.1", port=18765)
     if self.spacemouse is None:
       self.spacemouse = SpaceMouseHIDReader(max_xy_vel=self.sm_max_xy, max_wz_vel=self.sm_max_wz)
 
-    # Start cleanly at YAM zero-joint home + Aero Hand OPEN
     mujoco.mj_resetData(event.model, event.data)
-    self.q_target = YAM_HOME_Q.copy()
-    self.q_cmd = YAM_HOME_Q.copy()
-    self.hand_sliders_cmd = np.asarray(self.hand_sliders, dtype=np.float64)
-    self._hand_curr_ema = np.zeros(7, dtype=np.float64)
-    self.base_pose_cmd = np.zeros(3, dtype=np.float64)
-    self.base_jog_vel = np.zeros(3, dtype=np.float64)
+    if self._preserve_pose_on_reload:
+      self._preserve_pose_on_reload = False
+    else:
+      # Start cleanly at YAM zero-joint home + Aero Hand OPEN
+      self.q_target = YAM_HOME_Q.copy()
+      self.q_cmd = YAM_HOME_Q.copy()
+      self._q_waypoints = None
+      self.hand_sliders_cmd = np.asarray(self.hand_sliders, dtype=np.float64)
+      self._hand_curr_ema = np.zeros(7, dtype=np.float64)
+      self.base_pose_cmd = np.zeros(3, dtype=np.float64)
+      self.base_jog_vel = np.zeros(3, dtype=np.float64)
     event.data.qpos[0:3] = self.base_pose_cmd
     event.data.qpos[3:9] = self.q_cmd
     event.data.ctrl[0:3] = self.base_pose_cmd
@@ -308,6 +315,7 @@ class SimPlugin(plugin.SimPlugin):
   def on_set_arm_joints(self, ev: user_messages.SetArmJoints) -> None:
     if len(ev.q) == 6:
       self.arm_mode = "joint"
+      self._q_waypoints = None
       self._apply_guarded_arm_target(np.asarray(ev.q, dtype=np.float64))
       self._sync_ee_from_q(self.q_target)
 
@@ -315,6 +323,7 @@ class SimPlugin(plugin.SimPlugin):
   def on_step_arm_joint(self, ev: user_messages.StepArmJoint) -> None:
     if 0 <= ev.joint_idx < 6:
       self.arm_mode = "joint"
+      self._q_waypoints = None
       q_des = self.q_target.copy()
       q_des[ev.joint_idx] += math.radians(ev.delta_deg)
       self._apply_guarded_arm_target(q_des)
@@ -324,6 +333,7 @@ class SimPlugin(plugin.SimPlugin):
   def on_set_cartesian(self, ev: user_messages.SetCartesianTarget) -> None:
     if len(ev.pos_base) == 3 and len(ev.rpy_deg) == 3:
       self.arm_mode = "cartesian"
+      self._q_waypoints = None
       self.ee_pos_base = np.asarray(ev.pos_base, dtype=np.float64)
       self.ee_rpy_deg = np.asarray(ev.rpy_deg, dtype=np.float64)
       q_ik = self._solve_cartesian_ik(self.ee_pos_base, self.ee_rpy_deg, self.q_cmd)
@@ -333,8 +343,30 @@ class SimPlugin(plugin.SimPlugin):
   def on_apply_preset(self, ev: user_messages.ApplyArmPreset) -> None:
     if ev.preset in ARM_PRESETS:
       self.arm_mode = "joint"
-      self._apply_guarded_arm_target(ARM_PRESETS[ev.preset])
+      self._q_waypoints = None
+      q_dest = ARM_PRESETS[ev.preset]
+      # If straight-line unfold/fold near folded [0..0] clips wrist D435 against link_2,
+      # route automatically through a safe neutral-wrist unfold waypoint.
+      if self.guard is not None and not self.guard.check_path(self.q_cmd, q_dest).safe:
+        unfold_mid = np.array([float(q_dest[0]), 0.55, 0.85, 0.0, 0.0, 0.0], dtype=np.float64)
+        if (
+            self.guard.check_path(self.q_cmd, unfold_mid).safe
+            and self.guard.check_path(unfold_mid, q_dest).safe
+        ):
+          self._q_waypoints = [q_dest.copy()]
+          self._apply_guarded_arm_target(unfold_mid)
+          self._sync_ee_from_q(q_dest)
+          return
+      self._apply_guarded_arm_target(q_dest)
       self._sync_ee_from_q(self.q_target)
+
+  @messages.handler
+  def on_set_show_camera_frustums(self, ev: user_messages.SetShowCameraFrustums) -> None:
+    want = bool(ev.show)
+    if want != self.show_camera_frustums:
+      self.show_camera_frustums = want
+      self._preserve_pose_on_reload = True
+      self.handle.reload()
 
   @messages.handler
   def on_set_hand_preset(self, ev: user_messages.SetHandPreset) -> None:
@@ -411,6 +443,9 @@ class SimPlugin(plugin.SimPlugin):
 
     # 1. Rate-limit arm motion (stricter 0.40 rad/s when armed on real hardware!)
     armed = bool(telem is not None and telem.armed and not telem.estop)
+    if self._q_waypoints and float(np.max(np.abs(self.q_target - self.q_cmd))) < 0.02:
+      next_wp = self._q_waypoints.pop(0)
+      self._apply_guarded_arm_target(next_wp)
     max_vel = 0.40 if armed else 1.25
     max_step = max_vel * dt
     delta = np.clip(self.q_target - self.q_cmd, -max_step, max_step)
@@ -570,5 +605,6 @@ class SimPlugin(plugin.SimPlugin):
             sm_require_deadman=self.sm_require_deadman,
             sm_max_xy=self.sm_max_xy,
             sm_max_wz=self.sm_max_wz,
+            show_camera_frustums=self.show_camera_frustums,
         )
     )

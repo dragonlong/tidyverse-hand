@@ -364,6 +364,31 @@ def cmd_intrinsics(args: argparse.Namespace) -> None:
     print(f"     {intr_dict['width']}x{intr_dict['height']} fx={intr_dict['fx']} fy={intr_dict['fy']} fovy={intr_dict['fovy_deg']} deg")
     return
 
+  if args.source == "server":
+    from scripts.hardware.camera_client import DragonbotCameraClient
+
+    cam_client = DragonbotCameraClient(host="127.0.0.1", port=args.camera_port)
+    cams_info = cam_client.list_cameras()
+    if args.cam not in cams_info:
+      raise RuntimeError(f"Camera '{args.cam}' not found on server :{args.camera_port}. Available: {list(cams_info.keys())}")
+    cinfo = cams_info[args.cam]
+    # For RealSense cameras, pull verified factory EEPROM intrinsics directly unless --force-charuco
+    if cinfo.get("type") == "realsense_rgbd" and not args.force_charuco and cinfo.get("intrinsics"):
+      intr_dict = dict(cinfo["intrinsics"])
+      _save_camera_entry(
+          args.cameras_yaml,
+          args.cam,
+          {
+              "type": "realsense_rgbd",
+              "serial": cinfo.get("serial", ""),
+              "parent_body": cinfo.get("parent_body", CAMERA_DEFAULT_PARENTS.get(args.cam, "base_link")),
+              "intrinsics": intr_dict,
+          },
+      )
+      print(f"[OK] Saved factory RealSense intrinsics from server for '{args.cam}' (S/N {cinfo.get('serial')}) to {args.cameras_yaml}")
+      print(f"     {intr_dict['width']}x{intr_dict['height']} fx={intr_dict['fx']} fy={intr_dict['fy']} fovy={intr_dict['fovy_deg']} deg")
+      return
+
   import cv2
 
   board_spec = load_board_spec(args.board)
@@ -378,6 +403,55 @@ def cmd_intrinsics(args: argparse.Namespace) -> None:
       if img is not None:
         images.append(img)
     print(f"Loaded {len(images)} images from {args.image_dir}")
+  elif args.source == "server":
+    from scripts.hardware.camera_client import DragonbotCameraClient
+
+    board, detector = build_cv_charuco(board_spec)
+    cam_client = DragonbotCameraClient(host="127.0.0.1", port=args.camera_port)
+    cam_client.start_streaming(cams=[args.cam], include_depth=False, fps=12.0, scale=1.0, rgb_quality=75)
+    cam_client.wait_ready(timeout=5.0)
+    print(
+        f"Capturing ChArUco views for '{args.cam}' over camera server :{args.camera_port}.\n"
+        "Wave Board A across all 4 corners, near/far, tilted +-45 deg.\n"
+        "Press [SPACE] to save a lossless PNG view (aim for 25-30), [q] to solve."
+    )
+    try:
+      while True:
+        obs = cam_client.get_obs(args.cam)
+        if obs is None:
+          time.sleep(0.02)
+          continue
+        frame = obs.bgr
+        vis = frame.copy()
+        det = detect_charuco_corners(frame, board, detector, min_corners=6)
+        n_c = 0 if det is None else len(det[2])
+        color = (0, 220, 0) if det is not None else (0, 0, 255)
+        cv2.putText(
+            vis,
+            f"{args.cam} (server) | Captured: {len(images)} | Corners: {n_c} | [SPACE]=PNG [q]=solve",
+            (10, 28),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            color,
+            2,
+        )
+        cv2.imshow(f"Intrinsics - {args.cam}", vis)
+        key = cv2.waitKey(15) & 0xFF
+        if key == ord(" ") and det is not None:
+          # Grab a fresh lossless PNG frame for exact sub-pixel ChArUco accuracy
+          hi = cam_client.fetch_frame(args.cam, include_depth=False, scale=1.0, rgb_format="png")
+          hi_bgr = hi.bgr
+          hi_det = detect_charuco_corners(hi_bgr, board, detector, min_corners=6)
+          if hi_det is not None:
+            images.append(hi_bgr)
+            print(f"  Captured lossless PNG view #{len(images):02d} ({len(hi_det[2])} corners)")
+          else:
+            print("  [SKIP] Board moved during PNG capture — hold steady and press [SPACE] again")
+        elif key in (ord("q"), 27):
+          break
+    finally:
+      cam_client.close()
+      cv2.destroyAllWindows()
   else:
     cap = _open_opencv_camera(args.device, args.width, args.height, args.focus)
     board, detector = build_cv_charuco(board_spec)
@@ -416,17 +490,19 @@ def cmd_intrinsics(args: argparse.Namespace) -> None:
       cv2.destroyAllWindows()
 
   intr_dict = calibrate_intrinsics_from_images(images, board_spec, fisheye=args.fisheye)
+  intr_dict["calibrated"] = True
+  intr_dict["source"] = "charuco_calibrated"
   intr_dict["focus_locked"] = args.focus
-  _save_camera_entry(
-      args.cameras_yaml,
-      args.cam,
-      {
-          "type": "logitech_rgb" if args.cam == "base_cam" else "opencv_rgb",
-          "device": str(args.device),
-          "parent_body": CAMERA_DEFAULT_PARENTS.get(args.cam, "base_link"),
-          "intrinsics": intr_dict,
-      },
-  )
+  existing_cam = load_yaml_config(args.cameras_yaml).get("cameras", {}).get(args.cam, {})
+  updates: dict[str, Any] = {
+      "parent_body": existing_cam.get("parent_body", CAMERA_DEFAULT_PARENTS.get(args.cam, "base_link")),
+      "intrinsics": intr_dict,
+  }
+  if "type" not in existing_cam:
+    updates["type"] = "logitech_rgb" if args.cam == "base_cam" else "opencv_rgb"
+  if args.source != "server" and "device" not in existing_cam:
+    updates["device"] = str(args.device)
+  _save_camera_entry(args.cameras_yaml, args.cam, updates)
   print(f"[OK] Calibrated '{args.cam}' intrinsics -> {args.cameras_yaml}")
   print(
       f"     {intr_dict['width']}x{intr_dict['height']} ({intr_dict['model']}) "
@@ -653,6 +729,7 @@ def cmd_capture(args: argparse.Namespace) -> None:
   rs_pipeline = None
   rs_align = None
   cap = None
+  cam_client = None
   if args.source == "realsense":
     import pyrealsense2 as rs  # type: ignore
 
@@ -665,6 +742,17 @@ def cmd_capture(args: argparse.Namespace) -> None:
       cfg.enable_stream(rs.stream.depth, args.width, args.height, rs.format.z16, 30)
       rs_align = rs.align(rs.stream.color)
     rs_pipeline.start(cfg)
+  elif args.source == "server":
+    from scripts.hardware.camera_client import DragonbotCameraClient
+
+    cam_client = DragonbotCameraClient(host="127.0.0.1", port=args.camera_port)
+    cam_client.start_streaming(cams=[args.cam], include_depth=False, fps=12.0, scale=1.0, rgb_quality=75)
+    if not cam_client.wait_ready(timeout=5.0):
+      raise RuntimeError(
+          f"No frames from camera '{args.cam}' on 127.0.0.1:{args.camera_port}. "
+          "Start `bash scripts/hardware/start_cameras_mac.sh` first."
+      )
+    print(f"[OK] Connected to camera server :{args.camera_port} for '{args.cam}' (captures lossless PNG on [SPACE])")
   else:
     cap = _open_opencv_camera(args.device, args.width, args.height, args.focus)
 
@@ -688,6 +776,12 @@ def cmd_capture(args: argparse.Namespace) -> None:
         if not cf:
           continue
         frame = np.asanyarray(cf.get_data())
+      elif cam_client is not None:
+        obs = cam_client.get_obs(args.cam)
+        if obs is None:
+          time.sleep(0.02)
+          continue
+        frame = obs.bgr
       else:
         assert cap is not None
         ok, frame = cap.read()
@@ -714,27 +808,48 @@ def cmd_capture(args: argparse.Namespace) -> None:
       cv2.imshow(f"Capture - {args.cam}", vis)
       key = cv2.waitKey(15) & 0xFF
       if key == ord(" ") and det is not None and tel.yam_q is not None:
+        save_frame = frame
+        save_depth = depth_u16
+        save_n_c = n_c
+        if cam_client is not None:
+          hi = cam_client.fetch_frame(
+              args.cam,
+              include_depth=bool(args.save_depth),
+              scale=1.0,
+              rgb_format="png",
+              depth_mode="exact16",
+          )
+          tel = bridge.get_telemetry()
+          save_frame = hi.bgr
+          save_depth = hi.depth_u16
+          hi_det = detect_charuco_corners(save_frame, board, detector, min_corners=6)
+          if hi_det is None or tel.yam_q is None:
+            print("  [SKIP] Board lost during lossless PNG capture — hold steady and press [SPACE] again")
+            continue
+          save_n_c = len(hi_det[2])
         idx = len(frames_meta)
         rgb_name = f"rgb_{idx:03d}.png"
-        cv2.imwrite(str(out_dir / rgb_name), frame)
+        cv2.imwrite(str(out_dir / rgb_name), save_frame)
         depth_name = None
-        if depth_u16 is not None:
+        if save_depth is not None:
           depth_name = f"depth_{idx:03d}.npy"
-          np.save(out_dir / depth_name, depth_u16)
+          np.save(out_dir / depth_name, save_depth)
         frames_meta.append({
             "id": f"{idx:03d}",
             "rgb": rgb_name,
             "depth": depth_name,
             "timestamp": time.time(),
             "yam_q": [float(x) for x in tel.yam_q[:6]],
-            "num_corners": n_c,
+            "num_corners": save_n_c,
         })
-        print(f"  [OK] Saved frame {idx:03d} ({n_c} corners, q={[round(x, 2) for x in tel.yam_q[:6]]})")
+        print(f"  [OK] Saved frame {idx:03d} ({save_n_c} corners, q={[round(x, 2) for x in tel.yam_q[:6]]})")
       elif key in (ord("q"), 27):
         break
   finally:
     if rs_pipeline is not None:
       rs_pipeline.stop()
+    if cam_client is not None:
+      cam_client.close()
     if cap is not None:
       cap.release()
     cv2.destroyAllWindows()
@@ -1224,7 +1339,9 @@ def main() -> None:
   # intrinsics
   p_intr = sub.add_parser("intrinsics", help="Read RealSense factory intrinsics or calibrate RGB camera")
   p_intr.add_argument("--cam", required=True, help="Camera name (wrist_cam, head_cam, base_cam)")
-  p_intr.add_argument("--source", choices=("realsense", "opencv"), required=True)
+  p_intr.add_argument("--source", choices=("realsense", "opencv", "server"), required=True)
+  p_intr.add_argument("--camera-port", type=int, default=18775, help="Robot-PC camera server tunnel port")
+  p_intr.add_argument("--force-charuco", action="store_true", help="Force ChArUco intrinsics even for RealSense")
   p_intr.add_argument("--serial", type=str, default=None, help="RealSense serial number (optional)")
   p_intr.add_argument("--device", type=str, default="0", help="OpenCV device path or index")
   p_intr.add_argument("--image-dir", type=Path, default=None, help="Offline folder of ChArUco images")
@@ -1240,7 +1357,8 @@ def main() -> None:
   p_cap = sub.add_parser("capture", help="Capture synchronized camera RGB(+depth) & YAM joint states")
   p_cap.add_argument("--cam", required=True)
   p_cap.add_argument("--board", type=str, default="board_A")
-  p_cap.add_argument("--source", choices=("realsense", "opencv"), required=True)
+  p_cap.add_argument("--source", choices=("realsense", "opencv", "server"), required=True)
+  p_cap.add_argument("--camera-port", type=int, default=18775, help="Robot-PC camera server tunnel port")
   p_cap.add_argument("--serial", type=str, default=None)
   p_cap.add_argument("--device", type=str, default="0")
   p_cap.add_argument("--width", type=int, default=640)

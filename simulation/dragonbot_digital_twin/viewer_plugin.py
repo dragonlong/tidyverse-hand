@@ -228,6 +228,22 @@ class ViewerPlugin(plugin.ViewerPlugin):
       imgui.SameLine()
       imgui.TextUnformatted(f"[{s.floor_clearance_mm:.0f} mm]")
 
+      # ── 2b. Calibrated Cameras (3x) & 3D FOV Frustums ─────────────────────
+      imgui.Separator()
+      imgui.TextUnformatted("Calibrated Cameras (3x)  |  Switch POV: Studio Camera menu or [ / ]")
+      if _toggle_button(
+          "3D Camera FOV Frustums",
+          "cam_fov_toggle",
+          s.show_camera_frustums,
+          (0.14, 0.56, 0.72),
+      ):
+        self.viewer.send_to_sim(
+            user_messages.SetShowCameraFrustums(show=not s.show_camera_frustums)
+        )
+      _colored_text("  head_cam  (Cyan)  : RealSense D455 | 64.0 deg vFOV | 0.26 px BA", (0.35, 0.90, 1.00, 1.0))
+      _colored_text("  wrist_cam (Amber) : RealSense D435 | 43.0 deg vFOV | 1.41 px BA", (1.00, 0.74, 0.30, 1.0))
+      _colored_text("  base_cam  (Green) : Logitech C930e | 50.6 deg vFOV | 0.52 px BA", (0.40, 0.95, 0.55, 1.0))
+
       # ── 3. YAM Arm Control (Joint Jog OR Cartesian IK) ───────────────────
       imgui.Separator()
       imgui.TextUnformatted(

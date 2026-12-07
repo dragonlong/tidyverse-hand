@@ -1,6 +1,6 @@
 {
   "project": "Dragonbot v0.2 — TidyVerse",
-  "last_updated": "2026-12-05",
+  "last_updated": "2026-12-06",
   "robot_host": "dragonx@dragonx-MINI-S.local",
   "ros_domain_id": 15,
   "roadmap": [
@@ -54,25 +54,25 @@
     },
     {
       "id": "task2",
-      "phase": "Next Calibration",
+      "phase": "Calibration",
       "title": "Task 2: YAM Arm Base Extrinsics (T_base_yam) & Floor Height",
-      "status": "next",
-      "date": "TBD",
-      "notes": "Measure + touch-probe/AprilTag solve exact yam_mount (x,y,z,rpy) relative to TidyBot2 center and update dragonbot.xml."
+      "status": "done",
+      "date": "2026-12-06",
+      "notes": "17-pose settle-gated HTC Vive sweep + direct epoxy floor touch (H_deck=37.87 cm, -2.12 deg floor slope separated). Solved chassis-aligned yam_mount pos=[+0.1124,-0.0160,+0.3760] m (roll=-0.08, pitch=-0.01, yaw=-5.08 deg) + 60-sigma J4=-5.50 deg zero offset baked into link_4 -> 1.87 mm RMS / 2.24 mm LOOCV; CollisionGuard PASS."
     },
     {
       "id": "task3",
-      "phase": "Next Calibration",
-      "title": "Task 3: 4-Camera Intrinsics & Extrinsics (T_base_cam0..3)",
-      "status": "todo",
-      "date": "TBD",
-      "notes": "Lock 4 cameras by serial, ChArUco intrinsics (<0.5 px RMS), wrist AX=XB + 3 fixed base transforms, MuJoCo overlay check."
+      "phase": "Calibration",
+      "title": "Task 3: 3-Camera Intrinsics & Hand-Eye Extrinsics (head/wrist/base)",
+      "status": "done",
+      "date": "2026-12-06",
+      "notes": "Calibrated all 3 cameras: base_cam intrinsics 0.218 px (28 PNGs) + floor bridge 0.523 px (32 frames); head_cam D455 eye-to-hand 0.257 px BA / 0.328 px LOOCV (15/20 ECC Board B); wrist_cam D435 eye-in-hand 1.407 px BA / 2.022 px LOOCV (+0.3 mm D435 depth match, 1.0 mm wood-height err). 3-cam loop closure 1.79 px (6.1 mm @ 1.32 m); wrist_d435_col added & CollisionGuard PASS."
     },
     {
       "id": "task4",
-      "phase": "Manipulation",
+      "phase": "Next Manipulation",
       "title": "Task 4: Real Manipulation Tasks (Garage Sim -> Real World)",
-      "status": "todo",
+      "status": "next",
       "date": "TBD",
       "notes": "Transfer calibrated shoe-tidying & whole-body manipulation from Garage Digital Twin (Opt 0 center arena) to real garage."
     }
@@ -85,10 +85,45 @@
     { "name": "HTC Vive 3-Station Ground Truth", "value": "3x BS2 (Ch 1,2,4) + 2x wireless base trackers: 0.004-0.008mm static, 0.26mm baseline err @ 102.9Hz", "status": "verified", "updated": "2026-12-05" },
     { "name": "TidyBot2 Kinova Outer Frame", "value": "550mm (L) x 510mm (W) x 375mm (H), h_x=±0.19015m, h_y=±0.17015m, r=0.0508m (+0.88% lin, -0.17% ang)", "status": "verified", "updated": "2026-12-05" },
     { "name": "ENCODER_MAGNET_OFFSETS", "value": "[1706, -1027, 1848, 1437] / 4096 (-0.37 deg/m straight drift, +0.42 deg 4-turn closure)", "status": "verified", "updated": "2026-12-05" },
-    { "name": "YAM Mount (T_base_yam)", "value": "pos=(0.06, 0.00, 0.325) m (Kinova 375mm deck estimate)", "status": "needs_calib", "updated": "2026-12-05" },
-    { "name": "4 Cameras (T_base_cam0..3)", "value": "Not calibrated yet (target: config/cameras.yaml)", "status": "pending", "updated": "2026-12-03" }
+    { "name": "YAM Mount (T_base_yam)", "value": "pos=(0.1124, -0.0160, 0.3760) m, rpy=(-0.08, -0.01, -5.08) deg, J4=-5.50 deg baked (1.87 mm RMS / 2.24 mm LOOCV)", "status": "verified", "updated": "2026-12-06" },
+    { "name": "3 Cameras Intrinsics & Hand-Eye", "value": "head_cam [-0.226,+0.149,+1.258]m (0.26px BA/0.33px LOOCV); wrist_cam [+0.085,+0.089,-0.018]m (1.41px BA/+0.3mm D435); base_cam [+0.218,-0.036,+0.313]m (0.22px intr/0.52px bridge); 3-cam loop 1.79px (6.1mm)", "status": "verified", "updated": "2026-12-06" }
   ],
   "devlog": [
+    {
+      "date": "2026-12-06",
+      "title": "Task 3 Complete: 3-Camera Intrinsics, RGB-D Hand-Eye Extrinsics & MuJoCo Overlay Verification",
+      "file": "devlog/2026-12-06_three_camera_rgbd_hand_eye_calibration.md",
+      "tags": ["cameras", "hand-eye", "rgb-d", "realsense", "calibration", "mujoco"],
+      "highlights": [
+        "Calibrated base_cam (Logitech C930e, focus=0) via 28 hands-free lossless PNG views to 0.218 px RMS (fx=507.81, fy=507.90, fovy=50.58 deg) and bridged extrinsics across 32 frames (0.523 px BA).",
+        "Calibrated head_cam (D455, Board B on dorsal Aero Hand) via 2-stage ECC homography + 2D BA to 0.257 px RMS / 0.328 px LOOCV (1-2 px MuJoCo-on-RGB arm/hand overlay) and diagnosed +2.65 px D455 stereo disparity drift.",
+        "Calibrated wrist_cam (D435, Board A on floor) across zero-flex v1+v2 frames to 1.407 px BA / 2.022 px LOOCV (+0.3 mm D435 depth match, 3.7 mm floor flatness, +17.0 mm vs 16.0 mm board height) and diagnosed USB-C cable bracket flex at |J6| > 40 deg.",
+        "Closed independent 3-camera loop (head_cam [Board B] vs wrist_cam [Board A]) to 1.79 px (6.1 mm @ 1.32 m), added wrist_d435_col box to dragonbot.xml (CollisionGuard PASS, 0 self-occlusion), and parked/shut down safely."
+      ]
+    },
+    {
+      "date": "2026-12-06",
+      "title": "Task 2 Complete: Precision 6-DOF T_base_yam, Floor Height & YAM J4 Zero-Offset Calibration",
+      "file": "devlog/2026-12-06_t_base_yam_vive_calibration.md",
+      "tags": ["yam-arm", "calibration", "vive-tracker", "kinematics", "collision-guard"],
+      "highlights": [
+        "Captured two independent 17-pose collision-guarded YAM sweeps (<=0.22 rad/s, settle-gated q_std<=0.019 deg) + direct epoxy floor touch (H_deck=37.87 cm, 0.012 mm std), agreeing run-to-run within 0.3-0.5 mm.",
+        "Diagnosed 60-sigma physical YAM Joint 4 encoder zero offset (-5.50 deg / -0.0959 rad) & -2.12 deg garage floor drainage slope; baking J4 offset into link_4 cut fit RMS 3.5x (6.51 mm -> 1.87 mm, LOOCV 2.24 mm).",
+        "Updated simulation/dragonbot/dragonbot.xml (yam_mount flush at z=37.60 cm, roll=-0.08 deg, pitch=-0.01 deg, yaw=-5.08 deg) and config/t_base_yam.json; verified MuJoCo 4.0.1 FK parity (3.3e-13 mm) and DragonbotCollisionGuard PASS."
+      ]
+    },
+    {
+      "date": "2026-12-05",
+      "title": "3-Camera Registration & Live RGB-D Streaming Server (Robot PC -> MacBook :18775)",
+      "file": "devlog/2026-12-05_multi_camera_rgbd_streaming.md",
+      "tags": ["cameras", "realsense", "rgb-d", "streaming", "calibration"],
+      "highlights": [
+        "Visually verified & registered head_cam (RealSense D455 S/N 318122301218), wrist_cam (RealSense D435 S/N 332322072836), and base_cam (Logitech C930e 881237AE) with factory EEPROM intrinsics in config/cameras.yaml & .json.",
+        "Built Robot-PC server (camera_stream_server.py / 05_cameras.sh on :18775) with lazy on-demand rs.align (cut N100 idle CPU 4.3x from 38.2% to 8.8%), live dark-mode MJPEG dashboard, lossless PNG RGB, exact16 & fast inv8 depth, and auto-scaled intrinsics.",
+        "Built MacBook DragonbotCameraClient (camera_client.py), one-click start_cameras_mac.sh, and wired --source server (lossless PNG capture on [SPACE]) into scripts/calibration/calibrate_hand_eye.py.",
+        "Verified over 2.4 GHz WiFi SSH tunnel (aes128-gcm, IPQoS=none): 11.0-11.5 fps simultaneous 3-cam RGB-D (inv8, 3.0 mm err @ 1.92 m), 14.0-14.2 fps 3-cam VLA RGB-only, and 589 KB lossless PNG+exact16 calibration shots."
+      ]
+    },
     {
       "date": "2026-12-05",
       "title": "Task 1 Complete: Closed-Loop TidyBot2 Mobile Base Calibration with 100 Hz Dual-Tracker Vive",
@@ -211,6 +246,34 @@
       "symptom": "Straight-line drift (-9.51 deg/m); --zero-offsets after backward roll read -178 deg",
       "cause": "0.9-3.1 deg caster zero errors (+1.34 deg front-rear diff); -X roll aligns casters to 180 deg (inverting b_x if blindly applied)",
       "fix": "Always preview --zero-offsets before --apply; calibrate via 0-torque alignment + Vive ±X differential trim -> [1706,-1027,1848,1437]/4096 (-0.37 deg/m)"
+    },
+    {
+      "date": "2026-12-05",
+      "subsystem": "RealSense D455 & WiFi RGB-D",
+      "symptom": "D455 head_cam enumerated on USB 2.1 and persisted 0%-valid preset in RAM; full 640x480 3-cam RGB-D capped at 1-3 fps on 2.4 GHz WiFi",
+      "cause": "RealSense visual_preset persists in camera RAM across restarts; 2.4 GHz WiFi link limits SSH tunnel to ~0.8 MB/s",
+      "fix": "Set visual_preset=1 & laser_power=300 on startup; use SSH IPQoS=none + aes128-gcm (+24%) and ?scale=0.5 with auto-scaled intrinsics for 6-10 fps 3-cam streaming"
+    },
+    {
+      "date": "2026-12-06",
+      "subsystem": "YAM T_base_yam Calibration",
+      "symptom": "17-pose Vive sweep gave 6.51 mm RMS (Pose 00 = 16.67 mm), inverted +1.41 deg pitch, and z = 0.411 m (+36 mm above 37.5 cm deck)",
+      "cause": "Physical YAM J4 has a -5.50 deg encoder zero offset (170 mm * sin(5.5 deg) = 16.3 mm); garage floor slopes -2.12 deg South; Vive Tracker 3.0 libsurvive origin sits at bottom Datum A/B plane (not +39 mm dome top)",
+      "fix": "Direct epoxy floor touch (H_deck=37.87 cm) + floor-slope separation + baked -5.50 deg J4 offset into link_4 quat -> yam_mount z=37.60 cm (pitch=-0.01 deg), 1.87 mm RMS / 2.24 mm LOOCV"
+    },
+    {
+      "date": "2026-12-06",
+      "subsystem": "head_cam D455 Calibration & Depth",
+      "symptom": "OpenCV CharucoDetector returned 0/20 on Board B at 640x480; raw D455 depth pushed Board B +51 mm far and floor -168 mm / -4.96 deg",
+      "cause": "17.6 mm Board B markers span ~8x7 px (~1.2 px/bit) at fx=384 px; D455 stereo has +2.65 px disparity drift (1/z_corr = 1/z_raw + 0.0715 m^-1)",
+      "fix": "2-stage ECC homography + ArUco-only NCC -> 0.257 px BA / 0.328 px LOOCV; apply disparity correction (flattens floor to 0.0 mm / -0.05 deg) and run Intel rs-on-chip-calibration"
+    },
+    {
+      "date": "2026-12-06",
+      "subsystem": "wrist_cam D435 Mount & Bridge",
+      "symptom": "First wrist_cam sweep had 12.79 px BA RMS (32 px on 3 frames); single-client :18765 tripped 0.6 s watchdog once during PNG download",
+      "cause": "Stiff USB-C cable pushed D435 bracket 17-37 px (1.6-3.5 deg) at |J6| > 40 deg; WiFi burst briefly delayed heartbeat",
+      "fix": "Filter by fingertip shift <= 2 px (1.41 px BA, +0.3 mm D435 depth) & strain-relieve USB-C cable; sweep_hand_eye.py uses 30 Hz background heartbeat + auto-recovery + guaranteed re-arm-and-park in finally"
     }
   ]
 }

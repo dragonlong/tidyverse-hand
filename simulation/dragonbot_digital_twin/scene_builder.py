@@ -2,15 +2,79 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 import mujoco
+import numpy as np
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _DRAGONBOT_XML = _REPO_ROOT / "simulation" / "dragonbot" / "dragonbot.xml"
 
 
-def build_digital_twin_spec() -> mujoco.MjSpec:
-  """Builds the Dragonbot Digital Twin scene with a 3D EE IK target triad marker."""
+def _add_camera_frustum_geoms(
+    body: mujoco.MjsBody,
+    cam_name: str,
+    cam_pos: np.ndarray,
+    cam_quat: np.ndarray,
+    fovy_deg: float,
+    aspect: float,
+    depth_m: float,
+    rgba: list[float],
+    fov_pad: float = 1.12,
+) -> None:
+  """Adds 8 translucent capsule wireframe edges showing a camera's 3D FOV frustum.
+
+  Both near and far corners are scaled by fov_pad > 1.0 + capsule radius margin so
+  the wireframe sits strictly outside the camera's own image plane (0 self-occlusion).
+  """
+  rot = np.zeros(9, dtype=np.float64)
+  mujoco.mju_quat2Mat(rot, np.asarray(cam_quat, dtype=np.float64))
+  r_mat = rot.reshape(3, 3)
+
+  near_m = 0.045
+  tan_v = math.tan(math.radians(fovy_deg) * 0.5) * fov_pad
+  tan_h = tan_v * aspect
+  rad_ray = 0.0022
+  rad_frame = 0.0028
+  # Extra outward pad so the capsule cylinder surface never clips into the FOV corners
+  pad_near = 0.006
+
+  near_cam = [
+      np.array([-(near_m * tan_h + pad_near),  (near_m * tan_v + pad_near), -near_m]),
+      np.array([ (near_m * tan_h + pad_near),  (near_m * tan_v + pad_near), -near_m]),
+      np.array([ (near_m * tan_h + pad_near), -(near_m * tan_v + pad_near), -near_m]),
+      np.array([-(near_m * tan_h + pad_near), -(near_m * tan_v + pad_near), -near_m]),
+  ]
+  far_cam = [
+      np.array([-(depth_m * tan_h + pad_near),  (depth_m * tan_v + pad_near), -depth_m]),
+      np.array([ (depth_m * tan_h + pad_near),  (depth_m * tan_v + pad_near), -depth_m]),
+      np.array([ (depth_m * tan_h + pad_near), -(depth_m * tan_v + pad_near), -depth_m]),
+      np.array([-(depth_m * tan_h + pad_near), -(depth_m * tan_v + pad_near), -depth_m]),
+  ]
+  near_body = [cam_pos + r_mat @ c for c in near_cam]
+  far_body = [cam_pos + r_mat @ c for c in far_cam]
+
+  edges = [
+      (f"{cam_name}_ray_{i}", near_body[i], far_body[i], rad_ray) for i in range(4)
+  ] + [
+      (f"{cam_name}_frame_{i}", far_body[i], far_body[(i + 1) % 4], rad_frame) for i in range(4)
+  ]
+  for gname, p0, p1, rad in edges:
+    g = body.add_geom()
+    g.name = gname
+    g.type = mujoco.mjtGeom.mjGEOM_CAPSULE
+    g.fromto = [float(p0[0]), float(p0[1]), float(p0[2]), float(p1[0]), float(p1[1]), float(p1[2])]
+    g.size = [rad, 0.0, 0.0]
+    g.contype = 0
+    g.conaffinity = 0
+    g.density = 0.0
+    g.mass = 0.0
+    g.rgba = rgba
+    g.group = 2
+
+
+def build_digital_twin_spec(show_camera_frustums: bool = True) -> mujoco.MjSpec:
+  """Builds the Dragonbot Digital Twin scene with calibrated cameras and 3D EE IK triad."""
   spec = mujoco.MjSpec()
   spec.modelname = "dragonbot_digital_twin"
   spec.compiler.degree = False
@@ -24,12 +88,12 @@ def build_digital_twin_spec() -> mujoco.MjSpec:
   spec.visual.headlight.diffuse = [0.65, 0.65, 0.65]
   spec.visual.headlight.ambient = [0.25, 0.25, 0.25]
   spec.visual.headlight.specular = [0.10, 0.10, 0.10]
-  spec.visual.global_.azimuth = 140.0
-  spec.visual.global_.elevation = -22.0
+  spec.visual.global_.azimuth = 134.0
+  spec.visual.global_.elevation = -20.0
   spec.visual.global_.offwidth = 1280
   spec.visual.global_.offheight = 720
-  spec.stat.center = [0.25, 0.0, 0.55]
-  spec.stat.extent = 1.4
+  spec.stat.center = [0.16, 0.04, 0.68]
+  spec.stat.extent = 1.65
 
   sky = spec.add_texture()
   sky.type = mujoco.mjtTexture.mjTEXTURE_SKYBOX
@@ -74,10 +138,47 @@ def build_digital_twin_spec() -> mujoco.MjSpec:
   floor.material = "twin_floor_mat"
   floor.friction = [0.9, 0.02, 0.005]
 
-  # Attach calibrated Dragonbot (TidyBot2 base + YAM v1 arm + Aero Hand palm-down)
+  # Attach calibrated Dragonbot (TidyBot2 base + YAM v1 arm + calibrated Aero Hand + 3 cameras)
   # Note: right_hand_wrist.xml already provides 'hand_grasp_site' on hand_palm.
   robot_spec = mujoco.MjSpec.from_file(str(_DRAGONBOT_XML))
+  if show_camera_frustums:
+    frustum_cfg = {
+        "head_cam":  ("base_link", 0.72, [0.15, 0.85, 0.98, 0.55]),
+        "base_cam":  ("base_link", 0.58, [0.25, 0.92, 0.45, 0.55]),
+        "wrist_cam": ("link_6",    0.36, [1.00, 0.65, 0.15, 0.60]),
+    }
+    for cname, (bname, depth_m, rgba) in frustum_cfg.items():
+      cam = robot_spec.camera(cname)
+      parent_body = robot_spec.body(bname)
+      if cam is not None and parent_body is not None:
+        res = list(cam.resolution)
+        aspect = (float(res[0]) / float(res[1])) if (len(res) == 2 and res[1] > 0) else (640.0 / 480.0)
+        _add_camera_frustum_geoms(
+            parent_body,
+            cname,
+            np.asarray(cam.pos, dtype=np.float64),
+            np.asarray(cam.quat, dtype=np.float64),
+            float(cam.fovy),
+            aspect,
+            depth_m,
+            rgba,
+        )
+
   spec.attach(robot_spec, prefix="", suffix="", site=spec.worldbody.add_site(name="robot_origin"))
+
+  # Studio inspection cameras (switchable via Studio Camera selector or '[' / ']')
+  spec.worldbody.add_camera(
+      name="hero_3q_cam",
+      pos=[1.82, -1.62, 1.52],
+      xyaxes=[0.67, 0.74, 0.0, -0.24, 0.22, 0.945],
+      fovy=48.0,
+  )
+  spec.worldbody.add_camera(
+      name="side_profile_cam",
+      pos=[0.18, -1.95, 0.78],
+      xyaxes=[1.0, 0.0, 0.0, 0.0, 0.05, 0.999],
+      fovy=48.0,
+  )
 
   # Visual mocap triad showing Cartesian EE target in 3D space
   tgt = spec.worldbody.add_body()

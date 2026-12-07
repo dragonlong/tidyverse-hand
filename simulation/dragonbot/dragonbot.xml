@@ -64,6 +64,12 @@
     <material name="yam_light"     rgba="0.72 0.74 0.76 1"/>
     <material name="adapter_white" rgba="0.90 0.90 0.90 1"/>
 
+    <!-- Calibrated RGB-D / RGB camera housing & mast materials -->
+    <material name="cam_housing"   rgba="0.74 0.77 0.80 1" metallic="0.55" roughness="0.30"/>
+    <material name="cam_dark"      rgba="0.12 0.13 0.15 1" roughness="0.45"/>
+    <material name="cam_glass"     rgba="0.03 0.04 0.06 1" metallic="0.15" roughness="0.10"/>
+    <material name="mast_alu"      rgba="0.56 0.59 0.63 1" metallic="0.65" roughness="0.35"/>
+
     <!-- TidyBot2 Kinova-frame base meshes (real 550mm L x 510mm W x 375mm H deck, scaled from 465x465x325mm STL) -->
     <mesh name="base/bumper"       file="base/bumper.stl"       scale="1.1828 1.0968 1.1538" maxhullvert="64"/>
     <mesh name="base/bottom_plate" file="base/bottom_plate.stl" scale="1.1828 1.0968 1.1538" maxhullvert="64"/>
@@ -88,6 +94,28 @@
 
     <!-- ── TidyBot2 holonomic mobile base (3-DOF: x, y, theta) ───────────── -->
     <body name="base_link">
+      <!-- Calibrated head RealSense D455 (eye-to-hand, 2026-12-06, 0.257 px BA / 0.328 px LOOCV, OCC+Tare flashed) -->
+      <camera name="head_cam" pos="-0.225863 0.148563 1.258204" quat="0.566368 0.386654 -0.412413 -0.599701" fovy="64.0344" resolution="640 480"/>
+      <!-- RealSense D455 housing (124 x 29 x 26 mm, recessed 26 mm behind lens -> 0 self-occlusion) + rear mast -->
+      <geom name="head_d455_vis" type="box" size="0.062 0.0145 0.013"
+            pos="-0.250067 0.150036 1.267586" quat="0.566368 0.386654 -0.412413 -0.599701"
+            contype="0" conaffinity="0" group="2" density="0" mass="0" material="cam_housing"/>
+      <geom name="head_d455_glass_vis" type="box" size="0.058 0.0115 0.0015"
+            pos="-0.237034 0.149243 1.262534" quat="0.566368 0.386654 -0.412413 -0.599701"
+            contype="0" conaffinity="0" group="2" density="0" mass="0" material="cam_glass"/>
+      <geom name="head_d455_col" type="box" size="0.062 0.0145 0.013"
+            pos="-0.250067 0.150036 1.267586" quat="0.566368 0.386654 -0.412413 -0.599701"
+            group="3" contype="1" conaffinity="1" rgba="0.20 0.78 0.95 0.40"/>
+      <geom name="head_mast_vis" type="cylinder" size="0.012 0.449"
+            pos="-0.270 0.152 0.824" contype="0" conaffinity="0" group="2" density="0" mass="0" material="mast_alu"/>
+      <geom name="head_mast_foot_vis" type="cylinder" size="0.032 0.008"
+            pos="-0.270 0.152 0.383" contype="0" conaffinity="0" group="2" density="0" mass="0" material="cam_dark"/>
+      <geom name="head_mast_bracket_vis" type="box" size="0.018 0.014 0.012"
+            pos="-0.261238 0.150717 1.271915" quat="0.566368 0.386654 -0.412413 -0.599701"
+            contype="0" conaffinity="0" group="2" density="0" mass="0" material="cam_dark"/>
+      <geom name="head_mast_col" type="cylinder" size="0.016 0.449"
+            pos="-0.270 0.152 0.824" group="3" contype="1" conaffinity="1" rgba="0.20 0.78 0.95 0.35"/>
+
       <inertial pos="0 0 0.16" mass="60" diaginertia="1.6 1.6 2.3"/>
       <joint name="joint_x"  type="slide" axis="1 0 0" damping="10"/>
       <joint name="joint_y"  type="slide" axis="0 1 0" damping="10"/>
@@ -111,13 +139,18 @@
       <site name="vive_mount_a" pos="0.251 0.233 0.414" size="0.014" rgba="0.15 0.90 0.95 0.85" group="4"/>
       <site name="vive_mount_b" pos="-0.251 -0.233 0.414" size="0.014" rgba="0.95 0.45 0.15 0.85" group="4"/>
 
-      <!-- Forward-facing base camera -->
-      <camera name="base_cam" pos="0.285 0 0.385"
-              euler="0 -0.7853981634 -1.5707963268"
-              fovy="52.23384539951277" resolution="640 360"/>
+      <!-- Calibrated forward-facing base Logitech C930e (floor-bridge, 2026-12-06, 0.523 px BA) -->
+      <camera name="base_cam" pos="0.217923 -0.035896 0.312852" quat="0.591504 0.370976 -0.388605 -0.601237" fovy="50.5845" resolution="640 480"/>
+      <!-- Logitech C930e housing (94 x 24 x 24 mm, recessed 18 mm behind lens -> 0 self-occlusion) -->
+      <geom name="base_c930e_vis" type="box" size="0.047 0.012 0.012"
+            pos="0.201618 -0.035385 0.320461" quat="0.591504 0.370976 -0.388605 -0.601237"
+            contype="0" conaffinity="0" group="2" density="0" mass="0" material="cam_dark"/>
+      <geom name="base_c930e_lens_vis" type="cylinder" size="0.009 0.0015"
+            pos="0.212941 -0.035740 0.315177" quat="0.591504 0.370976 -0.388605 -0.601237"
+            contype="0" conaffinity="0" group="2" density="0" mass="0" material="cam_glass"/>
 
-      <!-- ── I2RT YAM v1 arm recessed ~50 mm below the 375 mm Kinova top plate (matches IMG_8160..8161) -->
-      <body name="yam_mount" pos="0.06 0 0.325" quat="1 0 0 0" childclass="yam">
+      <!-- ── I2RT YAM v1 arm calibrated via 17-pose HTC Vive sweep + floor touch (2026-12-06, 1.87 mm RMS / 2.35 mm LOOCV) -->
+      <body name="yam_mount" pos="0.112393 -0.016004 0.375976" quat="0.999017 -0.000727 -0.000044 -0.044333" childclass="yam">
         <inertial pos="-3.8391e-05 2.4007e-05 0.024768"
                   quat="0.499381 0.500740 -0.500087 -0.499791"
                   mass="0.873654"
@@ -160,7 +193,8 @@
               <geom name="yam_link3_col" class="yam/collision" mesh="yam/link3"
                     pos="-0.0740003 -0.0813 -0.281499" quat="1 0 0 0"/>
 
-              <body name="link_4" pos="-0.0600003 -0.0688 -0.244999" quat="1 0 0 0">
+              <!-- Calibrated -5.50 deg (-0.09594 rad) physical YAM J4 encoder zero offset (2026-12-06 Vive sweep) -->
+              <body name="link_4" pos="-0.0600003 -0.0688 -0.244999" quat="0.998850 0 -0.047952 0">
                 <inertial pos="-0.0550959 0.032726 -0.0575534"
                           quat="0.100607 0.941086 -0.079756 0.312850"
                           mass="0.462165"
@@ -187,24 +221,38 @@
                     <inertial pos="0 0 0.010" mass="0.08" diaginertia="3e-05 3e-05 5e-05"/>
                     <joint name="joint6" pos="0 0 0" axis="0 0 1" range="-2.0944 2.0944"/>
 
-                    <!-- Tapered white 3D-printed wrist adapter flange (~35 mm thick, matches IMG_8141) -->
-                    <geom name="wrist_adapter_vis" type="cylinder" size="0.036 0.0175"
-                          pos="0 0 0.0175" contype="0" conaffinity="0" group="2"
+                    <!-- Tapered white home-printed wrist adapter flange (~41 mm effective stack height, calibrated 2026-12-06) -->
+                    <geom name="wrist_adapter_vis" type="cylinder" size="0.036 0.0205"
+                          pos="0.004 0.003 0.0205" contype="0" conaffinity="0" group="2"
                           density="0" mass="0" material="adapter_white"/>
-                    <geom name="wrist_adapter_col" type="cylinder" size="0.036 0.0175"
-                          pos="0 0 0.0175" group="3" contype="1" conaffinity="1"
+                    <geom name="wrist_adapter_col" type="cylinder" size="0.036 0.0205"
+                          pos="0.004 0.003 0.0205" group="3" contype="1" conaffinity="1"
                           rgba="0.90 0.80 0.15 0.50"/>
 
                     <site name="tcp_site" pos="0 0 0" size="0.006" rgba="1 0 0 0.5" group="4"/>
 
-                    <!-- Wrist camera looking forward (+Z_flange), canted 12 deg toward grasp workspace -->
-                    <camera name="wrist_cam" pos="0 -0.072 0.015"
-                            xyaxes="1 0 0 0 -0.9781 0.2079" fovy="60" resolution="640 480"/>
+                    <!-- Calibrated wrist RealSense D435 (eye-in-hand, 2026-12-06, 1.41 px BA / 2.02 px LOOCV, +0.3 mm D435 depth match) -->
+                    <camera name="wrist_cam" pos="0.085119 0.088565 -0.018322" quat="0.019177 0.224086 0.972596 0.058939" fovy="42.9786" resolution="640 480"/>
 
-                    <!-- Coaxial Aero Hand mount: palm bottom (z=-0.011) flush on 35 mm adapter top (z=0.035 -> 0.046);
-                         quat="0 0 0 1" aligns +X_palm (thumb) left (+Y_world), +Y_palm (dorsal/springs) up (+Z_world,
-                         palm facing down -Z_world), +Z_palm (fingers) forward (+X_world), matching IMG_8140..8142. -->
-                    <frame name="aero_hand_mount" pos="0 0 0.046" quat="0 0 0 1">
+                    <!-- RealSense D435 housing (90 x 25 x 25 mm) centered along bar (-32.5 mm from RGB lens, behind glass) + bracket -->
+                    <geom name="wrist_d435_vis" type="box" size="0.045 0.0125 0.0125"
+                          pos="0.057 0.095 -0.034" quat="0.019177 0.224086 0.972596 0.058939"
+                          contype="0" conaffinity="0" group="2" density="0" mass="0" material="cam_housing"/>
+                    <geom name="wrist_d435_glass_vis" type="box" size="0.042 0.0095 0.0015"
+                          pos="0.0562 0.0937 -0.0215" quat="0.019177 0.224086 0.972596 0.058939"
+                          contype="0" conaffinity="0" group="2" density="0" mass="0" material="cam_glass"/>
+                    <geom name="wrist_d435_mount_vis" type="capsule" fromto="0.016 0.034 0.020 0.044 0.088 -0.034"
+                          size="0.0075" contype="0" conaffinity="0" group="2" density="0" mass="0" material="adapter_white"/>
+                    <geom name="wrist_d435_mount_pad_vis" type="capsule" fromto="0.044 0.088 -0.034 0.056 0.095 -0.038"
+                          size="0.0075" contype="0" conaffinity="0" group="2" density="0" mass="0" material="adapter_white"/>
+                    <geom name="wrist_d435_col" type="box" size="0.045 0.0125 0.0125"
+                          pos="0.057 0.095 -0.031" quat="0.019177 0.224086 0.972596 0.058939"
+                          group="3" contype="1" conaffinity="1" rgba="0.25 0.70 0.95 0.45"/>
+
+                    <!-- Coaxial Aero Hand mount calibrated 2026-12-06 via dual-camera (head_cam 4 poses + wrist_cam) overlay:
+                         Home-printed adapter+hand sits at [+9 mm +X_link6 (pinky), +6 mm +Y_link6 (palm), +6 mm +Z_link6 (axial)]
+                         relative to nominal (0, 0, 0.046), snapping fingertips to <= 1 px in both cameras; quat="0 0 0 1" (<1 deg). -->
+                    <frame name="aero_hand_mount" pos="0.009 0.006 0.052" quat="0 0 0 1">
                       <attach model="aero_hand" body="palm" prefix="hand_"/>
                     </frame>
                   </body>  <!-- link_6 -->

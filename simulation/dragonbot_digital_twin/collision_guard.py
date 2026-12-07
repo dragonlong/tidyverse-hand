@@ -47,9 +47,11 @@ _EXEMPT_BODY_PAIRS: set[frozenset[str]] = {
     frozenset({"link_6", "hand_palm"}),
 }
 
-# 2-hop YAM link pairs whose mechanical geometry sits ~10-12 mm apart even in normal poses
+# Close YAM link pairs whose mechanical geometry sits ~8-12 mm apart natively (incl. folded park [0..0]
+# with calibrated -5.50 deg J4 offset); still guarded against actual contact (< 4 mm).
 _TWO_HOP_ARM_PAIRS: set[frozenset[str]] = {
     frozenset({"link_2", "link_4"}),
+    frozenset({"link_2", "link_5"}),
     frozenset({"link_3", "link_5"}),
     frozenset({"link_4", "link_6"}),
 }

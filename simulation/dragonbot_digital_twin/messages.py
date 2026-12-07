@@ -54,6 +54,9 @@ class TwinSnapshot(messages.Snapshot):
   sm_max_xy: float = 0.20
   sm_max_wz: float = 0.60
 
+  # Visualization toggles
+  show_camera_frustums: bool = True
+
 
 @dataclass
 class SetArmMode(messages.Event):
@@ -115,3 +118,8 @@ class SetSpaceMouseConfig(messages.Event):
   require_deadman: bool = True
   max_xy: float = 0.20
   max_wz: float = 0.60
+
+
+@dataclass
+class SetShowCameraFrustums(messages.Event):
+  show: bool = True

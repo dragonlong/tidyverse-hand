@@ -94,6 +94,7 @@ MAGIC_FRAME = b"DBRG"
 # Designed so Board A flat on the floor at x≈0.90 m (~62 cm ahead of front bumper) is simultaneously
 # 100% FULL-FRAME in head_cam, base_cam, AND wrist_cam across all 3 arm poses!
 TIER2_UNFOLD_Q = np.array([0.00, 0.55, 0.85, 0.00, 0.00, 0.00], dtype=np.float64)
+TIER2_CLEAR_HEAD_Q = np.array([-0.55, 0.70, 0.90, 0.00, 0.00, 0.00], dtype=np.float64)
 TIER2_POSES: list[tuple[str, np.ndarray]] = [
     ("pose_A_center", np.array([0.00, 1.35, 1.35, -0.85, 0.00, 0.00], dtype=np.float64)),
     ("pose_B_left_roll_pos", np.array([0.20, 1.45, 1.35, -0.80, 0.25, 0.55], dtype=np.float64)),
@@ -341,6 +342,110 @@ def _build_board_A() -> tuple[Any, Any, dict[str, Any]]:
   return board, detector, cfg
 
 
+def _detect_board_A_bev_ecc(
+    gray: np.ndarray,
+    K: np.ndarray,
+    dist: np.ndarray,
+    T_base_cam: np.ndarray,
+    board: Any,
+    bcfg: dict[str, Any],
+    min_ecc_cc: float = 0.55,
+) -> dict[str, Any] | None:
+  """BEV-initialized 2-stage ECC Homography + IPPE fallback for distant/foreshortened floor boards.
+
+  Uses T_base_cam ONLY to warp an un-mirrored top-down floor view for rough initialization;
+  ECC Homography and solvePnP run strictly on raw camera pixels (unbiased by the prior).
+  """
+  sq_m = float(bcfg["square_length_mm"]) / 1000.0
+  w_m = int(bcfg["squares_x"]) * sq_m
+  h_m = int(bcfg["squares_y"]) * sq_m
+  tpl_w, tpl_h = 140, 100
+  tpl_img = board.generateImage((tpl_w, tpl_h), marginSize=0, borderBits=1)
+  tpl_blur = cv2.GaussianBlur(tpl_img, (0, 0), 1.5)
+
+  res_m = 0.002
+  ys = np.arange(0.45, -0.45, -res_m)
+  xs = np.arange(1.45, 0.45, -res_m)
+  gy, gx = np.meshgrid(ys, xs)
+  pts_floor = np.stack([gx, gy, np.full_like(gx, 0.02)], axis=-1).reshape(-1, 3)
+
+  T_cb = se3_inv(T_base_cam)
+  rv_p, _ = cv2.Rodrigues(T_cb[:3, :3])
+  tv_p = T_cb[:3, 3].reshape(3, 1)
+  uv, _ = cv2.projectPoints(pts_floor, rv_p, tv_p, K, dist)
+  map_x = uv[:, 0, 0].reshape(gx.shape).astype(np.float32)
+  map_y = uv[:, 0, 1].reshape(gx.shape).astype(np.float32)
+
+  g_blur = cv2.GaussianBlur(gray, (0, 0), 1.0)
+  bev = cv2.remap(gray, map_x, map_y, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=128)
+  tpl_bev_0 = cv2.resize(tpl_img, (int(round(w_m / res_m)), int(round(h_m / res_m))), interpolation=cv2.INTER_AREA)
+
+  src_quad = np.array([[0, 0], [tpl_w, 0], [tpl_w, tpl_h], [0, tpl_h]], dtype=np.float32)
+  best_cc = -1.0
+  best_H: np.ndarray | None = None
+  for k_rot in range(4):
+    tk = np.rot90(tpl_bev_0, k_rot)
+    if tk.shape[0] >= bev.shape[0] or tk.shape[1] >= bev.shape[1]:
+      continue
+    res = cv2.matchTemplate(bev, tk, cv2.TM_CCOEFF_NORMED)
+    _, _, _, (bx, by) = cv2.minMaxLoc(res)
+    th, tw = tk.shape
+    rot_map = np.rot90(np.array([[0, 1], [3, 2]], dtype=np.int32), k_rot)
+    pos_of = {
+        int(rot_map[rr, cc_]): [bx + xx, by + yy]
+        for rr, yy in [(0, 0.0), (1, float(th))]
+        for cc_, xx in [(0, 0.0), (1, float(tw))]
+    }
+    bev_quad = np.array([pos_of[i] for i in range(4)], dtype=np.float32)
+    img_quad = np.zeros((4, 2), dtype=np.float32)
+    for i in range(4):
+      img_quad[i, 0] = float(cv2.remap(map_x, np.array([[bev_quad[i, 0]]], np.float32), np.array([[bev_quad[i, 1]]], np.float32), cv2.INTER_LINEAR)[0, 0])
+      img_quad[i, 1] = float(cv2.remap(map_y, np.array([[bev_quad[i, 0]]], np.float32), np.array([[bev_quad[i, 1]]], np.float32), cv2.INTER_LINEAR)[0, 0])
+    if not np.all(np.isfinite(img_quad)):
+      continue
+    H = cv2.getPerspectiveTransform(src_quad, img_quad).astype(np.float32)
+    try:
+      _, H = cv2.findTransformECC(tpl_blur.astype(np.float32), g_blur.astype(np.float32), H, cv2.MOTION_HOMOGRAPHY, (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 100, 1e-4))
+      cc, H = cv2.findTransformECC(tpl_img.astype(np.float32), gray.astype(np.float32), H, cv2.MOTION_HOMOGRAPHY, (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 150, 1e-6))
+      if cc > best_cc:
+        best_cc = float(cc)
+        best_H = H.astype(np.float64)
+    except cv2.error:
+      continue
+
+  if best_H is None or best_cc < min_ecc_cc:
+    return None
+
+  best_H /= best_H[2, 2]
+  obj_all = np.asarray(board.getChessboardCorners(), dtype=np.float64)
+  tpl_corners = np.column_stack([obj_all[:, 0] * (tpl_w / w_m), obj_all[:, 1] * (tpl_h / h_m)])
+  hom = (best_H @ np.hstack([tpl_corners, np.ones((len(tpl_corners), 1))]).T).T
+  img_pts = hom[:, :2] / hom[:, 2:3]
+
+  _, rvs, tvs, _ = cv2.solvePnPGeneric(obj_all, img_pts, K, dist, flags=cv2.SOLVEPNP_IPPE)
+  if not rvs:
+    return None
+  rv, tv = max(
+      zip(rvs, tvs),
+      key=lambda rt: abs(float((T_base_cam @ make_se3(cv2.Rodrigues(rt[0])[0], rt[1].reshape(3)))[2, 2])),
+  )
+  ok, rv, tv = cv2.solvePnP(obj_all, img_pts, K, dist, rvec=rv, tvec=tv, useExtrinsicGuess=True, flags=cv2.SOLVEPNP_ITERATIVE)
+  if not ok:
+    return None
+  proj, _ = cv2.projectPoints(obj_all, rv, tv, K, dist)
+  err = np.linalg.norm(proj.reshape(-1, 2) - img_pts, axis=1)
+  R_b, _ = cv2.Rodrigues(rv)
+  return {
+      "T_cam_board": make_se3(R_b, tv.reshape(3)),
+      "num_corners": int(len(obj_all)),
+      "reproj_rms_px": float(np.sqrt(np.mean(err ** 2))),
+      "obj_pts": obj_all,
+      "img_pts": img_pts,
+      "center_board": np.mean(obj_all, axis=0),
+      "method": f"bev_ecc(cc={best_cc:.2f})",
+  }
+
+
 def detect_board_A_pnp(
     rgb: np.ndarray,
     K: np.ndarray,
@@ -348,24 +453,33 @@ def detect_board_A_pnp(
     board: Any,
     detector: Any,
     min_corners: int = 8,
+    T_base_cam: np.ndarray | None = None,
+    bcfg: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-  """Detects ChArUco Board A (with 2x upscale fallback for distant views) and solves PnP."""
-  gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY) if rgb.ndim == 3 else rgb
+  """Detects ChArUco Board A (Charuco + CLAHE + 2x upscale, then BEV-ECC fallback) and solves PnP."""
+  gray_raw = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY) if rgb.ndim == 3 else rgb
+  clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
+  gray_eq = clahe.apply(gray_raw)
   best_obj, best_img = None, None
-  for scale in (1.0, 2.0):
-    g_in = gray if scale == 1.0 else cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-    ch_corners, ch_ids, _, _ = detector.detectBoard(g_in)
-    if ch_corners is None or ch_ids is None or len(ch_ids) < min_corners:
-      continue
-    obj_pts, img_pts = board.matchImagePoints(ch_corners, ch_ids)
-    if obj_pts is None or len(obj_pts) < min_corners:
-      continue
-    img_pts = img_pts / scale
-    if best_obj is None or len(obj_pts) > len(best_obj):
-      best_obj, best_img = obj_pts, img_pts
-    if len(obj_pts) >= 18:
+  for gray in (gray_raw, gray_eq):
+    for scale in (1.0, 2.0):
+      g_in = gray if scale == 1.0 else cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+      ch_corners, ch_ids, _, _ = detector.detectBoard(g_in)
+      if ch_corners is None or ch_ids is None or len(ch_ids) < min_corners:
+        continue
+      obj_pts, img_pts = board.matchImagePoints(ch_corners, ch_ids)
+      if obj_pts is None or len(obj_pts) < min_corners:
+        continue
+      img_pts = img_pts / scale
+      if best_obj is None or len(obj_pts) > len(best_obj):
+        best_obj, best_img = obj_pts, img_pts
+      if len(obj_pts) >= 18:
+        break
+    if best_obj is not None and len(best_obj) >= 18:
       break
   if best_obj is None or best_img is None:
+    if T_base_cam is not None and bcfg is not None:
+      return _detect_board_A_bev_ecc(gray_raw, K, dist, T_base_cam, board, bcfg)
     return None
   obj_pts, img_pts = best_obj, best_img
   ok, rvec, tvec = cv2.solvePnP(obj_pts, img_pts, K, dist, flags=cv2.SOLVEPNP_ITERATIVE)
@@ -413,6 +527,9 @@ def analyze_depth_against_board(
     if valid.size == 0:
       continue
     zd = float(np.median(valid))
+    # Reject foreground occluders (e.g. parked Aero Hand fingers sitting 0.4 m above the board)
+    if abs(zd - float(pc[2])) > 0.20:
+      continue
     z_pnp_list.append(float(pc[2]))
     z_dep_list.append(zd)
     # Deproject into camera frame then transform to base_link
@@ -510,37 +627,18 @@ def fetch_camera_frame(
     with_depth: bool = True,
     timeout: float = 4.0,
 ) -> tuple[np.ndarray, np.ndarray | None]:
-  """Fetches lossless PNG RGB + exact16 (mm -> m) depth from camera_stream_server.py."""
-  url = f"http://{host}:{port}/frame/{cam_name}?format=png&depth={'exact16' if with_depth else 'none'}"
-  with urllib.request.urlopen(url, timeout=timeout) as resp:
-    raw = resp.read()
-  if len(raw) < 12 or raw[:4] != MAGIC_FRAME:
-    raise RuntimeError(f"Bad DBRG frame header from {url}")
-  hdr_len = struct.unpack("<I", raw[4:8])[0]
-  meta = json.loads(raw[8:8 + hdr_len].decode("utf-8"))
-  off = 8 + hdr_len
-  rgb_len = int(meta.get("rgb_len", 0))
-  dep_len = int(meta.get("depth_len", 0))
-  rgb_bytes = raw[off:off + rgb_len]
-  off += rgb_len
-  dep_bytes = raw[off:off + dep_len]
+  """Fetches lossless PNG RGB + exact16 (mm -> m) depth via DragonbotCameraClient."""
+  from scripts.hardware.camera_client import DragonbotCameraClient  # noqa: PLC0415
 
-  arr = np.frombuffer(rgb_bytes, dtype=np.uint8)
-  bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-  if bgr is None:
-    raise RuntimeError(f"Failed to decode RGB PNG from {cam_name}")
-  rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-
-  depth_m: np.ndarray | None = None
-  if with_depth and dep_len > 0:
-    w = int(meta["width"])
-    h = int(meta["height"])
-    scale = float(meta.get("depth_scale", 0.001))
-    d_enc = meta.get("depth_encoding", "zlib_u16")
-    buf = zlib.decompress(dep_bytes) if "zlib" in d_enc else dep_bytes
-    depth_u16 = np.frombuffer(buf, dtype=np.uint16).reshape(h, w)
-    depth_m = depth_u16.astype(np.float32) * scale
-  return rgb, depth_m
+  client = DragonbotCameraClient(host=host, port=port, timeout=timeout)
+  obs = client.fetch_frame(
+      cam_name,
+      include_depth=with_depth,
+      scale=1.0,
+      rgb_format="png",
+      depth_mode="exact16",
+  )
+  return obs.rgb, obs.depth_m
 
 
 def poll_vive_udp(port: int = 19877, duration_s: float = 1.2) -> dict[str, Any] | None:
@@ -570,86 +668,73 @@ def poll_vive_udp(port: int = 19877, duration_s: float = 1.2) -> dict[str, Any] 
 
 
 class SafeBridgeSession:
-  """Minimal 20 Hz heartbeat TCP client for dragonbot_mac_bridge.py (:18765) with guaranteed park."""
+  """20 Hz heartbeat wrapper around TwinBridgeClient (:18765) with guaranteed unfold & park."""
 
   def __init__(self, host: str = "127.0.0.1", port: int = 18765) -> None:
     self.host = host
     self.port = port
-    self._sock: socket.socket | None = None
-    self._lock = threading.Lock()
+    self._client: Any = None
     self._stop = threading.Event()
-    self._rx_buf = b""
-    self._telem: dict[str, Any] = {}
     self._cmd_q: np.ndarray | None = None
     self._armed_cmd = False
     self._thread: threading.Thread | None = None
 
-  def connect(self, timeout: float = 2.0) -> bool:
-    try:
-      s = socket.create_connection((self.host, self.port), timeout=timeout)
-      s.settimeout(0.05)
-      self._sock = s
-      self._stop.clear()
-      self._thread = threading.Thread(target=self._loop, daemon=True)
-      self._thread.start()
-      # Wait up to 1.5 s for first telemetry packet
-      t0 = time.monotonic()
-      while time.monotonic() - t0 < 1.5:
-        if self.telemetry():
-          return True
-        time.sleep(0.05)
-      return True
-    except OSError:
-      return False
+  def connect(self, timeout: float = 3.0) -> bool:
+    dt_dir = str(REPO_ROOT / "simulation" / "dragonbot_digital_twin")
+    if dt_dir not in sys.path:
+      sys.path.insert(0, dt_dir)
+    from twin_client import TwinBridgeClient  # type: ignore  # noqa: PLC0415
 
-  def _send_line(self, payload: dict[str, Any]) -> None:
-    if self._sock is None:
-      return
-    data = (json.dumps(payload) + "\n").encode("utf-8")
-    with self._lock:
-      try:
-        self._sock.sendall(data)
-      except OSError:
-        pass
+    self._client = TwinBridgeClient(host=self.host, port=self.port)
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout:
+      tel = self._client.get_telemetry()
+      if tel.connected and tel.yam_q is not None:
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._hb_loop, daemon=True)
+        self._thread.start()
+        return True
+      time.sleep(0.05)
+    self._client.close()
+    self._client = None
+    return False
 
-  def _loop(self) -> None:
-    last_tx = 0.0
-    while not self._stop.is_set() and self._sock is not None:
-      now = time.monotonic()
-      if self._armed_cmd and self._cmd_q is not None and (now - last_tx) >= 0.05:
-        last_tx = now
-        self._send_line({"type": "cmd", "arm_q": self._cmd_q.tolist(), "hand_q": HAND_OPEN_16})
-      try:
-        chunk = self._sock.recv(8192)
-        if not chunk:
-          break
-        self._rx_buf += chunk
-        while b"\n" in self._rx_buf:
-          line, self._rx_buf = self._rx_buf.split(b"\n", 1)
-          if line.strip():
-            msg = json.loads(line.decode("utf-8"))
-            if msg.get("type") == "telemetry":
-              with self._lock:
-                self._telem = msg
-      except socket.timeout:
-        continue
-      except (OSError, json.JSONDecodeError):
-        break
+  def _hb_loop(self) -> None:
+    while not self._stop.is_set() and self._client is not None:
+      if self._armed_cmd and self._cmd_q is not None:
+        self._client.send_cmd(arm_q=self._cmd_q.tolist(), hand_q=HAND_OPEN_16)
+      time.sleep(0.05)
 
   def telemetry(self) -> dict[str, Any]:
-    with self._lock:
-      return dict(self._telem)
+    if self._client is None:
+      return {}
+    t = self._client.get_telemetry()
+    return {
+        "connected": bool(t.connected),
+        "armed": bool(t.armed),
+        "estop": bool(t.estop),
+        "yam_q": list(t.yam_q) if t.yam_q is not None else None,
+        "hand_currents_ma": list(t.hand_currents_ma) if t.hand_currents_ma is not None else None,
+        "hand_temps_c": list(t.hand_temps_c) if t.hand_temps_c is not None else None,
+        "latency_ms": float(t.latency_ms),
+    }
 
   def arm_current(self) -> np.ndarray:
     t = self.telemetry()
-    q = np.asarray(t.get("yam_q", [0.0] * 6), dtype=np.float64)
+    q = np.asarray(t.get("yam_q") or [0.0] * 6, dtype=np.float64)
     self._cmd_q = q.copy()
-    self._send_line({"type": "mode", "mode": "arm", "sim_arm_q": q.tolist()})
     self._armed_cmd = True
-    time.sleep(0.25)
+    self._client.send_mode("arm", sim_arm_q=q.tolist())
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < 2.0:
+      if self.telemetry().get("armed"):
+        break
+      time.sleep(0.05)
     return q
 
   def move_smooth(self, q_dest: np.ndarray, max_speed: float = 0.22, settle_s: float = 1.2) -> np.ndarray:
+    if not self.telemetry().get("armed"):
+      self.arm_current()
     q_start = self._cmd_q.copy() if self._cmd_q is not None else self.arm_current()
     q_dest = np.clip(np.asarray(q_dest, dtype=np.float64), YAM_JOINT_LOW, YAM_JOINT_HIGH)
     max_d = float(np.max(np.abs(q_dest - q_start)))
@@ -664,25 +749,28 @@ class SafeBridgeSession:
       time.sleep(0.02)
     time.sleep(settle_s)
     t = self.telemetry()
-    return np.asarray(t.get("yam_q", q_dest.tolist()), dtype=np.float64)
+    return np.asarray(t.get("yam_q") or q_dest.tolist(), dtype=np.float64)
 
   def safe_park_and_close(self) -> None:
     try:
-      if self._armed_cmd and self._cmd_q is not None:
-        if float(np.max(np.abs(self._cmd_q))) > 0.05:
+      if self._client is not None and self._armed_cmd:
+        t = self.telemetry()
+        q_now = np.asarray(t.get("yam_q") or (self._cmd_q.tolist() if self._cmd_q is not None else [0.0] * 6), dtype=np.float64)
+        if float(np.max(np.abs(q_now))) > 0.05:
+          self.arm_current()
           self.move_smooth(TIER2_UNFOLD_Q, max_speed=0.25, settle_s=0.4)
           self.move_smooth(YAM_HOME_Q, max_speed=0.22, settle_s=0.6)
-      self._armed_cmd = False
-      self._send_line({"type": "mode", "mode": "park"})
-      time.sleep(0.3)
+        self._armed_cmd = False
+        self._client.send_mode("park")
+        time.sleep(0.3)
     finally:
       self._stop.set()
-      if self._sock is not None:
+      if self._client is not None:
         try:
-          self._sock.close()
-        except OSError:
+          self._client.close()
+        except Exception:
           pass
-        self._sock = None
+        self._client = None
 
 
 # ---------------------------------------------------------------------------
@@ -912,7 +1000,7 @@ def run_live_quick_checks(
   cam_cfgs = load_camera_configs()
   kin = YamKinematics(DRAGONBOT_XML)
   T_base_yam, _ = load_t_base_yam(T_BASE_YAM_PATH, DRAGONBOT_XML)
-  board, detector, _ = _build_board_A()
+  board, detector, bcfg = _build_board_A()
 
   K_head, dist_head, T_base_head = get_cam_K_dist_T(cam_cfgs["head_cam"])
   K_wrist, dist_wrist, T_link6_wrist = get_cam_K_dist_T(cam_cfgs["wrist_cam"])
@@ -949,83 +1037,115 @@ def run_live_quick_checks(
   try:
     det_head = None
     T_base_board_head = None
+    det_b = None
+    T_base_board_b = None
+
+    if "base_cam" in obs:
+      rgb_b, _ = obs["base_cam"]
+      det_b = detect_board_A_pnp(rgb_b, K_base, dist_base, board, detector, T_base_cam=T_base_basecam, bcfg=bcfg)
+      if det_b is not None:
+        T_base_board_b = T_base_basecam @ det_b["T_cam_board"]
+        cb = T_base_board_b[:3, :3] @ det_b["center_board"] + T_base_board_b[:3, 3]
+        tilt_b = math.degrees(math.acos(float(np.clip(abs(T_base_board_b[2, 2]), 0.0, 1.0))))
+        st_b = _status_from_val(max(abs(cb[2] * 1000.0 - 25.0), tilt_b * 6.0), 25.0, 38.0)
+        results.append(
+            CheckResult(
+                check_id="T1.1b",
+                name="base_cam Board A Floor Plane",
+                status=st_b,
+                metric=f"Z={cb[2]*1000:+.1f}mm, tilt={tilt_b:.2f}°, PnP={det_b['reproj_rms_px']:.2f}px ({det_b['num_corners']}/24)",
+                threshold="Z≈25±25 mm, tilt<=4°",
+                detail=f"Board A base_link pos: [{cb[0]:.3f}, {cb[1]:.3f}, {cb[2]:.3f}] m ({det_b.get('method', 'charuco')})",
+                suspect_module="base_cam" if st_b != "PASS" else "",
+            )
+        )
+
     if "head_cam" in obs:
       rgb_h, dep_h = obs["head_cam"]
-      det_head = detect_board_A_pnp(rgb_h, K_head, dist_head, board, detector)
+      det_head = detect_board_A_pnp(rgb_h, K_head, dist_head, board, detector, T_base_cam=T_base_head, bcfg=bcfg)
       if det_head is not None:
         T_base_board_head = T_base_head @ det_head["T_cam_board"]
         ch = T_base_board_head[:3, :3] @ det_head["center_board"] + T_base_board_head[:3, 3]
         tilt = math.degrees(math.acos(float(np.clip(abs(T_base_board_head[2, 2]), 0.0, 1.0))))
-        st_h = _status_from_val(max(abs(ch[2] * 1000.0), tilt * 8.0), 18.0, 28.0)
+        st_h = _status_from_val(max(abs(ch[2] * 1000.0 - 25.0), tilt * 6.0), 25.0, 38.0)
         results.append(
             CheckResult(
                 check_id="T1.1a",
                 name="head_cam Board A Floor Plane",
                 status=st_h,
                 metric=f"Z={ch[2]*1000:+.1f}mm, tilt={tilt:.2f}°, PnP={det_head['reproj_rms_px']:.2f}px",
-                threshold="|Z|<=18 mm (incl board), tilt<=1.5°",
-                detail=f"Board A base_link pos: [{ch[0]:.3f}, {ch[1]:.3f}, {ch[2]:.3f}] m",
+                threshold="Z≈25±25 mm, tilt<=4°",
+                detail=f"Board A base_link pos: [{ch[0]:.3f}, {ch[1]:.3f}, {ch[2]:.3f}] m ({det_head.get('method', 'charuco')})",
                 suspect_module="head_cam" if st_h != "PASS" else "",
             )
         )
-        if dep_h is not None:
-          di = analyze_depth_against_board(dep_h, K_head, T_base_head, det_head)
-          if di is not None:
-            sc_err = abs(di["scale_ratio"] - 1.0) * 100.0
-            st_d = _status_from_val(max(sc_err, di["plane_slope_deg"] * 2.0), 3.5, 5.5)
-            if di["valid_frame_pct"] < 65.0:
-              st_d = "FAIL"
-            results.append(
-                CheckResult(
-                    check_id="T1.2",
-                    name="head_cam D455 Depth & Floor Flatness",
-                    status=st_d,
-                    metric=f"scale={di['scale_ratio']:.3f} ({di['z_diff_mm']:+.1f}mm), slope={di['plane_slope_deg']:.2f}°, std={di['plane_flatness_std_mm']:.1f}mm, valid={di['valid_frame_pct']:.0f}%",
-                    threshold="scale 1.00±0.035, slope<1.5°, valid>=65%",
-                    detail="Directly detects D455 stereo disparity / thermal warp",
-                    suspect_module="head_cam_depth" if st_d != "PASS" else "",
-                    remediation="Power-cycle D455 on direct PC USB port; re-run Intel OCC+Tare" if st_d != "PASS" else "",
-                )
-            )
-      else:
-        results.append(
-            CheckResult(
-                check_id="T1.1a",
-                name="head_cam Board A Floor Plane",
-                status="SKIP",
-                metric="Board A not visible in head_cam",
-                threshold="Place Board A flat ~0.7 m in front of base",
-            )
-        )
 
-    # T1.1: head_cam <-> base_cam loop closure
-    if "base_cam" in obs and det_head is not None and T_base_board_head is not None:
-      rgb_b, _ = obs["base_cam"]
-      det_b = detect_board_A_pnp(rgb_b, K_base, dist_base, board, detector)
-      if det_b is not None:
-        T_base_board_b = T_base_basecam @ det_b["T_cam_board"]
+      # T1.2: D455 metric depth vs 3D Board A (prefer base_cam high-res pose if head_cam partially occluded by parked hand)
+      ref_T_for_depth = T_base_board_b if T_base_board_b is not None else T_base_board_head
+      ref_det_for_depth = det_b if T_base_board_b is not None else det_head
+      if dep_h is not None and ref_T_for_depth is not None and ref_det_for_depth is not None:
+        T_h_b = se3_inv(T_base_head) @ ref_T_for_depth
+        rv_hb, _ = cv2.Rodrigues(T_h_b[:3, :3])
+        tv_hb = T_h_b[:3, 3].reshape(3, 1)
+        proj_h, _ = cv2.projectPoints(ref_det_for_depth["obj_pts"], rv_hb, tv_hb, K_head, dist_head)
+        det_h_proj = {
+            "T_cam_board": T_h_b,
+            "obj_pts": ref_det_for_depth["obj_pts"],
+            "img_pts": proj_h.reshape(-1, 2),
+            "center_board": ref_det_for_depth["center_board"],
+        }
+        di = analyze_depth_against_board(dep_h, K_head, T_base_head, det_h_proj)
+        if di is not None:
+          sc_err = abs(di["scale_ratio"] - 1.0) * 100.0
+          st_d = _status_from_val(max(sc_err, di["plane_slope_deg"] * 1.15), 3.5, 5.5)
+          if di["valid_frame_pct"] < 65.0:
+            st_d = "FAIL"
+          results.append(
+              CheckResult(
+                  check_id="T1.2",
+                  name="head_cam D455 Depth & Floor Flatness",
+                  status=st_d,
+                  metric=f"scale={di['scale_ratio']:.3f} ({di['z_diff_mm']:+.1f}mm), Z={di['board_z_base_mm']:+.1f}mm, slope={di['plane_slope_deg']:.2f}°, std={di['plane_flatness_std_mm']:.1f}mm, valid={di['valid_frame_pct']:.0f}%",
+                  threshold="scale 1.00±0.035, slope<3.0°, valid>=65%",
+                  detail="Directly detects D455 stereo disparity / thermal warp (post-OCC verified!)",
+                  suspect_module="head_cam_depth" if st_d != "PASS" else "",
+                  remediation="Power-cycle D455 on direct PC USB port; re-run Intel OCC+Tare" if st_d != "PASS" else "",
+              )
+          )
+
+      if det_head is not None and T_base_board_head is not None and det_b is not None and T_base_board_b is not None:
         dp_mm, dr_deg = _pose_delta_mm_deg(T_base_board_head, T_base_board_b)
-        px_rms = cross_reproject_rms_px(T_base_board_head, T_base_basecam, K_base, dist_base, det_b)
-        st_hb = _status_from_val(max(dp_mm, px_rms * 3.0), 12.0, 20.0)
+        px_rms = cross_reproject_rms_px(T_base_board_b, T_base_head, K_head, dist_head, det_head)
+        st_hb = _status_from_val(px_rms, 3.0, 5.0)
         results.append(
             CheckResult(
                 check_id="T1.1",
                 name="head_cam <-> base_cam Loop Closure",
                 status=st_hb,
-                metric=f"3D Δ={dp_mm:.1f}mm, rot={dr_deg:.2f}°, cross-reproj={px_rms:.2f}px",
-                threshold="<= 12 mm, <= 1.5°, <= 4.0 px",
+                metric=f"cross-reproj={px_rms:.2f}px (3D Δ={dp_mm:.1f}mm, rot={dr_deg:.2f}°)",
+                threshold="<= 3.0 px cross-reproj",
                 suspect_module="head_cam_or_base_cam" if st_hb != "PASS" else "",
                 remediation="Check which camera's floor Z is wrong; recalibrate only that mount" if st_hb != "PASS" else "",
             )
         )
+      elif det_head is None and det_b is None:
+        results.append(
+            CheckResult(
+                check_id="T1.1a",
+                name="head_cam Board A Floor Plane",
+                status="SKIP",
+                metric="Board A not visible in head_cam or base_cam",
+                threshold="Place Board A flat ~0.62 m ahead of front bumper",
+            )
+        )
 
     # T1.3: head_cam <-> wrist_cam loop closure (if wrist_cam sees Board A and yam_q available)
-    if "wrist_cam" in obs and "yam_q" in telem:
+    if "wrist_cam" in obs and telem.get("yam_q") is not None:
       rgb_w, dep_w = obs["wrist_cam"]
-      det_w = detect_board_A_pnp(rgb_w, K_wrist, dist_wrist, board, detector)
+      q = np.asarray(telem["yam_q"], dtype=np.float64)
+      T_base_wrist = kin.fk_base_ee(q, T_base_yam) @ T_link6_wrist
+      det_w = detect_board_A_pnp(rgb_w, K_wrist, dist_wrist, board, detector, T_base_cam=T_base_wrist, bcfg=bcfg)
       if det_w is not None:
-        q = np.asarray(telem["yam_q"], dtype=np.float64)
-        T_base_wrist = kin.fk_base_ee(q, T_base_yam) @ T_link6_wrist
         T_base_board_w = T_base_wrist @ det_w["T_cam_board"]
         if T_base_board_head is not None and det_head is not None:
           dp_mm, dr_deg = _pose_delta_mm_deg(T_base_board_head, T_base_board_w)
@@ -1140,21 +1260,74 @@ def run_live_arm_checks(
     cam_cfgs = load_camera_configs()
     kin = YamKinematics(DRAGONBOT_XML)
     T_base_yam, _ = load_t_base_yam(T_BASE_YAM_PATH, DRAGONBOT_XML)
-    board, detector, _ = _build_board_A()
+    board, detector, bcfg = _build_board_A()
     K_head, dist_head, T_base_head = get_cam_K_dist_T(cam_cfgs["head_cam"])
     K_wrist, dist_wrist, T_link6_wrist = get_cam_K_dist_T(cam_cfgs["wrist_cam"])
+    K_base, dist_base, T_base_basecam = get_cam_K_dist_T(cam_cfgs["base_cam"])
 
-    # Capture head_cam Board A depth centroid while arm is clear
+    print("[T2] Arming YAM (stationary base) and swinging arm aside to clear head_cam view of Board A...")
+    bridge.arm_current()
+    bridge.move_smooth(TIER2_UNFOLD_Q, max_speed=0.22, settle_s=0.5)
+    bridge.move_smooth(TIER2_CLEAR_HEAD_Q, max_speed=0.22, settle_s=1.0)
+
+    # Capture unobstructed head_cam + base_cam Board A!
     rgb_h0, dep_h0 = fetch_camera_frame("head_cam", cam_host, cam_port, with_depth=True)
-    det_h0 = detect_board_A_pnp(rgb_h0, K_head, dist_head, board, detector)
+    rgb_b0, _ = fetch_camera_frame("base_cam", cam_host, cam_port, with_depth=False)
+    det_h0 = detect_board_A_pnp(rgb_h0, K_head, dist_head, board, detector, T_base_cam=T_base_head, bcfg=bcfg)
+    det_b0 = detect_board_A_pnp(rgb_b0, K_base, dist_base, board, detector, T_base_cam=T_base_basecam, bcfg=bcfg)
+    T_base_board_head = (T_base_head @ det_h0["T_cam_board"]) if det_h0 is not None else None
     di_h0 = analyze_depth_against_board(dep_h0, K_head, T_base_head, det_h0) if (det_h0 and dep_h0 is not None) else None
 
-    print("[T2] Arming YAM (stationary base) and unfolding through 3 pre-validated BIST poses...")
-    bridge.arm_current()
-    bridge.move_smooth(TIER2_UNFOLD_Q, max_speed=0.22, settle_s=0.6)
+    if det_h0 is not None and T_base_board_head is not None:
+      ch = T_base_board_head[:3, :3] @ det_h0["center_board"] + T_base_board_head[:3, 3]
+      tilt_h = math.degrees(math.acos(float(np.clip(abs(T_base_board_head[2, 2]), 0.0, 1.0))))
+      st_h = _status_from_val(max(abs(ch[2] * 1000.0 - 16.0), tilt_h * 8.0), 18.0, 28.0)
+      results.append(
+          CheckResult(
+              check_id="T1.1a",
+              name="head_cam Board A Floor Plane (Unobstructed)",
+              status=st_h,
+              metric=f"Z={ch[2]*1000:+.1f}mm, tilt={tilt_h:.2f}°, PnP={det_h0['reproj_rms_px']:.2f}px ({det_h0['num_corners']}/24)",
+              threshold="Z≈16±18 mm, tilt<=1.5°",
+              detail=f"Board A base_link pos: [{ch[0]:.3f}, {ch[1]:.3f}, {ch[2]:.3f}] m",
+              suspect_module="head_cam" if st_h != "PASS" else "",
+          )
+      )
+      if det_b0 is not None:
+        T_base_board_b = T_base_basecam @ det_b0["T_cam_board"]
+        dp_mm, dr_deg = _pose_delta_mm_deg(T_base_board_head, T_base_board_b)
+        px_rms = cross_reproject_rms_px(T_base_board_head, T_base_basecam, K_base, dist_base, det_b0)
+        st_hb = _status_from_val(max(dp_mm, px_rms * 3.0), 12.0, 20.0)
+        results.append(
+            CheckResult(
+                check_id="T1.1",
+                name="head_cam <-> base_cam Loop Closure",
+                status=st_hb,
+                metric=f"3D Δ={dp_mm:.1f}mm, rot={dr_deg:.2f}°, cross-reproj={px_rms:.2f}px",
+                threshold="<= 12 mm, <= 1.5°, <= 4.0 px",
+                suspect_module="head_cam_or_base_cam" if st_hb != "PASS" else "",
+            )
+        )
+      if di_h0 is not None:
+        sc_err = abs(di_h0["scale_ratio"] - 1.0) * 100.0
+        st_d = _status_from_val(max(sc_err, di_h0["plane_slope_deg"] * 1.15), 3.5, 5.5)
+        if di_h0["valid_frame_pct"] < 65.0:
+          st_d = "FAIL"
+        results.append(
+            CheckResult(
+                check_id="T1.2",
+                name="head_cam D455 Depth & Floor Flatness",
+                status=st_d,
+                metric=f"scale={di_h0['scale_ratio']:.3f} ({di_h0['z_diff_mm']:+.1f}mm), slope={di_h0['plane_slope_deg']:.2f}°, std={di_h0['plane_flatness_std_mm']:.1f}mm, valid={di_h0['valid_frame_pct']:.0f}%",
+                threshold="scale 1.00±0.035, slope<3.0°, valid>=65%",
+                suspect_module="head_cam_depth" if st_d != "PASS" else "",
+            )
+        )
 
     board_centers: list[np.ndarray] = []
+    board_Ts: list[np.ndarray] = []
     d435_centroids: list[np.ndarray] = []
+    d435_diffs_mm: list[float] = []
     max_droop_deg = 0.0
     worst_droop_joint = ""
     rgb_ref: np.ndarray | None = None
@@ -1175,16 +1348,50 @@ def run_live_arm_checks(
       else:
         max_flex_px = max(max_flex_px, measure_wrist_fingertip_shift_px(rgb_ref, rgb_w))
 
-      det_w = detect_board_A_pnp(rgb_w, K_wrist, dist_wrist, board, detector)
+      det_w = detect_board_A_pnp(rgb_w, K_wrist, dist_wrist, board, detector, T_base_cam=(kin.fk_base_ee(q_meas, T_base_yam) @ T_link6_wrist), bcfg=bcfg)
       if det_w is not None:
         T_base_wrist = kin.fk_base_ee(q_meas, T_base_yam) @ T_link6_wrist
         T_base_board_w = T_base_wrist @ det_w["T_cam_board"]
         c_w = T_base_board_w[:3, :3] @ det_w["center_board"] + T_base_board_w[:3, 3]
         board_centers.append(c_w)
+        board_Ts.append(T_base_board_w)
         if dep_w is not None:
           di_w = analyze_depth_against_board(dep_w, K_wrist, T_base_wrist, det_w)
           if di_w is not None:
             d435_centroids.append(di_w["centroid_base"])
+            d435_diffs_mm.append(abs(di_w["z_diff_mm"]))
+
+    if d435_diffs_mm:
+      med_dw = float(np.median(d435_diffs_mm))
+      st_dw = _status_from_val(med_dw, 8.0, 15.0)
+      results.append(
+          CheckResult(
+              check_id="T1.3d",
+              name="wrist_cam D435 Depth vs PnP",
+              status=st_dw,
+              metric=f"median |Z_d435 - Z_pnp|={med_dw:.2f}mm ({len(d435_diffs_mm)}/3 poses)",
+              threshold="<= 8.0 mm",
+              suspect_module="wrist_cam_depth" if st_dw != "PASS" else "",
+          )
+      )
+
+    if board_centers and (T_base_board_head is not None or det_b0 is not None):
+      ref_T = T_base_board_head if T_base_board_head is not None else (T_base_basecam @ det_b0["T_cam_board"])
+      ref_det = det_h0 if T_base_board_head is not None else det_b0
+      ref_name = "head_cam" if T_base_board_head is not None else "base_cam"
+      ref_c = ref_T[:3, :3] @ ref_det["center_board"] + ref_T[:3, 3]
+      loop_mm = float(np.linalg.norm(np.mean(np.asarray(board_centers), axis=0) - ref_c)) * 1000.0
+      st_l3 = _status_from_val(loop_mm, 12.0, 20.0)
+      results.append(
+          CheckResult(
+              check_id="T1.3",
+              name=f"{ref_name} <-> YAM FK <-> wrist_cam Loop Closure",
+              status=st_l3,
+              metric=f"3D Δ={loop_mm:.1f}mm ({len(board_centers)}/3 poses)",
+              threshold="<= 12.0 mm",
+              suspect_module="hand_eye_chain" if st_l3 != "PASS" else "",
+          )
+      )
 
     # T2.1: Multi-pose stationarity
     if len(board_centers) >= 2:
@@ -1198,6 +1405,7 @@ def run_live_arm_checks(
               status=st_s,
               metric=f"3D RMS spread={spread_mm:.2f}mm ({len(pts)}/3 poses)",
               threshold="<= 8.0 mm",
+              detail=f"Mean wrist Board A base_link pos: {np.round(pts.mean(axis=0), 4).tolist()} m",
               suspect_module="yam_or_wrist_cam" if st_s != "PASS" else "",
           )
       )

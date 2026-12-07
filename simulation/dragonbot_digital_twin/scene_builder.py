@@ -2,13 +2,39 @@
 
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
+import re
 import mujoco
 import numpy as np
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _DRAGONBOT_XML = _REPO_ROOT / "simulation" / "dragonbot" / "dragonbot.xml"
+_BOARD_A_TEX = _REPO_ROOT / "simulation" / "assets" / "board_A_charuco.png"
+_BIST_LOGS_DIR = _REPO_ROOT / "logs" / "calib_bist"
+
+# Latest verified live Board A center in base_link (2026-12-07 head_cam unobstructed BIST)
+_DEFAULT_BOARD_A_POS = [0.953, -0.088, 0.016]
+
+
+def _latest_board_a_pos() -> list[float]:
+  """Reads the latest measured Board A base_link position from logs/calib_bist/ if available."""
+  try:
+    if _BIST_LOGS_DIR.exists():
+      for p in sorted(_BIST_LOGS_DIR.glob("bist_*.json"), key=lambda x: x.stat().st_mtime, reverse=True):
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        for target_id in ("T1.1a", "T1.1b"):
+          for r in raw.get("results", []):
+            if r.get("check_id") == target_id and r.get("status") == "PASS":
+              m = re.search(r"\[([+-]?\d+\.\d+),\s*([+-]?\d+\.\d+),\s*([+-]?\d+\.\d+)\]", r.get("detail", ""))
+              if m:
+                x, y, z = float(m.group(1)), float(m.group(2)), float(m.group(3))
+                if 0.35 <= x <= 1.60 and -0.60 <= y <= 0.60 and 0.0 <= z <= 0.12:
+                  return [x, y, max(0.010, min(z, 0.045))]
+  except Exception:
+    pass
+  return list(_DEFAULT_BOARD_A_POS)
 
 
 def _add_camera_frustum_geoms(
@@ -165,6 +191,47 @@ def build_digital_twin_spec(show_camera_frustums: bool = True) -> mujoco.MjSpec:
         )
 
   spec.attach(robot_spec, prefix="", suffix="", site=spec.worldbody.add_site(name="robot_origin"))
+
+  # Calibrated Board A floor prop (7x5 30mm ChArUco on 16mm birch slab at live measured pose)
+  bx, by, bz = _latest_board_a_pos()
+  wood_mat = spec.add_material(name="board_a_wood_mat", rgba=[0.78, 0.63, 0.42, 1.0], roughness=0.72)
+  if _BOARD_A_TEX.exists():
+    btex = spec.add_texture(
+        name="board_a_charuco_tex",
+        type=mujoco.mjtTexture.mjTEXTURE_2D,
+        file=str(_BOARD_A_TEX),
+    )
+    btex.colorspace = mujoco.mjtColorSpace.mjCOLORSPACE_SRGB
+    bmat = spec.add_material(name="board_a_paper_mat", roughness=0.85, reflectance=0.02)
+    bmat.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = "board_a_charuco_tex"
+  else:
+    spec.add_material(name="board_a_paper_mat", rgba=[0.95, 0.95, 0.95, 1.0], roughness=0.85)
+
+  board_body = spec.worldbody.add_body(
+      name="calib_board_A",
+      pos=[bx, by, 0.0],
+      quat=[0.70710678, 0.0, 0.0, -0.70710678],  # 210mm (7-sq) along Y_base, 150mm (5-sq) along X_base
+  )
+  slab_h = max(0.008, bz)
+  slab = board_body.add_geom()
+  slab.name = "board_a_slab_vis"
+  slab.type = mujoco.mjtGeom.mjGEOM_BOX
+  slab.pos = [0.0, 0.0, slab_h * 0.5]
+  slab.size = [0.22, 0.16, slab_h * 0.5]
+  slab.material = "board_a_wood_mat"
+  slab.contype = 0
+  slab.conaffinity = 0
+  slab.group = 2
+
+  paper = board_body.add_geom()
+  paper.name = "board_a_paper_vis"
+  paper.type = mujoco.mjtGeom.mjGEOM_BOX
+  paper.pos = [0.0, 0.0, slab_h + 0.0006]
+  paper.size = [0.115, 0.085, 0.0005]  # exact 230 x 170 mm sheet (210x150 ChArUco + 10mm border)
+  paper.material = "board_a_paper_mat"
+  paper.contype = 0
+  paper.conaffinity = 0
+  paper.group = 2
 
   # Studio inspection cameras (switchable via Studio Camera selector or '[' / ']')
   spec.worldbody.add_camera(

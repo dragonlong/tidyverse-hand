@@ -17,6 +17,7 @@ import rclpy
 from rclpy.node import Node
 
 from aero_hand_open_msgs.msg import JointControl, ActuatorStates, ActuatorControl
+from std_msgs.msg import Float32MultiArray
 
 import numpy as np
 
@@ -71,6 +72,13 @@ class AeroHandNode(Node):
 
             self.hand_state_pub_right = self.create_publisher(
                 ActuatorStates, "right/actuator_states", 10
+            )
+            self._warned_no_set_torque = False
+            self.torque_limit_sub_right = self.create_subscription(
+                Float32MultiArray,
+                "right/torque_limit",
+                self.torque_limit_right_callback,
+                10,
             )
 
         if left_port != "":
@@ -162,6 +170,24 @@ class AeroHandNode(Node):
                 self.get_logger().warn(f"Error getting left hand state. Error: {e}")
                 return
             self.hand_state_pub_left.publish(left_hand_state)
+
+    def torque_limit_right_callback(self, msg: Float32MultiArray):
+        if not hasattr(self, "right_hand") or len(msg.data) != 7:
+            return
+        if not hasattr(self.right_hand, "set_torque"):
+            if not self._warned_no_set_torque:
+                self.get_logger().info(
+                    "aero_open_sdk AeroHand.set_torque not available; relying on bridge software compliance cap."
+                )
+                self._warned_no_set_torque = True
+            return
+        # Feetech HLS3606M torque register: 0..1000 (~0..2600 mA)
+        for idx, ma in enumerate(msg.data):
+            counts = int(np.clip(round(float(ma) / 2.6), 120, 960))
+            try:
+                self.right_hand.set_torque(idx, counts)
+            except Exception as e:
+                self.get_logger().warn(f"set_torque({idx}, {counts}) failed: {e}")
 
     def joint_states_right_callback(self, msg: JointControl):
         if not hasattr(self, "right_hand"):

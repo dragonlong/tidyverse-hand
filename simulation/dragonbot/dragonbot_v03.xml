@@ -1,0 +1,381 @@
+<!--
+  DragonBot v0.3 — TidyBot2 mobile base (3-DOF) + I2RT YAM v1 arm (6-DOF)
+  + TetherIA Aero Hand Open Right (16-DOF, 7 tendon/joint actuators)
+  + DragonCrane v2.1 Zero-Cut Rear 2020 H-Frame + 2-DOF SO-101 Pan-Tilt Head (2x Feetech STS3215)
+  + Compact Split-Clamp Slide-In Wrist RealSense D435 (+26 deg pinky-bias level, +11 deg inward yaw).
+
+  Upgrades over DragonBot v0.2 (simulation/dragonbot/dragonbot.xml):
+    1. Head Gantry & Active 2-DOF Neck (DragonCrane v2.1):
+       - Uncut 2020 aluminum rear H-frame (2x 1220mm posts + 4x 500mm bars) + actual 3D-printed STLs.
+       - Active 2-DOF SO-101 Pan-Tilt Head:
+           * joint_head_pan  in [-90 deg, +90 deg]  (STS3215 #1, 1.91 N*m stall)
+           * joint_head_tilt in [-15 deg, +68 deg]  (STS3215 #2, 1.91 N*m stall; nominal +50 deg)
+       - Full floor sweet-spot (x in [0.54, 0.70] m), 3-tier shelf, and +-90 deg side-bin visibility.
+    2. Compact Split-Clamp Slide-In Wrist RealSense D435 (08a + 08b):
+       - Clamps onto front 22 mm of black Ø66 mm YAM->Aero-Hand adapter (2x M5x10 + 2020 M5 T-nuts).
+       - Bar center [+8.0, +55.5, +26.0] mm in link_6 (40 mm tighter than v0.2 +95 mm -> 0 floor hits,
+         home->ready direct path SAFE!), 0 deg level roll, -2 deg pitch, +11 deg inward yaw toward thumb.
+       - Captures full 5-digit contact (all 4 fingertips + opposable thumb pad) at 12.1-12.2 cm.
+
+  Index compatibility with DragonBot v0.2:
+    qpos[0:3]   = TidyBot2 base (joint_x, joint_y, joint_th)
+    qpos[3:9]   = I2RT YAM arm (joint1..joint6, calibrated T_base_yam + J4=-5.50 deg baked)
+    qpos[9:25]  = TetherIA Aero Hand Right (16 joints)
+    qpos[25:27] = DragonCrane v2.1 2-DOF Head (joint_head_pan, joint_head_tilt)
+    Total standalone: nq = 27, nu = 18.
+-->
+<mujoco model="dragonbot_v03">
+  <compiler angle="radian" meshdir="../assets" autolimits="true"/>
+
+  <option timestep="0.002" integrator="implicitfast" cone="elliptic" impratio="10"/>
+
+  <!-- ── Default classes ──────────────────────────────────────────────────── -->
+  <default>
+    <!-- TidyBot2 holonomic mobile base -->
+    <default class="base">
+      <default class="base/visual">
+        <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" mass="0"/>
+      </default>
+      <default class="base/collision">
+        <geom type="mesh" group="3" contype="1" conaffinity="1"
+              rgba="0.20 0.75 0.35 0.45"/>
+      </default>
+    </default>
+
+    <!-- I2RT YAM v1 6-DOF arm -->
+    <default class="yam">
+      <joint type="hinge" armature="0.01" damping="1.0" frictionloss="0.05"/>
+      <default class="yam/visual">
+        <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" mass="0"/>
+      </default>
+      <default class="yam/collision">
+        <geom type="mesh" group="3" contype="1" conaffinity="1"
+              rgba="0.95 0.55 0.15 0.45"/>
+      </default>
+      <!-- DM-J4340 motors (joints 1-3) -->
+      <default class="yam/large_actuator">
+        <position kp="150" kv="20" forcerange="-27 27"/>
+      </default>
+      <!-- DM-J4310 motors (joints 4-6) -->
+      <default class="yam/small_actuator">
+        <position kp="60" kv="8" forcerange="-10 10"/>
+      </default>
+    </default>
+
+    <!-- Feetech STS3215 7.4V pan-tilt head servos (1.91 N*m stall) -->
+    <default class="sts3215">
+      <joint type="hinge" armature="0.002" damping="0.06" frictionloss="0.04"/>
+      <position kp="6.0" kv="0.35" forcerange="-1.91 1.91"/>
+    </default>
+
+    <site size="0.005" rgba="0.5 0.5 0.5 0.35" group="4"/>
+  </default>
+
+  <!-- ── Assets ───────────────────────────────────────────────────────────── -->
+  <asset>
+    <!-- Base materials -->
+    <material name="base_black"     rgba="0.11372549 0.11372549 0.10196078 1"/>
+    <material name="base_gray"      rgba="0.62745098 0.65098039 0.64705882 1"/>
+    <material name="base_dark_gray" rgba="0.35294118 0.37647059 0.37254902 1"/>
+
+    <!-- YAM arm, black wrist adapter & DragonCrane v2.1 materials -->
+    <material name="yam_dark"       rgba="0.14 0.14 0.15 1"/>
+    <material name="yam_light"      rgba="0.72 0.74 0.76 1"/>
+    <material name="adapter_black"  rgba="0.11 0.11 0.13 1" roughness="0.45"/>
+    <material name="alu_black"      rgba="0.09 0.10 0.12 1" metallic="0.65" roughness="0.35"/>
+    <material name="print_org"      rgba="0.95 0.48 0.12 1" metallic="0.05" roughness="0.45"/>
+    <material name="print_cyan"     rgba="0.16 0.68 0.90 1" metallic="0.05" roughness="0.45"/>
+    <material name="servo_navy"     rgba="0.13 0.16 0.22 1" metallic="0.20" roughness="0.40"/>
+    <material name="horn_silver"    rgba="0.84 0.86 0.89 1" metallic="0.80" roughness="0.25"/>
+    <material name="usb_cable"      rgba="0.07 0.07 0.08 1" metallic="0.05" roughness="0.60"/>
+
+    <!-- Calibrated RGB-D / RGB camera housing materials -->
+    <material name="cam_housing"    rgba="0.74 0.77 0.80 1" metallic="0.55" roughness="0.30"/>
+    <material name="cam_dark"       rgba="0.12 0.13 0.15 1" roughness="0.45"/>
+    <material name="cam_glass"      rgba="0.03 0.04 0.06 1" metallic="0.15" roughness="0.10"/>
+
+    <!-- TidyBot2 Kinova-frame base meshes (real 550mm L x 510mm W x 375mm H deck) -->
+    <mesh name="base/bumper"       file="base/bumper.stl"       scale="1.1828 1.0968 1.1538" maxhullvert="64"/>
+    <mesh name="base/bottom_plate" file="base/bottom_plate.stl" scale="1.1828 1.0968 1.1538" maxhullvert="64"/>
+    <mesh name="base/body"         file="base/body.stl"         scale="1.1828 1.0968 1.1538" maxhullvert="64"/>
+    <mesh name="base/top_plate"    file="base/top_plate.stl"    scale="1.1828 1.0968 1.1538" maxhullvert="64"/>
+    <mesh name="base/arm_plate"    file="base/arm_plate.stl"    scale="1.1828 1.0968 1.1538" maxhullvert="64"/>
+
+    <!-- I2RT YAM v1 arm meshes -->
+    <mesh name="yam/base"  file="yam/assets/base.stl"  maxhullvert="64"/>
+    <mesh name="yam/link1" file="yam/assets/link1.stl" maxhullvert="64"/>
+    <mesh name="yam/link2" file="yam/assets/link2.stl" maxhullvert="64"/>
+    <mesh name="yam/link3" file="yam/assets/link3.stl" maxhullvert="64"/>
+    <mesh name="yam/link4" file="yam/assets/link4.stl" maxhullvert="64"/>
+    <mesh name="yam/link5" file="yam/assets/link5.stl" maxhullvert="64"/>
+
+    <!-- DragonCrane v2.1 & V0.3 Wrist Clamp 3D-printed STLs (mm -> m scale = 0.001) -->
+    <mesh name="v03/01_buttress" file="../../hardware/cad/dragon_crane_v2/01_rear_deck_buttress.stl"       scale="0.001 0.001 0.001"/>
+    <mesh name="v03/02a_upper"   file="../../hardware/cad/dragon_crane_v2/02a_knee_socket_upper_boom.stl"  scale="0.001 0.001 0.001"/>
+    <mesh name="v03/02b_lower"   file="../../hardware/cad/dragon_crane_v2/02b_knee_socket_lower_xbar.stl"  scale="0.001 0.001 0.001"/>
+    <mesh name="v03/03_t_boom"   file="../../hardware/cad/dragon_crane_v2/03_t_boom_reinforcer.stl"        scale="0.001 0.001 0.001"/>
+    <mesh name="v03/04_pan_base" file="../../hardware/cad/dragon_crane_v2/04_pan_base_so101.stl"           scale="0.001 0.001 0.001"/>
+    <mesh name="v03/05_turret"   file="../../hardware/cad/dragon_crane_v2/05_pan_tilt_turret_so101.stl"    scale="0.001 0.001 0.001"/>
+    <mesh name="v03/06_yoke"     file="../../hardware/cad/dragon_crane_v2/06_d455_tilt_yoke_so101.stl"     scale="0.001 0.001 0.001"/>
+    <mesh name="v03/08a_wrist"   file="../../hardware/cad/dragon_crane_v2/08a_wrist_d435_clamp_body.stl"   scale="0.001 0.001 0.001"/>
+    <mesh name="v03/08b_wrist"   file="../../hardware/cad/dragon_crane_v2/08b_wrist_d435_clamp_cap.stl"    scale="0.001 0.001 0.001"/>
+
+    <!-- TetherIA Aero Hand Open Right (mount-free coaxial wrist model) -->
+    <model name="aero_hand" file="../assets/aero_hand/right_hand_wrist.xml"/>
+  </asset>
+
+  <!-- ── Kinematic tree ───────────────────────────────────────────────────── -->
+  <worldbody>
+
+    <!-- ── TidyBot2 holonomic mobile base (3-DOF: x, y, theta) ───────────── -->
+    <body name="base_link">
+      <inertial pos="0 0 0.16" mass="62.0" diaginertia="1.8 1.8 2.4"/>
+      <joint name="joint_x"  type="slide" axis="1 0 0" damping="10"/>
+      <joint name="joint_y"  type="slide" axis="0 1 0" damping="10"/>
+      <joint name="joint_th" type="hinge" axis="0 0 1" damping="2"/>
+
+      <!-- Base visual meshes (group 2) -->
+      <geom name="base_bumper_vis"       class="base/visual" mesh="base/bumper"       material="base_black"/>
+      <geom name="base_bottom_plate_vis" class="base/visual" mesh="base/bottom_plate" material="base_dark_gray"/>
+      <geom name="base_body_vis"         class="base/visual" mesh="base/body"         material="base_gray"/>
+      <geom name="base_top_plate_vis"    class="base/visual" mesh="base/top_plate"    material="base_dark_gray"/>
+      <geom name="base_arm_plate_vis"    class="base/visual" mesh="base/arm_plate"    material="base_gray"/>
+
+      <!-- Base collision hulls (group 3) -->
+      <geom name="base_bumper_col"       class="base/collision" mesh="base/bumper"/>
+      <geom name="base_bottom_plate_col" class="base/collision" mesh="base/bottom_plate"/>
+      <geom name="base_body_col"         class="base/collision" mesh="base/body"/>
+      <geom name="base_top_plate_col"    class="base/collision" mesh="base/top_plate"/>
+      <geom name="base_arm_plate_col"    class="base/collision" mesh="base/arm_plate"/>
+
+      <!-- Vive Tracker 3.0 diagonal top-plate mount sites (verified 68.24 cm baseline) -->
+      <site name="vive_mount_a" pos="0.251 0.233 0.414" size="0.014" rgba="0.15 0.90 0.95 0.85" group="4"/>
+      <site name="vive_mount_b" pos="-0.251 -0.233 0.414" size="0.014" rgba="0.95 0.45 0.15 0.85" group="4"/>
+
+      <!-- Calibrated forward-facing base Logitech C930e (floor-bridge, 2026-12-06, 0.523 px BA) -->
+      <camera name="base_cam" pos="0.217923 -0.035896 0.312852" quat="0.591504 0.370976 -0.388605 -0.601237" fovy="50.5845" resolution="640 480"/>
+      <geom name="base_c930e_vis" type="box" size="0.047 0.012 0.012"
+            pos="0.201618 -0.035385 0.320461" quat="0.591504 0.370976 -0.388605 -0.601237"
+            contype="0" conaffinity="0" group="2" density="0" mass="0" material="cam_dark"/>
+      <geom name="base_c930e_lens_vis" type="cylinder" size="0.009 0.0015"
+            pos="0.212941 -0.035740 0.315177" quat="0.591504 0.370976 -0.388605 -0.601237"
+            contype="0" conaffinity="0" group="2" density="0" mass="0" material="cam_glass"/>
+
+      <!-- ── DragonCrane v2.1 Zero-Cut Rear 2020 H-Frame (6 uncut black aluminum bars + printed STLs) -->
+      <geom name="crane_post_L_vis" type="box" pos="-0.285000 0.152000 0.695000" size="0.010000 0.010000 0.610000" quat="1.000000 0.000000 0.000000 0.000000" contype="0" conaffinity="0" group="2" density="0" mass="0" material="alu_black"/>
+      <geom name="crane_post_L_col" type="box" pos="-0.285000 0.152000 0.695000" size="0.010000 0.010000 0.610000" quat="1.000000 0.000000 0.000000 0.000000" group="3" contype="1" conaffinity="1" rgba="0.20 0.78 0.95 0.30" density="0" mass="0"/>
+      <geom name="crane_post_R_vis" type="box" pos="-0.285000 -0.152000 0.695000" size="0.010000 0.010000 0.610000" quat="1.000000 0.000000 0.000000 0.000000" contype="0" conaffinity="0" group="2" density="0" mass="0" material="alu_black"/>
+      <geom name="crane_post_R_col" type="box" pos="-0.285000 -0.152000 0.695000" size="0.010000 0.010000 0.610000" quat="1.000000 0.000000 0.000000 0.000000" group="3" contype="1" conaffinity="1" rgba="0.20 0.78 0.95 0.30" density="0" mass="0"/>
+      <geom name="crane_xbar_top_vis" type="box" pos="-0.285000 0.000000 1.315000" size="0.010000 0.010000 0.250000" quat="-0.500000 0.500000 0.500000 0.500000" contype="0" conaffinity="0" group="2" density="0" mass="0" material="alu_black"/>
+      <geom name="crane_xbar_top_col" type="box" pos="-0.285000 0.000000 1.315000" size="0.010000 0.010000 0.250000" quat="-0.500000 0.500000 0.500000 0.500000" group="3" contype="1" conaffinity="1" rgba="0.20 0.78 0.95 0.30" density="0" mass="0"/>
+      <geom name="crane_xbar_mid_vis" type="box" pos="-0.265000 0.000000 0.960000" size="0.010000 0.010000 0.250000" quat="-0.500000 0.500000 0.500000 0.500000" contype="0" conaffinity="0" group="2" density="0" mass="0" material="alu_black"/>
+      <geom name="crane_xbar_mid_col" type="box" pos="-0.265000 0.000000 0.960000" size="0.010000 0.010000 0.250000" quat="-0.500000 0.500000 0.500000 0.500000" group="3" contype="1" conaffinity="1" rgba="0.20 0.78 0.95 0.30" density="0" mass="0"/>
+      <geom name="crane_boom_ctr_vis" type="box" pos="-0.045000 0.000000 1.340000" size="0.010000 0.010000 0.250000" quat="0.707107 0.000000 0.707107 0.000000" contype="0" conaffinity="0" group="2" density="0" mass="0" material="alu_black"/>
+      <geom name="crane_boom_ctr_col" type="box" pos="-0.045000 0.000000 1.340000" size="0.010000 0.010000 0.250000" quat="0.707107 0.000000 0.707107 0.000000" group="3" contype="1" conaffinity="1" rgba="0.20 0.78 0.95 0.30" density="0" mass="0"/>
+      <geom name="crane_knee_45_vis" type="box" pos="-0.088500 0.000000 1.148500" size="0.010000 0.010000 0.249609" quat="0.923880 0.000000 0.382683 0.000000" contype="0" conaffinity="0" group="2" density="0" mass="0" material="alu_black"/>
+      <geom name="crane_knee_45_col" type="box" pos="-0.088500 0.000000 1.148500" size="0.010000 0.010000 0.249609" quat="0.923880 0.000000 0.382683 0.000000" group="3" contype="1" conaffinity="1" rgba="0.20 0.78 0.95 0.30" density="0" mass="0"/>
+      <geom name="stl_butt_L" type="mesh" mesh="v03/01_buttress" pos="-0.220250 0.136500 0.449000" quat="0.707107 -0.707107 0.000000 0.000000"
+            contype="0" conaffinity="0" group="2" density="0" mass="0" material="print_org"/>
+      <geom name="stl_butt_R" type="mesh" mesh="v03/01_buttress" pos="-0.220250 -0.167500 0.449000" quat="0.707107 -0.707107 0.000000 0.000000"
+            contype="0" conaffinity="0" group="2" density="0" mass="0" material="print_org"/>
+      <geom name="stl_02a_vis" type="mesh" mesh="v03/02a_upper" pos="0.098000 -0.015250 1.302760" quat="0.000000 -0.000000 0.707107 0.707107"
+            contype="0" conaffinity="0" group="2" density="0" mass="0" material="print_org"/>
+      <geom name="stl_02b_vis" type="mesh" mesh="v03/02b_lower" pos="-0.259000 0.000000 0.965500"
+            contype="0" conaffinity="0" group="2" density="0" mass="0" material="print_org"/>
+      <geom name="stl_03_vis" type="mesh" mesh="v03/03_t_boom" pos="-0.256620 0.000000 1.307000"
+            contype="0" conaffinity="0" group="2" density="0" mass="0" material="print_org"/>
+      <geom name="stl_04_vis" type="mesh" mesh="v03/04_pan_base" pos="0.212550 0.000000 1.324750"
+            contype="0" conaffinity="0" group="2" density="0" mass="0" material="print_org"/>
+      <geom name="sts3215_pan_vis" type="box" pos="0.230800 0.000000 1.347000" size="0.0226 0.01235 0.0175"
+            contype="0" conaffinity="0" group="2" density="0" mass="0" material="servo_navy"/>
+      <geom name="pan_horn_vis" type="cylinder" pos="0.242100 0.000000 1.366500" size="0.010 0.002"
+            contype="0" conaffinity="0" group="2" density="0" mass="0" material="horn_silver"/>
+
+      <!-- ── I2RT YAM v1 arm calibrated via 17-pose HTC Vive sweep + floor touch (1.87 mm RMS) -->
+      <body name="yam_mount" pos="0.112393 -0.016004 0.375976" quat="0.999017 -0.000727 -0.000044 -0.044333" childclass="yam">
+        <inertial pos="-3.8391e-05 2.4007e-05 0.024768"
+                  quat="0.499381 0.500740 -0.500087 -0.499791"
+                  mass="0.873654"
+                  diaginertia="0.000678306 0.00157059 0.00169404"/>
+        <geom name="yam_base_vis" class="yam/visual" mesh="yam/base" material="yam_dark"
+              pos="0.037496 0.046401 0.1875" quat="0 0.70711 0 -0.70711"/>
+        <geom name="yam_base_col" class="yam/collision" mesh="yam/base"
+              pos="0.037496 0.046401 0.1875" quat="0 0.70711 0 -0.70711"/>
+
+        <body name="link_1" pos="0 0 0.068" quat="0 0.70711 0 -0.70711">
+          <inertial pos="-0.0233636 -0.00172503 -0.00727828"
+                    quat="0.645244 0.212043 -0.196813 -0.707081"
+                    mass="0.101218"
+                    diaginertia="4.71815e-05 0.000106251 0.000134913"/>
+          <joint name="joint1" pos="0 0 0" axis="-1 0 0" range="-2.61799 3.14159"/>
+          <geom name="yam_link1_vis" class="yam/visual" mesh="yam/link1" material="yam_dark"
+                pos="-0.119501 -0.0464 -0.0374968" quat="1 0 0 0"/>
+          <geom name="yam_link1_col" class="yam/collision" mesh="yam/link1"
+                pos="-0.119501 -0.0464 -0.0374968" quat="1 0 0 0"/>
+
+          <body name="link_2" pos="-0.0455 -0.0339 -0.02" quat="0 0 0 1">
+            <inertial pos="0.000134495 -0.0331253 0.129165"
+                      quat="2.33681e-05 -0.707118 0.000136799 -0.707096"
+                      mass="1.46908"
+                      diaginertia="0.000800088 0.014599 0.0146686"/>
+            <joint name="joint2" pos="0 0 0" axis="0 1 0" range="0 3.66519"/>
+            <geom name="yam_link2_vis" class="yam/visual" mesh="yam/link2" material="yam_light"
+                  pos="-0.0740001 -0.08025 -0.0174977" quat="1 0 0 0"/>
+            <geom name="yam_link2_col" class="yam/collision" mesh="yam/link2"
+                  pos="-0.0740001 -0.08025 -0.0174977" quat="1 0 0 0"/>
+
+            <body name="link_3" pos="0 -0.0688 0.264" quat="0 0 0 1">
+              <inertial pos="-0.0556042 -0.0340514 -0.135083"
+                        quat="0.667310 -0.084820 0.734174 0.092150"
+                        mass="0.982553"
+                        diaginertia="0.000876442 0.0076296 0.00765198"/>
+              <joint name="joint3" pos="0 0 0" axis="0 1 0" range="0 3.14159"/>
+              <geom name="yam_link3_vis" class="yam/visual" mesh="yam/link3" material="yam_light"
+                    pos="-0.0740003 -0.0813 -0.281499" quat="1 0 0 0"/>
+              <geom name="yam_link3_col" class="yam/collision" mesh="yam/link3"
+                    pos="-0.0740003 -0.0813 -0.281499" quat="1 0 0 0"/>
+
+              <!-- Calibrated -5.50 deg physical YAM J4 encoder zero offset -->
+              <body name="link_4" pos="-0.0600003 -0.0688 -0.244999" quat="0.998850 0 -0.047952 0">
+                <inertial pos="-0.0550959 0.032726 -0.0575534"
+                          quat="0.100607 0.941086 -0.079756 0.312850"
+                          mass="0.462165"
+                          diaginertia="0.00028779 0.00076643 0.000787888"/>
+                <joint name="joint4" pos="0 0 0" axis="0 1 0" range="-1.69297 1.5708"/>
+                <geom name="yam_link4_vis" class="yam/visual" mesh="yam/link4" material="yam_dark"
+                      pos="-0.0140003 -0.0125 -0.0364989" quat="1 0 0 0"/>
+                <geom name="yam_link4_col" class="yam/collision" mesh="yam/link4"
+                      pos="-0.0140003 -0.0125 -0.0364989" quat="1 0 0 0"/>
+
+                <body name="link_5" pos="-0.0405003 0.0338995 -0.0739989" quat="1 0 0 0">
+                  <inertial pos="0.0375847 -3.55003e-05 -0.000825911"
+                            quat="0.646686 0.642392 0.288656 -0.292929"
+                            mass="0.403307"
+                            diaginertia="0.000169647 0.000195686 0.000219794"/>
+                  <joint name="joint5" pos="0 0 0" axis="1 0 0" range="-1.5708 1.5708"/>
+                  <geom name="yam_link5_vis" class="yam/visual" mesh="yam/link5" material="yam_dark"
+                        pos="0.0265 -0.0463995 0.0375" quat="1 0 0 0"/>
+                  <geom name="yam_link5_col" class="yam/collision" mesh="yam/link5"
+                        pos="0.0265 -0.0463995 0.0375" quat="1 0 0 0"/>
+
+                  <!-- YAM v1 wrist output flange (+Z forward, +X pinky, +Y palm down at ready) -->
+                  <body name="link_6" pos="0.0404996 0 -0.0356" quat="0 0.70711 0.70711 0">
+                    <inertial pos="0 0.012 0.020" mass="0.18" diaginertia="8e-05 8e-05 9e-05"/>
+                    <joint name="joint6" pos="0 0 0" axis="0 0 1" range="-2.0944 2.0944"/>
+
+                    <!-- Black 3D-printed Ø66mm YAM->Aero-Hand cylindrical wrist adapter (~41 mm stack) -->
+                    <geom name="wrist_adapter_vis" type="cylinder" size="0.033 0.0205"
+                          pos="0.000 0.000 0.0205" contype="0" conaffinity="0" group="2"
+                          density="0" mass="0" material="adapter_black"/>
+                    <geom name="wrist_adapter_col" type="cylinder" size="0.035 0.0205"
+                          pos="0.000 0.000 0.0205" group="3" contype="1" conaffinity="1"
+                          rgba="0.90 0.80 0.15 0.45"/>
+
+                    <site name="tcp_site" pos="0 0 0" size="0.006" rgba="1 0 0 0.5" group="4"/>
+
+                    <!-- DragonBot v0.3 Split-Clamp Slide-In Wrist RealSense D435 (08a + 08b, M5x10 + T-nuts)
+                         Bar center [+8.0, +55.5, +26.0] mm, 0 deg roll, -2 deg pitch, +11 deg inward yaw -->
+                    <camera name="wrist_cam" pos="0.022604 0.055971 0.042583" quat="0.017372 0.995245 -0.001673 0.095831" fovy="42.9786" resolution="640 480"/>
+                    <geom name="stl_08a_wrist_vis" type="mesh" mesh="v03/08a_wrist"
+                          pos="0.002424 0.036409 -0.000676" contype="0" conaffinity="0" group="2"
+                          density="0" mass="0" material="print_cyan"/>
+                    <geom name="stl_08b_wrist_vis" type="mesh" mesh="v03/08b_wrist"
+                          pos="0.000000 -0.020000 0.017000" contype="0" conaffinity="0" group="2"
+                          density="0" mass="0" material="print_org"/>
+                    <geom name="wrist_d435_vis" type="box" size="0.045 0.0125 0.0125"
+                          pos="0.008000 0.055500 0.026000" quat="0.017372 0.995245 -0.001673 0.095831"
+                          contype="0" conaffinity="0" group="2" density="0" mass="0" material="cam_housing"/>
+                    <geom name="wrist_d435_glass_vis" type="box" size="0.042 0.0095 0.0015"
+                          pos="0.005597 0.055940 0.038361" quat="0.017372 0.995245 -0.001673 0.095831"
+                          contype="0" conaffinity="0" group="2" density="0" mass="0" material="cam_glass"/>
+                    <geom name="wrist_d435_col" type="box" size="0.048 0.0155 0.0155"
+                          pos="0.008000 0.055500 0.026000" quat="0.017372 0.995245 -0.001673 0.095831"
+                          group="3" contype="1" conaffinity="1" rgba="0.25 0.70 0.95 0.40"/>
+
+                    <!-- Coaxial Aero Hand mount (calibrated 2026-12-06) -->
+                    <frame name="aero_hand_mount" pos="0.009 0.006 0.052" quat="0 0 0 1">
+                      <attach model="aero_hand" body="palm" prefix="hand_"/>
+                    </frame>
+                  </body>  <!-- link_6 -->
+                </body>  <!-- link_5 -->
+              </body>  <!-- link_4 -->
+            </body>  <!-- link_3 -->
+          </body>  <!-- link_2 -->
+        </body>  <!-- link_1 -->
+      </body>  <!-- yam_mount -->
+
+      <!-- ── 2-DOF SO-101 Pan-Tilt Head (AFTER yam_mount so qpos[0:25] stays 100% V0.2 compatible!) -->
+      <body name="head_pan_link" pos="0.242100 0.000000 1.368500" childclass="sts3215">
+        <inertial pos="-0.005 0 0.032" mass="0.105" diaginertia="4.5e-05 4.5e-05 3.5e-05"/>
+        <joint name="joint_head_pan" axis="0 0 1" range="-1.5708 1.5708"/>
+        <geom name="stl_05_vis" type="mesh" mesh="v03/05_turret" pos="-0.011300 -0.016000 0.029525" quat="0.707107 -0.707107 0.000000 0.000000"
+              contype="0" conaffinity="0" group="2" density="0" mass="0" material="print_cyan"/>
+        <geom name="pan_turret_col" type="box" pos="-0.011 0 0.030" size="0.028 0.017 0.029"
+              group="3" contype="1" conaffinity="1" rgba="0.16 0.65 0.88 0.30" density="0" mass="0"/>
+        <geom name="sts3215_tilt_vis" type="box" pos="-0.0113 0 0.042" size="0.0226 0.0175 0.01235"
+              contype="0" conaffinity="0" group="2" density="0" mass="0" material="servo_navy"/>
+        <geom name="tilt_horn_R" type="cylinder" pos="0 -0.019 0.042" size="0.010 0.002" quat="0.707107 0.707107 0.000000 0.000000"
+              contype="0" conaffinity="0" group="2" density="0" mass="0" material="horn_silver"/>
+        <geom name="tilt_idle_L" type="cylinder" pos="0 0.019 0.042" size="0.010 0.002" quat="0.707107 0.707107 0.000000 0.000000"
+              contype="0" conaffinity="0" group="2" density="0" mass="0" material="horn_silver"/>
+
+        <body name="head_tilt_link" pos="0 0 0.042">
+          <inertial pos="0.040 0 0" mass="0.172" diaginertia="2.4e-04 8.0e-05 2.7e-04"/>
+          <joint name="joint_head_tilt" axis="0 1 0" range="-0.2618 1.1868" frictionloss="0.06"/>
+          <geom name="stl_06_vis" type="mesh" mesh="v03/06_yoke" pos="0.0375 0 0" quat="0.707107 0.000000 -0.707107 0.000000"
+                contype="0" conaffinity="0" group="2" density="0" mass="0" material="print_cyan"/>
+          <geom name="head_d455_vis" type="box" pos="0.0505 0 0" size="0.013 0.062 0.0145"
+                contype="0" conaffinity="0" group="2" density="0" mass="0" material="cam_housing"/>
+          <geom name="head_d455_glass_vis" type="box" pos="0.0635 0 0" size="0.0015 0.058 0.0115"
+                contype="0" conaffinity="0" group="2" density="0" mass="0" material="cam_glass"/>
+          <geom name="head_d455_col" type="box" pos="0.049 0 0" size="0.016 0.064 0.016"
+                group="3" contype="1" conaffinity="1" rgba="0.20 0.78 0.95 0.35" density="0" mass="0"/>
+          <geom name="head_d455_usbc_vis" type="cylinder" pos="0.048 -0.040 -0.028" size="0.0055 0.014"
+                contype="0" conaffinity="0" group="2" density="0" mass="0" material="usb_cable"/>
+          <!-- Active 2-DOF RealSense D455 head_cam (0 deg = horizontal, +50 deg = nominal floor+shelf view) -->
+          <camera name="head_cam" pos="0.066 0 0" quat="-0.500000 -0.500000 0.500000 0.500000" fovy="64.0344" resolution="640 480"/>
+        </body>  <!-- head_tilt_link -->
+      </body>  <!-- head_pan_link -->
+
+    </body>  <!-- base_link -->
+
+  </worldbody>
+
+  <!-- ── Contact exclusions ───────────────────────────────────────────────── -->
+  <contact>
+    <exclude body1="base_link"      body2="yam_mount"/>
+    <exclude body1="base_link"      body2="link_1"/>
+    <exclude body1="base_link"      body2="head_pan_link"/>
+    <exclude body1="base_link"      body2="head_tilt_link"/>
+    <exclude body1="head_pan_link"  body2="head_tilt_link"/>
+    <exclude body1="yam_mount"      body2="link_1"/>
+    <exclude body1="link_1"         body2="link_2"/>
+    <exclude body1="link_2"         body2="link_3"/>
+    <exclude body1="link_3"         body2="link_4"/>
+    <exclude body1="link_4"         body2="link_5"/>
+    <exclude body1="link_5"         body2="link_6"/>
+    <exclude body1="link_5"         body2="hand_palm"/>
+    <exclude body1="link_6"         body2="hand_palm"/>
+  </contact>
+
+  <!-- ── Actuators ────────────────────────────────────────────────────────── -->
+  <actuator>
+    <!-- TidyBot2 mobile base — critically damped position hold -->
+    <position name="act_x"  joint="joint_x"  kp="20000" kv="2500" forcerange="-500 500"/>
+    <position name="act_y"  joint="joint_y"  kp="20000" kv="2500" forcerange="-500 500"/>
+    <position name="act_th" joint="joint_th" kp="2000"  kv="200"  forcerange="-200 200"/>
+
+    <!-- I2RT YAM v1 arm (6-DOF) -->
+    <position class="yam/large_actuator" name="act_joint1" joint="joint1" ctrlrange="-2.61799 3.14159"/>
+    <position class="yam/large_actuator" name="act_joint2" joint="joint2" ctrlrange="0 3.66519"/>
+    <position class="yam/large_actuator" name="act_joint3" joint="joint3" ctrlrange="0 3.14159"/>
+    <position class="yam/small_actuator" name="act_joint4" joint="joint4" ctrlrange="-1.69297 1.5708"/>
+    <position class="yam/small_actuator" name="act_joint5" joint="joint5" ctrlrange="-1.5708 1.5708"/>
+    <position class="yam/small_actuator" name="act_joint6" joint="joint6" ctrlrange="-2.0944 2.0944"/>
+
+    <!-- DragonCrane v2.1 2-DOF SO-101 Head (2x Feetech STS3215) -->
+    <position class="sts3215" name="act_head_pan"  joint="joint_head_pan"  ctrlrange="-1.5708 1.5708"/>
+    <position class="sts3215" name="act_head_tilt" joint="joint_head_tilt" ctrlrange="-0.2618 1.1868"/>
+  </actuator>
+
+</mujoco>

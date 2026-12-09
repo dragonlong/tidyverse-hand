@@ -93,6 +93,16 @@ class DragonbotCollisionGuard:
     self.model = spec.compile()
     self.data = mujoco.MjData(self.model)
 
+    # Optional V0.3 head pan-tilt qpos indices (None on V0.2)
+    j_pan = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, "joint_head_pan")
+    j_tilt = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, "joint_head_tilt")
+    self._head_qpos_ids: tuple[int, int] | None = (
+        (int(self.model.jnt_qposadr[j_pan]), int(self.model.jnt_qposadr[j_tilt]))
+        if (j_pan >= 0 and j_tilt >= 0)
+        else None
+    )
+    self._default_head_pt = np.array([0.0, np.deg2rad(65.0)], dtype=np.float64)
+
     # Precompute geom metadata for fast contact filtering
     self._arm_geom_ids: set[int] = set()
     self._hand_geom_ids: set[int] = set()
@@ -112,7 +122,7 @@ class DragonbotCollisionGuard:
         self._hand_geom_ids.add(g)
       elif bname.startswith("link_") or bname == "yam_mount":
         self._arm_geom_ids.add(g)
-      elif bname == "base_link":
+      elif bname in {"base_link", "dragon_crane_frame", "head_pan_link", "head_tilt_link"}:
         self._base_geom_ids.add(g)
 
     # Soft joint limits (keep slightly inside mechanical hard stops; allow exact 0.0 home)
@@ -176,6 +186,7 @@ class DragonbotCollisionGuard:
       self,
       q_arm: np.ndarray,
       q_hand: np.ndarray | None = None,
+      head_pan_tilt: np.ndarray | None = None,
   ) -> CollisionCheckResult:
     """Checks joint limits, 3D self-collision, and floor clearance at a single pose."""
     q_arr = np.asarray(q_arm, dtype=np.float64)
@@ -206,6 +217,10 @@ class DragonbotCollisionGuard:
     self.data.qpos[3:9] = q_clamped
     if q_hand is not None and len(q_hand) == 16:
       self.data.qpos[9:25] = np.asarray(q_hand, dtype=np.float64)
+    if self._head_qpos_ids is not None:
+      pt = self._default_head_pt if head_pan_tilt is None else np.asarray(head_pan_tilt, dtype=np.float64).reshape(2)
+      self.data.qpos[self._head_qpos_ids[0]] = float(np.clip(pt[0], -1.5708, 1.5708))
+      self.data.qpos[self._head_qpos_ids[1]] = float(np.clip(pt[1], -0.2618, 1.1868))
 
     mujoco.mj_kinematics(self.model, self.data)
     mujoco.mj_collision(self.model, self.data)
@@ -257,6 +272,7 @@ class DragonbotCollisionGuard:
       q_end: np.ndarray,
       q_hand: np.ndarray | None = None,
       step_rad: float = 0.05,
+      head_pan_tilt: np.ndarray | None = None,
   ) -> CollisionCheckResult:
     """Validates every interpolated substep along q_start -> q_end."""
     qs = np.asarray(q_start, dtype=np.float64)
@@ -268,7 +284,7 @@ class DragonbotCollisionGuard:
     for k in range(1, n_steps + 1):
       alpha = k / n_steps
       qk = qs + alpha * (qe - qs)
-      res = self.check_pose(qk, q_hand=q_hand)
+      res = self.check_pose(qk, q_hand=q_hand, head_pan_tilt=head_pan_tilt)
       min_clear = min(min_clear, res.min_clearance_m)
       if not res.safe:
         res.violation = f"Path blocked at {int(alpha * 100)}%: {res.violation}"

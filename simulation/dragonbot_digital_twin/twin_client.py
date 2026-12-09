@@ -29,6 +29,8 @@ class TwinTelemetry:
   hand_actuations: Optional[list[float]] = None
   hand_currents_ma: Optional[list[float]] = None
   hand_temps_c: Optional[list[float]] = None
+  hand_latched: bool = False
+  max_hand_current_ma: float = 1500.0
   hand_age_s: float = -1.0
   base_vel: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
   base_age_s: float = -1.0
@@ -68,6 +70,8 @@ class TwinBridgeClient:
           hand_actuations=list(t.hand_actuations) if t.hand_actuations is not None else None,
           hand_currents_ma=list(t.hand_currents_ma) if t.hand_currents_ma is not None else None,
           hand_temps_c=list(t.hand_temps_c) if t.hand_temps_c is not None else None,
+          hand_latched=t.hand_latched,
+          max_hand_current_ma=t.max_hand_current_ma,
           hand_age_s=t.hand_age_s,
           base_vel=list(t.base_vel),
           base_age_s=t.base_age_s,
@@ -98,6 +102,7 @@ class TwinBridgeClient:
       arm_q: list[float],
       hand_q: list[float],
       base_vel: Optional[list[float]] = None,
+      hand_torque_limit_ma: Optional[list[float]] = None,
   ) -> bool:
     pkt: dict = {
         "type": "cmd",
@@ -106,6 +111,8 @@ class TwinBridgeClient:
     }
     if base_vel is not None:
       pkt["base_vel"] = [float(x) for x in base_vel[:3]]
+    if hand_torque_limit_ma is not None and len(hand_torque_limit_ma) == 7:
+      pkt["hand_torque_limit_ma"] = [float(x) for x in hand_torque_limit_ma[:7]]
     return self._send_json(pkt)
 
   def _drop_socket(self) -> None:
@@ -191,6 +198,8 @@ class TwinBridgeClient:
       self._telem.hand_actuations = pkt.get("hand_actuations")
       self._telem.hand_currents_ma = pkt.get("hand_currents_ma")
       self._telem.hand_temps_c = pkt.get("hand_temps_c")
+      self._telem.hand_latched = bool(pkt.get("hand_latched", False))
+      self._telem.max_hand_current_ma = float(pkt.get("max_hand_current_ma", 1500.0))
       self._telem.hand_age_s = float(pkt.get("hand_age_s", -1.0))
       bv = pkt.get("base_vel")
       if bv is not None and len(bv) == 3:

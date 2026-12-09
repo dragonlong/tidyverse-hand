@@ -52,7 +52,7 @@ import rclpy
 from geometry_msgs.msg import Twist
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
-from std_msgs.msg import String
+from std_msgs.msg import Float32MultiArray, String
 
 try:
   from aero_hand_open_msgs.msg import ActuatorStates, JointControl
@@ -82,8 +82,10 @@ class DragonbotMacBridge(Node):
     self.declare_parameter("hand_overcurrent_sustain_s", 0.8)
     self.declare_parameter("hard_hand_current_ma", 4500.0)
     self.declare_parameter("hand_hard_sustain_s", 0.35)
+    self.declare_parameter("max_hand_temp_c", 48.0)
     self.declare_parameter("hand_cmd_max_hz", 20.0)
     self.declare_parameter("hand_cmd_change_rad", 0.015)
+    self.declare_parameter("hand_torque_limit_topic", "/right/torque_limit")
     self.declare_parameter("max_base_vel", [0.20, 0.20, 0.60])
     # 'spacemouse_raw' matches ~/tidybot2/gamepad_teleop_spacemouse.py:
     #   base_vel_local = [-msg.linear.y * 1.0, +msg.linear.x * 1.0, -msg.angular.z * 3.14]
@@ -105,8 +107,10 @@ class DragonbotMacBridge(Node):
     self.hand_overcurrent_sustain_s = float(self.get_parameter("hand_overcurrent_sustain_s").value)
     self.hard_hand_current_ma = float(self.get_parameter("hard_hand_current_ma").value)
     self.hand_hard_sustain_s = float(self.get_parameter("hand_hard_sustain_s").value)
+    self.max_hand_temp_c = float(self.get_parameter("max_hand_temp_c").value)
     self.hand_cmd_min_dt = 1.0 / max(float(self.get_parameter("hand_cmd_max_hz").value), 1.0)
     self.hand_cmd_change_rad = float(self.get_parameter("hand_cmd_change_rad").value)
+    hand_torque_limit_topic = str(self.get_parameter("hand_torque_limit_topic").value)
     self.max_base_vel = np.asarray(self.get_parameter("max_base_vel").value, dtype=np.float64)
     self.base_cmd_mode = str(self.get_parameter("base_cmd_mode").value)
     self.base_sm_max = np.asarray(self.get_parameter("base_spacemouse_max_vel").value, dtype=np.float64)
@@ -127,6 +131,7 @@ class DragonbotMacBridge(Node):
     self.create_subscription(Twist, base_cmd_topic, self._on_base_twist, 10)
 
     self._hand_cmd_pub = None
+    self._hand_torque_pub = self.create_publisher(Float32MultiArray, hand_torque_limit_topic, 10)
     if _HAS_AERO_MSGS:
       self._hand_cmd_pub = self.create_publisher(JointControl, hand_cmd_topic, 10)
       self.create_subscription(ActuatorStates, hand_state_topic, self._on_hand_state, 10)
@@ -152,6 +157,7 @@ class DragonbotMacBridge(Node):
     self._hand_overload_latched = False
     self._last_sent_hand_q: Optional[list[float]] = None
     self._last_hand_tx_ts = 0.0
+    self._last_hand_torque_limit_ma: Optional[list[float]] = None
     self._base_vel = [0.0, 0.0, 0.0]
     self._base_ts = 0.0
 
@@ -243,6 +249,18 @@ class DragonbotMacBridge(Node):
         self._last_sent_hand_q = list(HAND_OPEN_16)
         self._last_hand_tx_ts = now
 
+      # Thermal safety guard: immediately latch OPEN if any servo >= max_hand_temp_c (default 48 C)
+      if self._hand_temps and max(self._hand_temps) >= self.max_hand_temp_c and not self._hand_overload_latched:
+        peak_c = max(self._hand_temps)
+        self._hand_overload_latched = True
+        self._fault = (
+            f"Aero Hand overtemperature ({peak_c:.1f} C >= {self.max_hand_temp_c:.1f} C) — latched OPEN."
+        )
+        self.get_logger().warn(self._fault)
+        self._publish_hand_locked(HAND_OPEN_16)
+        self._last_sent_hand_q = list(HAND_OPEN_16)
+        self._last_hand_tx_ts = now
+
   # ── ROS2 publishers ─────────────────────────────────────────────────────────
 
   def _publish_yam_cmd(self, q: list[float]) -> None:
@@ -264,6 +282,31 @@ class DragonbotMacBridge(Node):
     msg.header.stamp = self.get_clock().now().to_msg()
     msg.target_positions = [float(x) for x in q16[:16]]
     self._hand_cmd_pub.publish(msg)
+
+  def _publish_hand_torque_limit_locked(self, tlim_ma: list[float]) -> None:
+    msg = Float32MultiArray()
+    msg.data = [float(np.clip(x, 300.0, 2500.0)) for x in tlim_ma[:7]]
+    self._hand_torque_pub.publish(msg)
+
+  def _apply_soft_torque_limit_locked(self, hand_q: list[float], tlim_ma: Optional[list[float]]) -> list[float]:
+    """Software current-cap compliance fallback when firmware torque-limiting is inactive.
+
+    Prevents any finger actuator already above its requested `hand_torque_limit_ma`
+    from being commanded deeper into a rigid stall (still allows opening/unloading).
+    """
+    q_out = [float(x) for x in hand_q[:16]]
+    if tlim_ma is None or len(tlim_ma) != 7 or self._hand_currents is None or self._last_sent_hand_q is None:
+      return q_out
+    # Map 7 physical actuators -> corresponding ROS2 JointControl indices:
+    # act 0: thumb_abd [0], act 1: thumb_cmc [1], act 2: thumb_flex [2,3],
+    # act 3: idx [4,5,6], act 4: mid [7,8,9], act 5: rng [10,11,12], act 6: pnk [13,14,15]
+    act_to_j = ((0,), (1,), (2, 3), (4, 5, 6), (7, 8, 9), (10, 11, 12), (13, 14, 15))
+    for a_i, j_idxs in enumerate(act_to_j):
+      if a_i < len(self._hand_currents) and abs(self._hand_currents[a_i]) >= float(tlim_ma[a_i]):
+        for j in j_idxs:
+          if q_out[j] > self._last_sent_hand_q[j]:
+            q_out[j] = self._last_sent_hand_q[j]
+    return q_out
 
   def _publish_base_vel(self, vel: list[float]) -> None:
     v = np.clip(np.asarray(vel[:3], dtype=np.float64), -self.max_base_vel, self.max_base_vel)
@@ -415,16 +458,29 @@ class DragonbotMacBridge(Node):
         if arm_q is not None and len(arm_q) == 6:
           self._publish_yam_cmd(arm_q)
 
+        tlim_ma = pkt.get("hand_torque_limit_ma")
+        if tlim_ma is not None and len(tlim_ma) == 7:
+          clamped_tl = [float(np.clip(x, 300.0, 2500.0)) for x in tlim_ma]
+          if (
+              self._last_hand_torque_limit_ma is None
+              or max(abs(a - b) for a, b in zip(clamped_tl, self._last_hand_torque_limit_ma)) >= 25.0
+          ):
+            self._publish_hand_torque_limit_locked(clamped_tl)
+            self._last_hand_torque_limit_ma = clamped_tl
+        else:
+          clamped_tl = self._last_hand_torque_limit_ma
+
         hand_q = pkt.get("hand_q")
         if hand_q is not None and len(hand_q) == 16 and not self._hand_overload_latched:
+          eff_hand_q = self._apply_soft_torque_limit_locked(hand_q, clamped_tl)
           changed = (
               self._last_sent_hand_q is None
-              or max(abs(float(a) - float(b)) for a, b in zip(hand_q, self._last_sent_hand_q))
+              or max(abs(float(a) - float(b)) for a, b in zip(eff_hand_q, self._last_sent_hand_q))
               >= self.hand_cmd_change_rad
           )
           if changed and (now - self._last_hand_tx_ts) >= self.hand_cmd_min_dt:
-            self._publish_hand_locked(hand_q)
-            self._last_sent_hand_q = [float(x) for x in hand_q[:16]]
+            self._publish_hand_locked(eff_hand_q)
+            self._last_sent_hand_q = list(eff_hand_q)
             self._last_hand_tx_ts = now
 
         base_vel = pkt.get("base_vel")
@@ -463,6 +519,8 @@ class DragonbotMacBridge(Node):
           "hand_actuations": self._hand_actuations,
           "hand_currents_ma": self._hand_currents,
           "hand_temps_c": self._hand_temps,
+          "hand_latched": bool(self._hand_overload_latched),
+          "max_hand_current_ma": float(self.max_hand_current_ma),
           "hand_age_s": round(now - self._hand_ts, 3) if self._hand_ts > 0 else -1.0,
           "base_vel": self._base_vel,
           "base_age_s": round(now - self._base_ts, 3) if self._base_ts > 0 else -1.0,

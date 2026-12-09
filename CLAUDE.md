@@ -1,3 +1,7 @@
+# DragonBot (`tidyverse-hand`) Project Context
+
+**IMPORTANT:** Always read [`AGENTS.md`](AGENTS.md), [`docs/KNOWLEDGE_BASE.md`](docs/KNOWLEDGE_BASE.md), and [`docs/LESSONS_LEARNED.md`](docs/LESSONS_LEARNED.md) first for verified DragonBot V0.2/V0.3 hardware parameters, safety rules, calibration state, and canonical manipulation modules.
+
 ## Repo tooling
 
 This project uses [repokit](../repokit/README.md) for general project tooling (e.g. build, test, format).

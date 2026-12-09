@@ -22,6 +22,7 @@ ROBOT_HOST="${ROBOT_HOST:-dragonx@dragonx-MINI-S.local}"
 ROBOT_REPO="${ROBOT_REPO:-/home/dragonx/tetheria/tidyverse-hand}"
 TUNNEL_PORT="${TUNNEL_PORT:-18765}"
 MAX_JOINT_VEL="${MAX_JOINT_VEL:-0.25}"
+MAX_HAND_CURRENT_MA="${MAX_HAND_CURRENT_MA:-1500.0}"
 
 # Default to the verified MuJoCo Studio Python venv if STUDIO_PYTHON is not set
 DEFAULT_STUDIO_PY="/Users/xiaolongli/.gemini/antigravity/brain/1826a0f9-9ae1-419c-97ff-46c0888497cb/scratch/.venv/bin/python"
@@ -70,7 +71,7 @@ ssh -o BatchMode=yes "$ROBOT_HOST" \
   "if tmux has-session -t dragonbot_hw 2>/dev/null; then
      echo '[INFO] dragonbot_hw tmux session already running (leaving untouched).'
    else
-     MAX_JOINT_VEL='$MAX_JOINT_VEL' bash '$ROBOT_REPO/scripts/hardware/launch_all.sh' --no-attach $WITH_BASE_FLAG
+     MAX_JOINT_VEL='$MAX_JOINT_VEL' MAX_HAND_CURRENT_MA='$MAX_HAND_CURRENT_MA' bash '$ROBOT_REPO/scripts/hardware/launch_all.sh' --no-attach $WITH_BASE_FLAG
    fi"
 
 echo "=== [3/4] Ensuring SSH Tunnel 127.0.0.1:$TUNNEL_PORT -> $ROBOT_HOST:$TUNNEL_PORT ==="

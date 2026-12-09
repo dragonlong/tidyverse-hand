@@ -20,3 +20,10 @@ tools/lerobot_single_episode.zip
 tools/lerobot_single_episode/
 tools/test_lerobot_output/
 tools/plots_arm_action_state/
+
+# runtime logs, large rollouts & generated media (keep repo lean)
+logs/
+MUJOCO_LOG.TXT
+hardware/cad/**/*.mp4
+hardware/cad/**/*.mov
+*.avi

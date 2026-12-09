@@ -126,7 +126,7 @@ tmux split-window -v -t "$SESSION:hw.1"
 
 tmux send-keys -t "$SESSION:hw.0" "MAX_JOINT_VEL='${MAX_JOINT_VEL:-0.25}' bash '$HW/01_yam_arm.sh'" C-m
 tmux send-keys -t "$SESSION:hw.1" "RIGHT_PORT='$RIGHT_PORT' bash '$HW/02_aero_hand.sh'" C-m
-tmux send-keys -t "$SESSION:hw.2" "bash '$HW/03_mac_bridge.sh'" C-m
+tmux send-keys -t "$SESSION:hw.2" "MAX_HAND_CURRENT_MA='${MAX_HAND_CURRENT_MA:-1500.0}' bash '$HW/03_mac_bridge.sh'" C-m
 
 if [ "$WITH_BASE" = true ]; then
   tmux new-window -t "$SESSION" -n base

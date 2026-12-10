@@ -1,6 +1,6 @@
 {
   "project": "Dragonbot V0.2 / V0.3 — TidyVerse",
-  "last_updated": "2026-12-08",
+  "last_updated": "2026-12-09",
   "robot_host": "dragonx@dragonx-MINI-S.local",
   "ros_domain_id": 15,
   "roadmap": [
@@ -111,10 +111,10 @@
     {
       "id": "task4c",
       "phase": "Next Hardware",
-      "title": "Task 4C: Commit, Robot-PC Bridge Sync & Real-Hardware Grasp Deployment (V0.2)",
+      "title": "Task 4C: Push Commits, Robot-PC Bridge Sync & Real-Hardware Grasp Deployment (V0.2)",
       "status": "next",
       "date": "TBD",
-      "notes": "Commit Dec 7-8 code (add logs/ to .gitignore), push & run git pull + colcon build on Robot PC (48 C thermal latch + 2300 mA torque cap), test `--policy dexterous` on unmodified bare_1500 first, then add thin silicone fingertip pads + MAX_HAND_CURRENT_MA=2300.0."
+      "notes": "Push local commits (Dec 8 411778c + Dec 9 V0.3 assembly prep) & run git pull + colcon build on Robot PC (48 C thermal latch + 2300 mA torque cap), test `--policy dexterous` on unmodified bare_1500 first, then add thin silicone fingertip pads + MAX_HAND_CURRENT_MA=2300.0."
     },
     {
       "id": "task7_v03_hw",
@@ -122,7 +122,7 @@
       "title": "Task 7: Print & Assemble DragonBot V0.3 Hardware + Re-Calibrate Extrinsics",
       "status": "next",
       "date": "TBD",
-      "notes": "Print Bambu Plates 1-3 (hardware/cad/dragon_crane_v2/), mount DragonCrane v2.1 + split-clamp wrist D435, re-run Task 3 hand-eye calibration for V0.3 cameras, and deploy `--robot v03 --policy agentic` on physical robot."
+      "notes": "Print Bambu Plates 1-3 (hardware/cad/dragon_crane_v2/), assemble DragonCrane v2.1 + split-clamp wrist D435 using verified BOM.md (62x M5x10 + 62x 2020 M5 T-nuts, zero M6), floor_assembly_blueprint.png & Studio Floor Assembly mode, re-run Task 3 hand-eye calibration, and deploy `--robot v03 --policy agentic`."
     }
   ],
   "calibration_params": [
@@ -139,7 +139,7 @@
     { "name": "Aero Hand Spring Baseline & Thumb Limit", "value": "Cap thumb_abd<=74 deg & thumb_cmc_flex<=15 deg (40 deg hard stop); empty return-spring load 314-438 mA @30%, 580-899 mA @75%, 651-1069 mA @90% (T<=32 C)", "status": "verified", "updated": "2026-12-07" },
     { "name": "Sim2Real Grasp Benchmark (2x2 Matrix)", "value": "Contact-rich ResidualGraspPolicy (10.5 KB Ridge-RBF, 100/100 perception): 297/400 (74.3%) across all 4 regimes (1 latch vs 169 before) — bare_1500=75% (10/10 on 520g upright PET), silicone_1500=72%, bare_2300=76%, silicone_2300=74% (95% lift)", "status": "verified", "updated": "2026-12-07" },
     { "name": "6-CAD-Shoe Dexterous Policy (720-Ep H2H)", "value": "dexterous_code (3-wall thumb-in-cavity + 4-finger exterior wrap + CoM/waist wrap): 120/240 (50.0% PASS, 69.2% LIFT, 0 latches; 78.3% lift on silicone_2300, 5/5 upright lift on 460g boot on bare_1500) vs residual 41.7% & dexterous_learned 43.8%; 0 regression on bottles/boxes", "status": "verified", "updated": "2026-12-08" },
-    { "name": "DragonBot V0.3 Sim Asset & CAD", "value": "simulation/dragonbot/dragonbot_v03.xml (nq=27, nu=18): DragonCrane v2.1 zero-cut rear H-frame + 2-DOF STS3215 Pan[-90,+90]/Tilt[-15,+68] head + M5x10 T-nut split-clamp wrist D435 (+26 deg pinky-bias level, +11 deg inward yaw, 12.1 cm contact, direct home->ready SAFE); 3 Bambu 256x256 plates verified watertight", "status": "verified", "updated": "2026-12-08" },
+    { "name": "DragonBot V0.3 Sim Asset, CAD & Assembly BOM", "value": "simulation/dragonbot/dragonbot_v03.xml (nq=27, nu=18): DragonCrane v2.1 zero-cut rear H-frame + 2-DOF STS3215 Pan[-90,+90]/Tilt[-15,+68] head + M5x10 T-nut split-clamp wrist D435 (+26 deg pinky-bias level, +11 deg inward yaw, 12.1 cm contact, direct home->ready SAFE); 3 Bambu 256x256 plates, verified BOM.md (62x M5x10 + 62x 2020 M5 T-nuts, zero M6), floor_assembly_blueprint.png & Studio Floor Assembly mode", "status": "verified", "updated": "2026-12-09" },
     { "name": "V0.3 Closed-Loop Agentic Pipeline & Shelf Pair", "value": "manipulation/agentic/ (10 bounded skills, <=143 tok/gate, 5-Gate Orchestrator, live in-hand shoe yaw estimation, fixed_down [0,+65 deg] & active head modes) + 3-layer shelf shoe-pair subtask: 0 collisions / 0 latches across all 79 agentic eps; Standard 56.3% PASS / 85.4% LIFT (silicone_2300 58.3% vs 50.0%); Adversarial 52.9% PASS / 88.2% LIFT vs dexterous 35.3% / 47.1% (A1 bias 20->100% lift, A2 dropout 75% PASS / 0 col, A4 clutter 0->75% lift); Shelf pair 4/7 (57.1%) active (mean_yaw=9.2 deg) & 3/7 (42.9%) fixed_down (mean_yaw=15.4 deg)", "status": "verified", "updated": "2026-12-08" }
   ],
   "devlog": [
@@ -433,6 +433,29 @@
   ],
   "daily_reviews": [
     {
+      "date": "2026-12-09",
+      "headline": "DragonBot V0.3 Verified BOM, 4-Panel Floor Assembly Blueprint & Interactive Studio Assembly Mode",
+      "read_time": "~2 min",
+      "version": "V0.3",
+      "highlights": [
+        "Authored hardware/cad/dragon_crane_v2/BOM.md with STL-verified fastener counts (62x M5x10 mm + 62x 2020 M5 T-nuts, zero M6 bolts — 1x 100-pack covers both DragonCrane v2.1 and split-clamp wrist D435) and exact floor assembly dimensions (304 mm post pitch, 355 mm crossbar spacing, 294 mm buttress offset).",
+        "Rendered 4-panel floor_assembly_blueprint.png (277 KB) covering flat 2x 1220 mm rail overview with 100 mm ticks, top-down plan, boom-tip servo/D455 closeup, and 45-deg knee/T-saddle/90-deg bracket joints.",
+        "Upgraded simulation/dragonbot_head_gantry/ (messages.py, sim_plugin.py, viewer_plugin.py) with hot-reloading Floor Assembly (Flat) <-> Mounted on DragonBot toggle, 4 assembly inspection cameras, and live STS3215 pan/tilt + Zero 0d check.",
+        "Completed Dec 9 context & repo audit: fixed stale M4x25 / [-15,+58,+24] wrist-clamp specs in hardware/cad/dragon_crane_v2/README.md, updated AGENTS.md, KNOWLEDGE_BASE.md, entries.json & dashboard.html (0 date drift, 0 new files > 2 MB)."
+      ],
+      "new_modules": [
+        "hardware/cad/dragon_crane_v2/BOM.md — Complete verified V0.3 fastener BOM & step-by-step floor assembly guide",
+        "hardware/cad/dragon_crane_v2/floor_assembly_blueprint.png — 4-panel floor assembly visual blueprint (277 KB)",
+        "simulation/dragonbot_head_gantry/{messages,sim_plugin,viewer_plugin}.py — Interactive Floor Assembly (Flat) <-> Mounted Studio mode + 4 assembly cameras"
+      ],
+      "metrics": [
+        { "label": "V0.3 Main Fasteners", "value": "62x M5x10 + T-Nuts", "sub": "Zero M6 · 1x 100-pack covers all" },
+        { "label": "Floor Rail Spacing", "value": "304 mm C-to-C", "sub": "355 mm xbar · 294 mm buttress" },
+        { "label": "Studio Assembly Mode", "value": "4 Cams + Hot Toggle", "sub": "Flat Floor <-> Mounted on Bot" },
+        { "label": "Repo Hygiene", "value": "0 New Files > 2 MB", "sub": "logs/ (277 MB) gitignored" }
+      ]
+    },
+    {
       "date": "2026-12-08",
       "headline": "6-CAD-Shoe Dexterous Policy, DragonBot V0.3 CAD/MJCF & Closed-Loop Agentic Pipeline",
       "read_time": "~5 min",
@@ -570,8 +593,8 @@
     {
       "id": "b1",
       "prio": "P0",
-      "title": "Push Commit & Sync Robot PC Bridge (48 C Thermal Latch + 2300 mA Torque Cap)",
-      "impact": "Dec 7-8 code is committed locally on MacBook, but Robot PC (dragonx@dragonx-MINI-S.local) still runs the pre-Dec-7 bridge without 48 C thermal guard, MAX_HAND_CURRENT_MA=2300, or /right/torque_limit.",
+      "title": "Push Local Commits & Sync Robot PC Bridge (48 C Thermal Latch + 2300 mA Torque Cap)",
+      "impact": "Dec 7-9 commits are local on MacBook (ahead of origin/main), so Robot PC (dragonx@dragonx-MINI-S.local) still runs the pre-Dec-7 bridge without 48 C thermal guard, MAX_HAND_CURRENT_MA=2300, or /right/torque_limit.",
       "action": "Push main from MacBook, then SSH to Robot PC and run git pull + colcon build.",
       "cmd": "git push origin main && ssh dragonx@dragonx-MINI-S.local 'cd ~/tetheria/tidyverse-hand && git pull && cd ros2 && colcon build'"
     },
@@ -588,8 +611,8 @@
       "prio": "P1",
       "title": "Task 7: Print & Assemble DragonBot V0.3 Hardware + Re-Calibrate Extrinsics",
       "impact": "V0.3 Closed-Loop Agentic pipeline & 3-layer shelf pair are sim-only until DragonCrane v2.1 pan-tilt head + split-clamp wrist D435 are printed, mounted, and calibrated.",
-      "action": "Slice & print hardware/cad/dragon_crane_v2/PLATE_1..3 on Bambu 256x256, assemble (fixed +65 deg neck first for zero calibration overhead!), then re-run Task 3 hand-eye.",
-      "cmd": "ls -lh hardware/cad/dragon_crane_v2/PLATE_*.stl"
+      "action": "Slice & print hardware/cad/dragon_crane_v2/PLATE_1..3 on Bambu 256x256, assemble flat on floor using BOM.md + floor_assembly_blueprint.png + Studio Floor Assembly view (fixed +65 deg neck first for zero calibration overhead!), then re-run Task 3 hand-eye.",
+      "cmd": "open hardware/cad/dragon_crane_v2/floor_assembly_blueprint.png && ls -lh hardware/cad/dragon_crane_v2/PLATE_*.stl"
     },
     {
       "id": "b4",
@@ -617,13 +640,14 @@
     }
   ],
   "infra_audit": [
-    { "file": "AGENTS.md", "status": "verified", "note": "Canonical V0.2/V0.3 MJCF + manipulation/ stack + dragonbot_shoe_tidy deprecation + unfold transit + thumb caps + sync_dashboard.py rule." },
+    { "file": "AGENTS.md", "status": "verified", "note": "Canonical V0.2/V0.3 MJCF + BOM/Floor Assembly + manipulation/ stack + dragonbot_shoe_tidy deprecation + unfold transit + thumb caps + sync_dashboard.py rule." },
     { "file": "CLAUDE.md", "status": "verified", "note": "Top directive delegates to AGENTS.md, docs/KNOWLEDGE_BASE.md, and docs/LESSONS_LEARNED.md." },
-    { "file": "docs/KNOWLEDGE_BASE.md", "status": "verified", "note": "Header & tables synced through 2026-12-08 (V0.2 + V0.3)." },
-    { "file": "docs/LESSONS_LEARNED.md", "status": "verified", "note": "23 dated rows through 2026-12-08 including V0.3 agentic CRN & shelf exit." },
-    { "file": "docs/devlog/entries.json & docs/dashboard.html", "status": "verified", "note": "Fixed stale 35mm/0.046 mount & open-TODO lessons; permanent file:// auto-synced via scripts/utils/sync_dashboard.py." },
-    { "file": ".gitignore", "status": "verified", "note": "Ignores logs/ (288 MB), MUJOCO_LOG.TXT, and large media (*.mp4/*.mov) to keep repo lean." },
-    { "file": "Robot PC (dragonx-MINI-S)", "status": "action", "note": "Needs git push from MacBook + git pull & colcon build on Robot PC for Dec 7-8 bridge thermal/torque upgrades." }
+    { "file": "docs/KNOWLEDGE_BASE.md", "status": "verified", "note": "Header, V0.3 BOM/assembly entry & Studio launcher synced through 2026-12-09." },
+    { "file": "docs/LESSONS_LEARNED.md", "status": "verified", "note": "23 dated rows through 2026-12-08 (no new regressions on Dec 9)." },
+    { "file": "hardware/cad/dragon_crane_v2/README.md", "status": "verified", "note": "Fixed stale M4x25 / [-15,+58,+24] wrist-clamp line to match M5x10 + 2020 T-nut split clamp, BOM.md & floor_assembly_blueprint.png." },
+    { "file": "docs/devlog/entries.json & docs/dashboard.html", "status": "verified", "note": "Synced through 2026-12-09 via scripts/utils/sync_dashboard.py (0 date drift, fixed stale Task 4C commit note)." },
+    { "file": ".gitignore & Repo Bloat", "status": "verified", "note": "Ignores logs/ (277 MB), MUJOCO_LOG.TXT, and CAD/rollout videos. 0 new files > 2 MB (only legacy Mar-2026 README demo static/assets/shoes_arrangement_garage.mp4 at 15.6 MB)." },
+    { "file": "Robot PC (dragonx-MINI-S)", "status": "action", "note": "Pending git push from MacBook + git pull & colcon build on Robot PC for Dec 7-8 bridge thermal/torque upgrades." }
   ],
   "conversations": [
     { "grp": "01", "date": "Dec 1-4", "id": "1826a0f9", "title": "01_Bringup_DragonBot sim & hw_V0.2", "outcome": "Combined TidyBot2+YAM+Aero Hand MJCF, SpaceMouse Digital Twin, Stages 0-3 hardware bring-up." },
@@ -635,9 +659,10 @@
     { "grp": "02", "date": "Dec 6-7", "id": "cbff3f2a", "title": "02_Calibration_3 cameras_V0.2", "outcome": "Task 3: 3-cam hand-eye (0.22-1.41 px), D455 OCC/Tare EEPROM, aero_hand_mount <=1 px, BIST." },
     { "grp": "03", "date": "Dec 6-8", "id": "0a3b8ead", "title": "03_Manipulation_sim2real & Tier0_V0.2", "outcome": "Tier 0 bottle/shoe characterization, 10k-pose Workspace Explorer, SIM2REAL_BENCHMARK_SPEC.md." },
     { "grp": "03", "date": "Dec 7-8", "id": "d5db8c72", "title": "03_Manipulation_dexterous grasp_V0.2", "outcome": "Task 4A (bare_1500 0%->75%, 2x2 74.3%) + Task 4B (6-CAD-shoe thumb-in-cavity winner)." },
-    { "grp": "04", "date": "Dec 7-8", "id": "199e3b35", "title": "04_Hardware_head & wrist CAD_V0.3", "outcome": "DragonCrane v2.1 pan-tilt head + split-clamp wrist D435 CAD, dragonbot_v03.xml & Bambu Plates 1-3." },
+    { "grp": "04", "date": "Dec 7-9", "id": "199e3b35", "title": "04_Hardware_head & wrist CAD_V0.3", "outcome": "DragonCrane v2.1 + split-clamp wrist D435 CAD, dragonbot_v03.xml, Bambu Plates 1-3, verified BOM.md, floor_assembly_blueprint.png & Studio Floor Assembly mode." },
     { "grp": "05", "date": "Dec 8", "id": "c410d47e", "title": "05_Agentic_closed-loop pipeline_V0.3", "outcome": "V0.3 5-Gate Agentic Pipeline + 3-Layer Shelf Pair (144-ep bench, 0 col / 0 latch)." },
     { "grp": "05", "date": "Dec 8", "id": "5ed59956", "title": "05_Teleop_Quest3 ego streaming_V0.2", "outcome": "ADB proximity override for headless Quest 3 streaming + ego manipulation roadmap." },
-    { "grp": "06", "date": "Dec 8", "id": "3b2b8c0f", "title": "06_Infra_agentic robotics_V0.1", "outcome": "Permanent daily review dashboard + sync script, context audit fixes, repo hygiene check-in, 13 renames." }
+    { "grp": "06", "date": "Dec 8", "id": "3b2b8c0f", "title": "06_Infra_agentic robotics_V0.1", "outcome": "Permanent daily review dashboard + sync script, context audit fixes, repo hygiene check-in, 13 renames." },
+    { "grp": "06", "date": "Dec 9", "id": "d478992d", "title": "06_Infra_EOD review & check-in_V0.2", "outcome": "Dec 9 EOD audit: fixed stale wrist-clamp specs in CAD README, synced V0.3 BOM/assembly context & dashboard, lean local commit." }
   ]
 }

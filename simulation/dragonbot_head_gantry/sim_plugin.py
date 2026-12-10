@@ -97,14 +97,15 @@ class SimPlugin(plugin.SimPlugin):
 
   pan_cmd_deg: float = 0.0
   tilt_cmd_deg: float = 50.0
-  auto_demo: bool = True
+  auto_demo: bool = False
   arm_pose: str = "unfold"
-  show_fov_cone: bool = True
+  show_fov_cone: bool = False
+  assembly_mode: bool = True
 
   _pan_slew_deg: float = 0.0
   _tilt_slew_deg: float = 50.0
   _arm_slew_q: np.ndarray = _ARM_PRESETS["unfold"].copy()
-  _demo_phase: str = "1. Nav Wide Scan"
+  _demo_phase: str = "Floor Assembly (Static Reference)"
   _demo_t: float = 0.0
 
   _model: mujoco.MjModel | None = None
@@ -119,7 +120,206 @@ class SimPlugin(plugin.SimPlugin):
   _settled_eq: bool = False
   _last_ui_ts: float = 0.0
 
+  def _build_floor_assembly_spec(self) -> mujoco.MjSpec:
+    """Builds the clean Floor Assembly reference view: DragonCrane v2.1 laid flat on the ground
+    on its two 1220 mm longest black 2020 extrusions (back face touching Z=0.000 m), with the
+    boom, 45-deg knee brace, 2x STS3215 servos, and RealSense D455 pointing UP (+Z) for easy assembly."""
+    spec = mujoco.MjSpec()
+    spec.modelname = "dragoncrane_floor_assembly"
+    spec.option.timestep = 0.002
+    spec.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
+    spec.stat.center = [0.04, 0.0, 0.22]
+    spec.stat.extent = 0.92
+    spec.visual.global_.azimuth = 132.0
+    spec.visual.global_.elevation = -26.0
+
+    # Add actual ready-to-print STL meshes (mm -> m scale = 0.001)
+    for mname, fname in {
+        "stl_buttress": "01_rear_deck_buttress.stl",
+        "stl_02a":      "02a_knee_socket_upper_boom.stl",
+        "stl_02b":      "02b_knee_socket_lower_xbar.stl",
+        "stl_03":       "03_t_boom_reinforcer.stl",
+        "stl_04":       "04_pan_base_so101.stl",
+        "stl_05":       "05_pan_tilt_turret_so101.stl",
+        "stl_06":       "06_d455_tilt_yoke_so101.stl",
+    }.items():
+      mesh = spec.add_mesh()
+      mesh.name = mname
+      mesh.file = str(STL_DIR / fname)
+      mesh.scale = [0.001, 0.001, 0.001]
+
+    def add_mat(name, rgba, metallic=0.0, roughness=0.45):
+      m = spec.add_material(); m.name = name; m.rgba = rgba; m.metallic = metallic; m.roughness = roughness
+
+    add_mat("alu_black",   [0.09, 0.10, 0.12, 1.0], metallic=0.65, roughness=0.35)
+    add_mat("print_org",   [0.95, 0.48, 0.12, 1.0], metallic=0.05, roughness=0.45)
+    add_mat("print_cyan",  [0.16, 0.68, 0.90, 1.0], metallic=0.05, roughness=0.45)
+    add_mat("servo_navy",  [0.13, 0.16, 0.22, 1.0], metallic=0.20, roughness=0.40)
+    add_mat("horn_silver", [0.84, 0.86, 0.89, 1.0], metallic=0.80, roughness=0.25)
+    add_mat("bracket_alu", [0.80, 0.82, 0.86, 1.0], metallic=0.75, roughness=0.28)
+    add_mat("cam_housing", [0.74, 0.77, 0.80, 1.0], metallic=0.55, roughness=0.30)
+    add_mat("cam_glass",   [0.03, 0.04, 0.06, 1.0], metallic=0.15, roughness=0.10)
+    add_mat("usb_cable",   [0.07, 0.07, 0.08, 1.0], metallic=0.05, roughness=0.60)
+    add_mat("m4_screw",    [0.08, 0.08, 0.09, 1.0], metallic=0.70, roughness=0.30)
+
+    wb = spec.worldbody
+    fl = wb.add_geom(); fl.name = "workshop_floor"; fl.type = mujoco.mjtGeom.mjGEOM_PLANE
+    fl.size = [4.0, 4.0, 0.05]; fl.rgba = [0.78, 0.80, 0.83, 1.0]; fl.contype = 0; fl.conaffinity = 0
+    l1 = wb.add_light(); l1.pos = [1.2, -1.2, 2.8]; l1.dir = [-0.3, 0.3, -1.0]; l1.diffuse = [0.85, 0.85, 0.85]
+    l2 = wb.add_light(); l2.pos = [-1.2, 1.2, 2.4]; l2.dir = [0.3, -0.3, -1.0]; l2.diffuse = [0.55, 0.55, 0.58]
+
+    # Floor reference ruler strip (100 mm ticks along the 1220 mm rails!)
+    for idx_t in range(13):
+      xt = -0.610 + 0.100 * idx_t
+      gt = wb.add_geom(); gt.name = f"tick_{idx_t}"; gt.type = mujoco.mjtGeom.mjGEOM_BOX
+      gt.pos = [xt, -0.285, 0.0005]; gt.size = [0.002, 0.018, 0.0005]
+      gt.rgba = [0.25, 0.30, 0.38, 0.7]; gt.contype = 0; gt.conaffinity = 0
+
+    # Place crane_root laid DEAD FLAT on floor:
+    # R_flat = Rz(180) @ Ry(-90): maps upright base_link [x, y, z] -> world [z - 0.695, -y, x + 0.295]
+    # Check: upright posts X=-0.285 (back face -0.295) -> world Z = +0.010 m (back face touches floor Z = 0.000 m!)
+    # Check: upright posts Z in [0.085..1.305] (1220 mm) -> world X in [-0.610..+0.610] m!
+    # Check: upright boom/head +X -> world +Z (pointing straight UP for easy floor assembly!)
+    R_flat = _rz(180.0) @ _ry(-90.0)
+    crane_root = wb.add_body()
+    crane_root.name = "dragon_crane_frame"
+    crane_root.pos = [-0.695, 0.0, 0.295]
+    crane_root.quat = _mat_to_quat(R_flat)
+
+    # Exact 6 uncut black 2020 aluminum rails (in original base_link coordinates inside crane_root!)
+    rails = [
+        ("crane_post_L",   [-0.285,  0.152, 0.085], [-0.285,  0.152, 1.305]),
+        ("crane_post_R",   [-0.285, -0.152, 0.085], [-0.285, -0.152, 1.305]),
+        ("crane_xbar_top", [-0.285, -0.250, 1.315], [-0.285,  0.250, 1.315]),
+        ("crane_xbar_mid", [-0.265, -0.250, 0.960], [-0.265,  0.250, 0.960]),
+        ("crane_boom_ctr", [-0.295,  0.000, 1.340], [ 0.205,  0.000, 1.340]),
+        ("crane_knee_45",  [-0.265,  0.000, 0.972], [ 0.088,  0.000, 1.325]),
+    ]
+    for rname, p0, p1 in rails:
+      pos, hsz, quat = _box_between(p0, p1, half_w=0.010)
+      gv = crane_root.add_geom(); gv.name = rname + "_vis"; gv.type = mujoco.mjtGeom.mjGEOM_BOX
+      gv.pos = pos; gv.size = hsz; gv.quat = quat; gv.group = 2; gv.contype = 0; gv.conaffinity = 0
+      gv.material = "alu_black"; gv.density = 0; gv.mass = 0
+
+    # Visual 90-deg silver metal 2020 corner brackets (shows exact bracket locations during assembly!)
+    bracket_locs = [
+        # Top crossbar <-> 2x 1220mm posts (inside corners)
+        ("brk_top_L", [-0.285,  0.132, 1.295]), ("brk_top_R", [-0.285, -0.132, 1.295]),
+        ("brk_top_Lo",[-0.285,  0.172, 1.295]), ("brk_top_Ro",[-0.285, -0.172, 1.295]),
+        # Mid crossbar <-> 2x 1220mm posts (front face, above & below mid crossbar)
+        ("brk_mid_Lt",[-0.265,  0.152, 0.980]), ("brk_mid_Lb",[-0.265,  0.152, 0.940]),
+        ("brk_mid_Rt",[-0.265, -0.152, 0.980]), ("brk_mid_Rb",[-0.265, -0.152, 0.940]),
+        # Bottom chassis mount zones (reference where posts bolt to TidyBot2 rear frame)
+        ("brk_bot_L1",[-0.265,  0.152, 0.140]), ("brk_bot_L2",[-0.265,  0.152, 0.340]),
+        ("brk_bot_R1",[-0.265, -0.152, 0.140]), ("brk_bot_R2",[-0.265, -0.152, 0.340]),
+    ]
+    for bnm, bpos in bracket_locs:
+      gb = crane_root.add_geom(); gb.name = bnm; gb.type = mujoco.mjtGeom.mjGEOM_BOX
+      gb.pos = bpos; gb.size = [0.009, 0.009, 0.009]; gb.group = 2; gb.contype = 0; gb.conaffinity = 0
+      gb.material = "bracket_alu"; gb.density = 0; gb.mass = 0
+
+    def add_stl_vis(body, name, mesh_name, pos_local, R_mat, mat_name):
+      g = body.add_geom(); g.name = name; g.type = mujoco.mjtGeom.mjGEOM_MESH; g.meshname = mesh_name
+      g.pos = list(pos_local); g.quat = _mat_to_quat(R_mat)
+      g.group = 2; g.contype = 0; g.conaffinity = 0; g.material = mat_name; g.density = 0; g.mass = 0
+
+    for tag, sy in [("L", 0.152), ("R", -0.152)]:
+      add_stl_vis(crane_root, f"stl_butt_{tag}", "stl_buttress",
+                  [-0.275 + 0.05475, sy - 0.0155, 0.379 + 0.070], _rx(-90.0), "print_org")
+    add_stl_vis(crane_root, "stl_02b_vis", "stl_02b", [-0.265 + 0.006, 0.0, 0.970 - 0.0045], np.eye(3), "print_org")
+    R_02a = _ry(180.0) @ _rx(-90.0)
+    p_02a = np.array([0.102, 0.0, 1.330]) - (R_02a @ np.array([-0.004, 0.02724, 0.01525]))
+    add_stl_vis(crane_root, "stl_02a_vis", "stl_02a", p_02a, R_02a, "print_org")
+    add_stl_vis(crane_root, "stl_03_vis", "stl_03", [-0.285 + 0.02838, 0.0, 1.325 - 0.018], np.eye(3), "print_org")
+    add_stl_vis(crane_root, "stl_04_vis", "stl_04", [0.205 + 0.00755, 0.0, 1.340 - 0.01525], np.eye(3), "print_org")
+
+    gp_srv = crane_root.add_geom(); gp_srv.name = "sts3215_pan_vis"; gp_srv.type = mujoco.mjtGeom.mjGEOM_BOX
+    gp_srv.pos = [0.2308, 0.0, 1.347]; gp_srv.size = [0.0226, 0.01235, 0.0175]
+    gp_srv.group = 2; gp_srv.contype = 0; gp_srv.conaffinity = 0; gp_srv.material = "servo_navy"; gp_srv.density = 0; gp_srv.mass = 0
+    gp_h = crane_root.add_geom(); gp_h.name = "pan_horn_vis"; gp_h.type = mujoco.mjtGeom.mjGEOM_CYLINDER
+    gp_h.pos = [0.2421, 0.0, 1.3665]; gp_h.size = [0.010, 0.002, 0]
+    gp_h.group = 2; gp_h.contype = 0; gp_h.conaffinity = 0; gp_h.material = "horn_silver"; gp_h.density = 0; gp_h.mass = 0
+
+    # DOF #1: Head Pan Link
+    pan_body = crane_root.add_body(); pan_body.name = "head_pan_link"
+    pan_body.pos = [0.2421, 0.0, 1.3685]; pan_body.mass = 0.105; pan_body.ipos = [-0.005, 0.0, 0.032]; pan_body.inertia = [4.5e-5, 4.5e-5, 3.5e-5]
+    j_pan = pan_body.add_joint(); j_pan.name = "joint_head_pan"; j_pan.type = mujoco.mjtJoint.mjJNT_HINGE
+    j_pan.axis = [0, 0, 1]; j_pan.range = [-1.5708, 1.5708]; j_pan.armature = 0.002; j_pan.damping = [0.06, 0, 0]; j_pan.frictionloss = 0.04
+    add_stl_vis(pan_body, "stl_05_vis", "stl_05", [-0.01130, -0.0160, 0.029525], _rx(-90.0), "print_cyan")
+    gt_srv = pan_body.add_geom(); gt_srv.name = "sts3215_tilt_vis"; gt_srv.type = mujoco.mjtGeom.mjGEOM_BOX
+    gt_srv.pos = [-0.0113, 0.0, 0.042]; gt_srv.size = [0.0226, 0.0175, 0.01235]
+    gt_srv.group = 2; gt_srv.contype = 0; gt_srv.conaffinity = 0; gt_srv.material = "servo_navy"; gt_srv.density = 0; gt_srv.mass = 0
+    for sy, hnm in [(-0.019, "tilt_horn_R"), (+0.019, "tilt_idle_L")]:
+      gh = pan_body.add_geom(); gh.name = hnm; gh.type = mujoco.mjtGeom.mjGEOM_CYLINDER
+      gh.pos = [0.0, sy, 0.042]; gh.size = [0.010, 0.002, 0]; gh.quat = _mat_to_quat(_rx(90.0))
+      gh.group = 2; gh.contype = 0; gh.conaffinity = 0; gh.material = "horn_silver"; gh.density = 0; gh.mass = 0
+
+    # DOF #2: Head Tilt Link + RealSense D455 + 2x M4 rear screws + USB-C cable
+    tilt_body = pan_body.add_body(); tilt_body.name = "head_tilt_link"
+    tilt_body.pos = [0.0, 0.0, 0.042]; tilt_body.mass = 0.172; tilt_body.ipos = [0.040, 0.0, 0.0]; tilt_body.inertia = [2.4e-4, 8e-5, 2.7e-4]
+    j_tilt = tilt_body.add_joint(); j_tilt.name = "joint_head_tilt"; j_tilt.type = mujoco.mjtJoint.mjJNT_HINGE
+    j_tilt.axis = [0, 1, 0]; j_tilt.range = [-0.262, 1.187]; j_tilt.armature = 0.002; j_tilt.damping = [0.06, 0, 0]; j_tilt.frictionloss = 0.06
+    add_stl_vis(tilt_body, "stl_06_vis", "stl_06", [0.0375, 0.0, 0.0], _ry(-90.0), "print_cyan")
+    for sy, snm in [(-0.0475, "m4_screw_R"), (+0.0475, "m4_screw_L")]:
+      gs = tilt_body.add_geom(); gs.name = snm; gs.type = mujoco.mjtGeom.mjGEOM_CYLINDER
+      gs.pos = [0.030, sy, 0.0]; gs.size = [0.0035, 0.003, 0]; gs.quat = _mat_to_quat(_ry(90.0))
+      gs.group = 2; gs.contype = 0; gs.conaffinity = 0; gs.material = "m4_screw"; gs.density = 0; gs.mass = 0
+    gd_v = tilt_body.add_geom(); gd_v.name = "d455_body_vis"; gd_v.type = mujoco.mjtGeom.mjGEOM_BOX
+    gd_v.pos = [0.0505, 0.0, 0.0]; gd_v.size = [0.013, 0.062, 0.0145]
+    gd_v.group = 2; gd_v.contype = 0; gd_v.conaffinity = 0; gd_v.material = "cam_housing"; gd_v.density = 0; gd_v.mass = 0
+    gd_g = tilt_body.add_geom(); gd_g.name = "d455_glass_vis"; gd_g.type = mujoco.mjtGeom.mjGEOM_BOX
+    gd_g.pos = [0.0635, 0.0, 0.0]; gd_g.size = [0.0015, 0.058, 0.0115]
+    gd_g.group = 2; gd_g.contype = 0; gd_g.conaffinity = 0; gd_g.material = "cam_glass"; gd_g.density = 0; gd_g.mass = 0
+    g_usb = tilt_body.add_geom(); g_usb.name = "d455_usbc_plug_vis"; g_usb.type = mujoco.mjtGeom.mjGEOM_CYLINDER
+    g_usb.pos = [0.048, -0.040, -0.028]; g_usb.size = [0.0055, 0.014, 0]
+    g_usb.group = 2; g_usb.contype = 0; g_usb.conaffinity = 0; g_usb.material = "usb_cable"; g_usb.density = 0; g_usb.mass = 0
+    g_cab = tilt_body.add_geom(); g_cab.name = "d455_usbc_cable_vis"; g_cab.type = mujoco.mjtGeom.mjGEOM_CAPSULE
+    g_cab.fromto = [0.048, -0.040, -0.042, 0.036, -0.040, -0.105]; g_cab.size = [0.0032, 0, 0]
+    g_cab.group = 2; g_cab.contype = 0; g_cab.conaffinity = 0; g_cab.material = "usb_cable"; g_cab.density = 0; g_cab.mass = 0
+
+    lens_local = np.array([0.066, 0.0, 0.0])
+    hv, hh = math.radians(32.02), math.radians(39.75)
+    for rnm, dvec, rlen, rcol, rw in [
+        ("fov_ray_ctr", [1.0, 0.0, 0.0], 1.1, [1.00, 0.82, 0.15, 0.85], 0.0035),
+        ("fov_ray_tl",  [1.0, +math.tan(hh), +math.tan(hv)], 1.0, [0.20, 0.90, 0.40, 0.70], 0.0025),
+        ("fov_ray_tr",  [1.0, -math.tan(hh), +math.tan(hv)], 1.0, [0.20, 0.90, 0.40, 0.70], 0.0025),
+        ("fov_ray_bl",  [1.0, +math.tan(hh), -math.tan(hv)], 1.0, [0.20, 0.90, 0.40, 0.70], 0.0025),
+        ("fov_ray_br",  [1.0, -math.tan(hh), -math.tan(hv)], 1.0, [0.20, 0.90, 0.40, 0.70], 0.0025),
+    ]:
+      dv = np.asarray(dvec, float); dv /= np.linalg.norm(dv)
+      pos, hsz, quat = _box_between(lens_local, lens_local + rlen * dv, half_w=rw)
+      gr = tilt_body.add_geom(); gr.name = rnm; gr.type = mujoco.mjtGeom.mjGEOM_BOX
+      gr.pos = pos; gr.size = hsz; gr.quat = quat; gr.group = 2; gr.contype = 0; gr.conaffinity = 0; gr.rgba = rcol; gr.density = 0; gr.mass = 0
+
+    R_cam_local = np.array([[0.0, 0.0, -1.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+    cam = tilt_body.add_camera(); cam.name = "head_cam"; cam.pos = lens_local.tolist(); cam.quat = _mat_to_quat(R_cam_local); cam.fovy = 64.0344
+
+    for aname, jname, rng in [("act_head_pan", "joint_head_pan", [-1.5708, 1.5708]), ("act_head_tilt", "joint_head_tilt", [-0.262, 1.187])]:
+      act = spec.add_actuator(); act.name = aname; act.target = jname
+      act.trntype = mujoco.mjtTrn.mjTRN_JOINT; act.dyntype = mujoco.mjtDyn.mjDYN_NONE
+      act.gaintype = mujoco.mjtGain.mjGAIN_FIXED; act.biastype = mujoco.mjtBias.mjBIAS_AFFINE
+      act.gainprm[0] = 6.0; act.biasprm[1] = -6.0; act.biasprm[2] = -0.35
+      act.forcerange = [-1.91, 1.91]; act.ctrlrange = rng
+
+    # Named floor-assembly inspection cameras (first camera = default assembly overview!)
+    def add_cam(name, pos, tgt, fovy=44.0, up_vec=(0.0, 0.0, 1.0)):
+      p, t = np.asarray(pos, float), np.asarray(tgt, float)
+      fwd = t - p; fwd /= np.linalg.norm(fwd)
+      right = np.cross(fwd, up_vec); right /= np.linalg.norm(right)
+      up = np.cross(right, fwd)
+      c = wb.add_camera(); c.name = name; c.pos = p.tolist()
+      c.quat = _mat_to_quat(np.column_stack([right, up, -fwd])); c.fovy = fovy
+
+    add_cam("floor_assembly",    [-0.78, -1.25, 0.92], [0.08, 0.0, 0.22], fovy=44.0)
+    add_cam("floor_top_plan",    [0.02, -0.01, 1.75],  [0.02, 0.0, 0.05], fovy=48.0, up_vec=(0.0, 1.0, 0.0))
+    add_cam("floor_head_zoom",   [0.98, -0.36, 0.72],  [0.68, 0.0, 0.56], fovy=36.0)
+    add_cam("floor_joints_zoom", [0.42, -0.78, 0.45],  [0.45, 0.0, 0.22], fovy=42.0)
+
+    return spec
+
   def _build_spec(self) -> mujoco.MjSpec:
+    if self.assembly_mode:
+      return self._build_floor_assembly_spec()
     spec = mujoco.MjSpec.from_file(str(DRAGONBOT_XML))
     spec.option.timestep = 0.002
 
@@ -538,7 +738,7 @@ class SimPlugin(plugin.SimPlugin):
     j_flex = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, "mast_flex_pitch")
     self._qadr_pan  = int(m.jnt_qposadr[j_pan])
     self._qadr_tilt = int(m.jnt_qposadr[j_tilt])
-    self._qadr_flex = int(m.jnt_qposadr[j_flex])
+    self._qadr_flex = int(m.jnt_qposadr[j_flex]) if j_flex >= 0 else -1
     self._id_pan_act  = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, "act_head_pan")
     self._id_tilt_act = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, "act_head_tilt")
     self._head_body_ids = {
@@ -562,6 +762,8 @@ class SimPlugin(plugin.SimPlugin):
 
   @messages.handler
   def on_set_head_control(self, event: user_messages.SetHeadControlEvent) -> None:
+    mode_changed = (self.assembly_mode != bool(event.assembly_mode))
+    self.assembly_mode = bool(event.assembly_mode)
     self.pan_cmd_deg = float(np.clip(event.pan_deg, -90.0, 90.0))
     self.tilt_cmd_deg = float(np.clip(event.tilt_deg, -15.0, 68.0))
     self.auto_demo = bool(event.auto_demo)
@@ -570,13 +772,15 @@ class SimPlugin(plugin.SimPlugin):
     if self.show_fov_cone != event.show_fov_cone:
       self.show_fov_cone = bool(event.show_fov_cone)
       self._apply_fov_visibility()
+    if mode_changed:
+      self.handle.reload()
 
   @messages.handler
   def on_pre_step(self, event: messages.PreStepEvent) -> None:
     d = event.data
     dt = self._model.opt.timestep if self._model is not None else 0.002
 
-    if not self._settled_eq:
+    if self._qadr_flex >= 0 and not self._settled_eq:
       self._flex_eq_mm = float(d.qpos[self._qadr_flex] * 820.0)
       if d.time > 0.4:
         self._settled_eq = True
@@ -603,7 +807,7 @@ class SimPlugin(plugin.SimPlugin):
       self.tilt_cmd_deg = tilt_t
     else:
       arm_t = _ARM_PRESETS.get(self.arm_pose, _ARM_PRESETS["unfold"])
-      self._demo_phase = "Manual Control"
+      self._demo_phase = "Floor Assembly (Static Reference)" if self.assembly_mode else "Manual Control"
 
     # Realistic STS3215 rate limiter (<= 150 deg/s prevents step ringing!)
     max_step_deg = 150.0 * dt
@@ -611,9 +815,10 @@ class SimPlugin(plugin.SimPlugin):
     self._tilt_slew_deg += float(np.clip(self.tilt_cmd_deg - self._tilt_slew_deg, -max_step_deg, max_step_deg))
     self._arm_slew_q += np.clip(arm_t - self._arm_slew_q, -1.2 * dt, 1.2 * dt)
 
-    d.ctrl[0:3] = 0.0
-    d.ctrl[3:9] = self._arm_slew_q
-    d.ctrl[9:16] = [0.107446, 0.108143, 0.107442, 0.109290, 1.20, 0.038356, 0.109869]
+    if not self.assembly_mode:
+      d.ctrl[0:3] = 0.0
+      d.ctrl[3:9] = self._arm_slew_q
+      d.ctrl[9:16] = [0.107446, 0.108143, 0.107442, 0.109290, 1.20, 0.038356, 0.109869]
     if self._id_pan_act >= 0:
       d.ctrl[self._id_pan_act] = math.radians(self._pan_slew_deg)
     if self._id_tilt_act >= 0:
@@ -638,6 +843,7 @@ class SimPlugin(plugin.SimPlugin):
         col_note = f"HIT: {m.geom(con.geom1).name} <-> {m.geom(con.geom2).name}"
         break
 
+    flex_mm = float(d.qpos[self._qadr_flex] * 820.0 - self._flex_eq_mm) if self._qadr_flex >= 0 else 0.0
     self.handle.send_to_viewer(
         user_messages.HeadGantrySnapshot(
             pan_cmd_deg=self.pan_cmd_deg,
@@ -646,10 +852,11 @@ class SimPlugin(plugin.SimPlugin):
             tilt_act_deg=math.degrees(float(d.qpos[self._qadr_tilt])),
             pan_torque_nm=float(d.actuator_force[self._id_pan_act]) if self._id_pan_act >= 0 else 0.0,
             tilt_torque_nm=float(d.actuator_force[self._id_tilt_act]) if self._id_tilt_act >= 0 else 0.0,
-            mast_flex_mm=float(d.qpos[self._qadr_flex] * 820.0 - self._flex_eq_mm),
+            mast_flex_mm=flex_mm,
             auto_demo=self.auto_demo,
             arm_pose=self.arm_pose,
             show_fov_cone=self.show_fov_cone,
+            assembly_mode=self.assembly_mode,
             collision_ok=col_ok,
             collision_note=col_note,
             sim_time_s=float(d.time),

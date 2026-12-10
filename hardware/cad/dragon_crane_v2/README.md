@@ -1,6 +1,6 @@
 # DragonCrane v2.1 — 3D Printable CAD Parts (Zero-Cut Rear H-Frame + 2-DOF SO-101 Pan-Tilt Head)
 
-Ready-to-slice watertight `.stl` files for **DragonBot V0.2** sized for a **Bambu Lab `256 × 256 × 256 mm`** printer (`0.4 mm` nozzle, **PETG** or **PLA-CF / ABS**, `0.20 mm` layer height, **4–5 walls**, **35–40% Gyroid infill**).
+Ready-to-slice watertight `.stl` files for the **DragonBot V0.3** upgrade (mounted on the V0.2 TidyBot2 base) sized for a **Bambu Lab `256 × 256 × 256 mm`** printer (`0.4 mm` nozzle, **PETG** or **PLA-CF / ABS**, `0.20 mm` layer height, **4–5 walls**, **35–40% Gyroid infill**). See [`BOM.md`](BOM.md) for verified fastener counts (`62× M5 × 10 mm` + `62× 2020 M5` T-nuts, zero `M6` bolts) and step-by-step floor assembly dimensions.
 
 ## Quick-Start: Drop These Pre-Grouped Plates Directly Into Bambu Studio
 No manual arranging needed — all plates stay clear of the Bambu front-left cutter exclusion zone and front purge strip even after Bambu Studio auto-centers:
@@ -31,7 +31,8 @@ No manual arranging needed — all plates stay clear of the Bambu front-left cut
 - `05_pan_tilt_turret_so101.stl` (`×1`) — Pan 25T metal horn plate + `42 mm` riser + horizontal `STS3215 #2` Tilt cradle
 - `06_d455_tilt_yoke_so101.stl` (`×1`) — SO-101 dual-horn U-yoke (active + idle wheel) + flat `5.5 mm` rear D455 M4 mounting plate (`95.0 mm` pitch — reuses your existing 2× black M4 screws; leaves curved body & bottom-right USB-C plug 100% open; prints flat with zero supports!)
 - `07_static_50deg_wedge_backup.stl` (`×1`, optional) — Zero-wiring static `50°` adapter for existing white D455 clevis
-- `08a_wrist_d435_clamp_body.stl` & `08b_wrist_d435_clamp_cap.stl` (`×1` each) — 2-piece bolted split-clamp collar (`2× M4 × 25 mm` bolts + nuts, `2.4 mm` pinch gap, zero drilling / zero hand unbolting; leaves rear `17 mm` YAM Torx J6 pockets 100% open) + contact-optimized slide-in RealSense D435 sleeve (`[-15, +58, +24] mm`, `0°` roll, `-2°` pitch — puts RGB lens dead-center so all 4 fingertips + full opposable thumb pad contact are visible at `11.8–12.0 cm`)
+- `08a_wrist_d435_clamp_body.stl` & `08b_wrist_d435_clamp_cap.stl` (`×1` each) — 2-piece split-clamp collar (**`2× M5 × 10 mm` screws + `2× 2020 M5` captive T-nuts**, `1.8 mm` pinch gap, zero drilling / zero hand unbolting; leaves rear `17 mm` YAM Torx J6 pockets 100% open) + slide-in RealSense D435 sleeve (`[+8.0, +55.5, +26.0] mm`, `0°` roll, `-2°` pitch, `+11°` inward yaw → `+25°` pinky-bias RGB lens capturing all 4 fingertips + full opposable thumb pad at `12.1–12.2 cm`)
+- `08c_wrist_shim_1p0mm.stl` (`×2`) & `08d_wrist_shim_1p8mm.stl` (`×2`) — Zero-support curved drop-in clamp liners covering `Ø 62.2–68.0 mm` wrist adapters without needing a digital caliper
 
 ## Verified Bolt Hole Clearances (Tuned for Bambu `0.4 mm` Nozzle)
 - **Standard 2020 T-slot (`M5 × 10 mm` / `M5 × 12 mm`):** `Ø 5.4 mm` holes through **`5.0 mm`** flanges (`20.5 × 20.5 mm` extrusion pockets)
@@ -39,7 +40,10 @@ No manual arranging needed — all plates stay clear of the Bambu front-left cut
 - **SO-101 horns, YAM `link_6`, Aero Hand, D435 rear lock (`M3`):** `Ø 3.3 mm` holes (`Ø 6.6 mm` center M3 socket access)
 - **Feetech `STS3215` body & `16 mm` horn ring (`M2 × 6 mm`):** `Ø 2.4 mm` holes
 
-## Parametric Source & Verification Media
-- `generate_stls.py` — Parametric generator (edit `TOL_SLIP = 0.25` mm if you want a tighter/looser 2020 slip-fit and re-run)
+## Parametric Source, BOM & Verification Media
+- `BOM.md` — Complete verified DragonBot V0.3 fastener BOM (`62× M5 × 10 mm`, `62× 2020 M5` T-nuts, zero `M6`) & step-by-step floor assembly dimensions
+- `floor_assembly_blueprint.png` — 4-panel floor assembly visual guide (`304 mm` post pitch, `355 mm` xbar spacing, `294 mm` buttress offset, boom tip & frame joints; also interactive in `simulation/dragonbot_head_gantry/`)
+- `generate_stls.py` — Parametric generator for DragonCrane v2.1 (`01`..`07` + Plates 1–2; edit `TOL_SLIP = 0.25` mm for slip-fit tuning)
+- `generate_wrist_d435_stl.py` — Parametric generator for the `M5 × 10 mm` T-nut split-clamp wrist D435 & drop-in shims (`08a`..`08d` + Plate 3)
 - `bambu_plates_preview.png` — Top-down & 3/4 build-plate clearance check
-- `dynamics_animation.mp4` — 30 fps MuJoCo 2-DOF Pan-Tilt dynamics & `head_cam` animation (set `STS3215` hardware acceleration `Reg 41 = 30–50` and tilt cap `+68°`)
+- `dynamics_animation.mp4` *(gitignored local media)* — 30 fps MuJoCo 2-DOF Pan-Tilt dynamics & `head_cam` animation (set `STS3215` hardware acceleration `Reg 41 = 30–50` and tilt cap `+68°`)

@@ -8,9 +8,18 @@ Exposes:
     `TestLiftCheckSkill`, `LiftHoldPlaceSkill`, `RecoverLocalSkill`, `SkillResult`)
 """
 
+from manipulation.agentic.gemini_grounder import (
+    DEFAULT_GEMINI_MODEL,
+    GeminiCallRecord,
+    GeminiExecutorGrounder,
+    make_antigravity_sdk_transport,
+    make_file_bridge_transport,
+)
 from manipulation.agentic.perception_agent import (
     GateSituation,
+    InHandShoePose,
     PerceptionAgent,
+    ShelfPartnerTarget,
     VLMGrounderProtocol,
 )
 from manipulation.agentic.skills import (
@@ -22,6 +31,7 @@ from manipulation.agentic.skills import (
     LookAndScanSkill,
     MicroNudgeSkill,
     MovePregraspSkill,
+    PlaceOnShelfSkill,
     RecoverLocalSkill,
     SkillResult,
     TestLiftCheckSkill,
@@ -30,8 +40,13 @@ from manipulation.agentic.orchestrator import AgenticGraspPolicy
 
 __all__ = [
     "AgenticGraspPolicy",
+    "DEFAULT_GEMINI_MODEL",
+    "GeminiCallRecord",
+    "GeminiExecutorGrounder",
     "PerceptionAgent",
     "GateSituation",
+    "InHandShoePose",
+    "ShelfPartnerTarget",
     "VLMGrounderProtocol",
     "AtomicSkill",
     "SkillResult",
@@ -43,5 +58,6 @@ __all__ = [
     "AdmittanceCloseSkill",
     "TestLiftCheckSkill",
     "LiftHoldPlaceSkill",
+    "PlaceOnShelfSkill",
     "RecoverLocalSkill",
 ]

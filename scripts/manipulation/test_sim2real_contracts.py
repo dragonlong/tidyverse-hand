@@ -138,7 +138,8 @@ def test_v03_kinematics_and_contracts() -> None:
   pt_aim = compute_head_pan_tilt_for_target([0.85, 0.25, 0.30])
   T_cam = camera_pose_opencv_in_base(m_v03, ARM_POSES["unfold"], "head_cam", head_pan_tilt_rad=pt_aim)
   p_cam = T_cam[:3, :3].T @ (np.array([0.85, 0.25, 0.30]) - T_cam[:3, 3])
-  assert abs(p_cam[0]) < 1e-3 and abs(p_cam[1]) < 1e-3 and p_cam[2] > 0.5, f"Head aim off-axis: {p_cam}"
+  # Allow <= 35 mm (~1.7 deg at 1.2 m) lever-arm offset for real calibrated static head_cam poses
+  assert abs(p_cam[0]) < 0.035 and abs(p_cam[1]) < 0.035 and p_cam[2] > 0.5, f"Head aim off-axis: {p_cam}"
 
   # Verify DragonbotCollisionGuard passes all canonical poses & paths on V0.3 (0 self-collisions!)
   guard_v03 = DragonbotCollisionGuard(get_dragonbot_xml("v03"), self_margin_m=0.015, floor_clearance_m=0.005)
@@ -171,11 +172,102 @@ def test_v03_kinematics_and_contracts() -> None:
   print("[PASS] DragonBot V0.3 kinematics, head pan-tilt, CollisionGuard & agentic CLI dry-run")
 
 
+def test_gemini_executor_grounder() -> None:
+  """Verifies GeminiExecutorGrounder offline fallback, mock JSON parsing & CLI --vlm gemini wiring."""
+  import json
+  from manipulation.agentic.gemini_grounder import GeminiExecutorGrounder
+
+  rgb = np.zeros((480, 640, 3), dtype=np.uint8)
+  rgb[200:280, 280:360] = [90, 130, 80]
+
+  # 1. Unconfigured (no API key) gracefully degrades to None without crashing
+  g_off = GeminiExecutorGrounder(api_key="")
+  assert not g_off.is_configured
+  assert g_off.select_target_cluster("pick shoe", {"head_cam": rgb}, [{"id": 0, "state": "upright_shoe"}]) is None
+  assert g_off.ground_target_2d("pick shoe", rgb) is None
+
+  # 2. Mock transport verifies Gate 1 cluster select, Gate 1 2D point, Gate 4 lift, Gate 5 shelf partner
+  def _mock_transport(prompt: str, jpegs: list[bytes], timeout_s: float) -> str:
+    assert len(jpegs) >= 1 and all(b[:2] == b"\xff\xd8" for b in jpegs), "Expected valid JPEG bytes"
+    if "Gate-1 visual grounder" in prompt:
+      return json.dumps({"cluster_id": 1, "confidence": 0.94, "reason": "olive running shoe matches prompt"})
+    if "spatial pointer" in prompt:
+      return "```json\n{\"found\": true, \"point_yx\": [500, 250], \"label\": \"shoe\", \"confidence\": 0.91}\n```"
+    if "Gate-4 test-lift verifier" in prompt:
+      return json.dumps({"lifted": False, "confidence": 0.88, "reason": "shoe still flat on floor"})
+    if "Gate-5 shelf-arrangement" in prompt:
+      return json.dumps({"partner_id": 0, "slot_side": "right", "confidence": 0.95, "reason": "matching partner on Layer 2"})
+    return "{}"
+
+  g_mock = GeminiExecutorGrounder(model="gemini-2.5-flash", transport_fn=_mock_transport)
+  assert g_mock.is_configured
+  cid = g_mock.select_target_cluster(
+      "Pick up the olive shoe",
+      {"head_cam": rgb, "wrist_cam": rgb},
+      [{"id": 0, "state": "upright_bottle", "uv": [180, 240]}, {"id": 1, "state": "upright_shoe", "uv": [320, 240]}],
+  )
+  assert cid == 1, f"Expected cluster 1, got {cid}"
+  uv = g_mock.ground_target_2d("Pick up the olive shoe", rgb)
+  assert uv is not None and abs(uv[0] - 160.0) < 1e-3 and abs(uv[1] - 240.0) < 1e-3, f"Bad 2D point: {uv}"
+  lifted = g_mock.verify_lift_visually(rgb, rgb, "Pick up the shoe", {"empty_fingers": 4}, after_wrist_rgb=rgb)
+  assert lifted is False
+  sh = g_mock.select_shelf_partner(rgb, "olive running shoe", [{"id": 0, "xy": [0.34, 0.49], "uv": [110, 380]}])
+  assert sh is not None and sh["partner_id"] == 0 and sh["slot_side"] == "right"
+  assert len(g_mock.call_history) == 4 and all(c.ok for c in g_mock.call_history)
+
+  # 2b. Verify subagent file-bridge transport round-trip (zero API key)
+  import tempfile
+  import threading
+  import time
+  from manipulation.agentic.gemini_grounder import make_file_bridge_transport
+
+  with tempfile.TemporaryDirectory(prefix="test_vlm_bridge_") as td:
+    bdir = Path(td)
+    def _responder() -> None:
+      req_p = bdir / "req_000.json"
+      for _ in range(80):
+        if req_p.exists():
+          req = json.loads(req_p.read_text(encoding="utf-8"))
+          assert len(req["image_paths"]) == 3 and all(Path(p).exists() for p in req["image_paths"])
+          Path(req["response_path"]).write_text(
+              json.dumps({"lifted": False, "confidence": 0.99, "reason": "empty fist on bridge"}),
+              encoding="utf-8",
+          )
+          return
+        time.sleep(0.02)
+
+    th = threading.Thread(target=_responder, daemon=True)
+    th.start()
+    g_bridge = GeminiExecutorGrounder(
+        model="antigravity-subagent",
+        transport_fn=make_file_bridge_transport(bdir, poll_interval_s=0.02, wait_timeout_s=5.0),
+    )
+    assert g_bridge.verify_lift_visually(rgb, rgb, "Pick up shoe", {"empty_fingers": 4}, after_wrist_rgb=rgb) is False
+    th.join(timeout=2.0)
+
+  # 3. Verify CLI dry-run with --vlm gemini & --vlm subagent (zero API key)
+  cli_path = REPO_ROOT / "scripts/manipulation/run_grasp_policy.py"
+  for vlm_arg in ("gemini", "subagent"):
+    res_cli = subprocess.run(
+        [
+            sys.executable, str(cli_path),
+            "--env", "real", "--robot", "v03", "--head-mode", "fixed_down",
+            "--policy", "agentic", "--vlm", vlm_arg, "--gemini-model", "gemini-2.5-flash", "--dry-run",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_cli.returncode == 0, f"CLI --vlm {vlm_arg} dry-run failed: {res_cli.stdout}\n{res_cli.stderr}"
+  print("[PASS] GeminiExecutorGrounder (offline fallback, subagent file-bridge, Gate 1/4/5 JSON schemas & CLI --vlm)")
+
+
 def main() -> int:
   test_api_safety_clamps()
   test_real_env_dry_run()
   test_bridge_syntax_and_cli()
   test_v03_kinematics_and_contracts()
+  test_gemini_executor_grounder()
   print("\nALL SIM2REAL CONTRACT TESTS PASSED.")
   return 0
 

@@ -1020,12 +1020,24 @@ class PerceptionAgent:
           dist_p = float(np.linalg.norm(cp.center_xy - prior_center_xy))
           sc += 6.0 * max(0.0, 1.0 - dist_p / 0.14)
         cand_percs.append((sc, cp, c_pts))
+        # Project cluster centroid into primary camera for [id] badge overlay when a VLM grounder is attached
+        uv_badge = None
+        for cname in ("wrist_cam", "head_cam"):
+          if cname in obs.cameras:
+            u_c, v_c, z_c = _project_points_to_uv(
+                obs.cameras[cname],
+                np.array([[float(cp.center_xy[0]), float(cp.center_xy[1]), 0.5 * cp.height_m]], dtype=np.float64),
+            )
+            if z_c[0] > 0.08:
+              uv_badge = [round(float(u_c[0]), 1), round(float(v_c[0]), 1)]
+            break
         cluster_summaries.append({
             "id": idx_c,
             "state": cp.state,
             "xy": [round(float(cp.center_xy[0]), 3), round(float(cp.center_xy[1]), 3)],
             "h_mm": round(cp.height_m * 1000.0, 1),
             "len_mm": round(cp.major_len_m * 1000.0, 1),
+            "uv": uv_badge,
         })
 
       if cand_percs:
@@ -1486,9 +1498,9 @@ class PerceptionAgent:
       if ch0.depth_m is not None and ch1.depth_m is not None:
         p0, r0 = _deproject_frame_to_base(ch0, stride=2, min_depth_m=0.45, max_depth_m=2.5)
         p1, r1 = _deproject_frame_to_base(ch1, stride=2, min_depth_m=0.45, max_depth_m=2.5)
-        # Exclude robot's own wrist/hand/fingers so lifting an EMPTY hand never fakes a positive z_shift!
-        p0, r0 = self._filter_self_hand_points(p0, r0, before_obs, radius_m=0.065)
-        p1, r1 = self._filter_self_hand_points(p1, r1, after_obs, radius_m=0.065)
+        # Exclude robot's own wrist/hand/fingers (generous 88 mm radius) so lifting an EMPTY hand never fakes a positive z_shift!
+        p0, r0 = self._filter_self_hand_points(p0, r0, before_obs, radius_m=0.088)
+        p1, r1 = self._filter_self_hand_points(p1, r1, after_obs, radius_m=0.088)
         if len(p0) > 15 and len(p1) > 15:
           m0 = (np.linalg.norm(p0[:, :2] - target_xy, axis=1) < 0.14) & (p0[:, 2] > 0.015) & (p0[:, 2] < 0.25)
           m1 = (np.linalg.norm(p1[:, :2] - target_xy, axis=1) < 0.14) & (p1[:, 2] > 0.015) & (p1[:, 2] < 0.32)
@@ -1505,11 +1517,50 @@ class PerceptionAgent:
 
     # Combined decision:
     # - Clearly failed if tactile says empty/dropped (high curl AND low net load < 140 mA, or very low load < 55 mA)
-    # - Clearly failed if visual confirms object still flat on floor AND (weak load < 110 mA OR empty-fist curl >= 3 fingers,
-    #   because an empty closed fist pressing its own palm stop generates 600-1100 mA of internal self-stall current!)
-    visual_strong_fail = visual_checked and (rgb_shift_px < 4.0) and (floor_cleared_ratio < 0.12) and (z_shift_mm < 12.0)
-    empty_fist_on_floor = (empty_fingers >= 3) and visual_strong_fail
+    # - Clearly failed if ALL 4 fingers snapped shut into an empty fist (empty_fingers >= 4) while base_cam
+    #   sees the object sitting flat on the floor (rgb_shift_px < 4 px, floor_cleared < 12%), regardless of
+    #   noisy head_cam z_shift or fake 600-1100 mA palm-stop self-stall current!
+    base_cam_flat = visual_checked and (rgb_shift_px < 4.0) and (floor_cleared_ratio < 0.12)
+    visual_strong_fail = base_cam_flat and (z_shift_mm < 12.0)
+    empty_fist_on_floor = (
+        (empty_fingers >= 4 and (base_cam_flat or not lifted_visual))
+        or (empty_fingers >= 3 and visual_strong_fail and not is_neck)
+    )
     lifted_ok = lifted_tactile and not (visual_strong_fail and max_net_ma < 110.0) and not empty_fist_on_floor
+
+    # Optional Gemini / Subagent visual tie-breaker on borderline or empty-fist cases
+    if (
+        self._vlm is not None
+        and hasattr(self._vlm, "verify_lift_visually")
+        and ((lifted_tactile != lifted_visual) or empty_fingers >= 3 or not lifted_ok)
+        and "base_cam" in before_obs.cameras
+        and "base_cam" in after_obs.cameras
+    ):
+      try:
+        vlm_kwargs: dict[str, Any] = {
+            "tactile_summary": {"max_net_ma": round(max_net_ma, 1), "empty_fingers": int(empty_fingers)},
+        }
+        if "wrist_cam" in after_obs.cameras:
+          vlm_kwargs["after_wrist_rgb"] = after_obs.cameras["wrist_cam"].rgb
+        try:
+          vlm_lift = self._vlm.verify_lift_visually(
+              before_obs.cameras["base_cam"].rgb,
+              after_obs.cameras["base_cam"].rgb,
+              after_obs.task_instruction or before_obs.task_instruction,
+              **vlm_kwargs,
+          )
+        except TypeError:
+          # Backward compatibility with custom VLMGrounderProtocol implementations without after_wrist_rgb
+          vlm_lift = self._vlm.verify_lift_visually(
+              before_obs.cameras["base_cam"].rgb,
+              after_obs.cameras["base_cam"].rgb,
+              after_obs.task_instruction or before_obs.task_instruction,
+              tactile_summary=vlm_kwargs["tactile_summary"],
+          )
+        if vlm_lift is not None:
+          lifted_ok = bool(vlm_lift)
+      except Exception:
+        pass
 
     snap = self._save_annotated_snapshot(
         after_obs,
@@ -1586,8 +1637,29 @@ class PerceptionAgent:
           note="no_partner_shoe_on_tier2",
       )
 
-    # Largest cluster on Layer 2 is the partner shoe
-    p_pts, _ = clusters[0]
+    # Choose partner shoe cluster: ask optional Gemini grounder if multiple shoes sit on Layer 2, else largest
+    chosen_partner_idx = 0
+    preferred_side: Optional[str] = None
+    if self._vlm is not None and hasattr(self._vlm, "select_shelf_partner") and len(clusters) >= 1:
+      try:
+        cf_h = obs.cameras["head_cam"]
+        p_cands = []
+        for idx_p, (cp_pts, _) in enumerate(clusters[:4]):
+          c_xy = np.median(cp_pts[:, :2], axis=0)
+          u_p, v_p, z_p = _project_points_to_uv(cf_h, np.array([[float(c_xy[0]), float(c_xy[1]), shelf_z + 0.04]]))
+          p_cands.append({
+              "id": idx_p,
+              "xy": [round(float(c_xy[0]), 3), round(float(c_xy[1]), 3)],
+              "n_pts": int(len(cp_pts)),
+              "uv": [round(float(u_p[0]), 1), round(float(v_p[0]), 1)] if z_p[0] > 0.08 else None,
+          })
+        vlm_p = self._vlm.select_shelf_partner(cf_h.rgb, obs.task_instruction or "held shoe", p_cands)
+        if isinstance(vlm_p, dict) and 0 <= int(vlm_p.get("partner_id", -1)) < len(clusters):
+          chosen_partner_idx = int(vlm_p["partner_id"])
+          preferred_side = str(vlm_p.get("slot_side", "")) or None
+      except Exception:
+        pass
+    p_pts, _ = clusters[chosen_partner_idx]
     xy = p_pts[:, :2]
     xy_mean = np.mean(xy, axis=0)
     xy_c = xy - xy_mean
@@ -1618,6 +1690,8 @@ class PerceptionAgent:
         np.array([partner_xy[0] + spacing, slot_y], dtype=np.float64),
         np.array([partner_xy[0] - spacing, slot_y], dtype=np.float64),
     ]
+    if preferred_side == "left":
+      cand_slots.reverse()
     best_slot = cand_slots[0]
     for sl in cand_slots:
       if 0.24 <= sl[0] <= 0.60 and 0.43 <= sl[1] <= 0.56:
@@ -1707,8 +1781,9 @@ class PerceptionAgent:
     xy_c = xy - xy_mean
     cov = (xy_c.T @ xy_c) / max(len(xy), 1)
     eigvals, eigvecs = np.linalg.eigh(cov)
-    # Require clear elongated shoe silhouette (aspect ratio >= 1.35)
-    if eigvals[1] < 1.8 * max(eigvals[0], 1e-6):
+    # Require clear elongated shoe silhouette (aspect ratio >= 1.50 -> eigenvalue ratio >= 2.25)
+    # so partially occluded oblique views from lower/shallower real head_cam never hallucinate yaw!
+    if eigvals[1] < 2.25 * max(eigvals[0], 1e-6):
       return None
     v_major = eigvecs[:, 1]
     v_minor = np.array([-v_major[1], v_major[0]], dtype=np.float64)
@@ -1716,15 +1791,17 @@ class PerceptionAgent:
     proj_min = xy_c @ v_minor
     maj_lo, maj_hi = float(np.percentile(proj_maj, 3)), float(np.percentile(proj_maj, 97))
     min_lo, min_hi = float(np.percentile(proj_min, 3)), float(np.percentile(proj_min, 97))
-    if (maj_hi - maj_lo) < 0.13:
+    if (maj_hi - maj_lo) < 0.145:
       return None
 
     shoe_xy = xy_mean + 0.5 * (maj_lo + maj_hi) * v_major + 0.5 * (min_lo + min_hi) * v_minor
     raw_yaw = math.atan2(float(v_major[1]), float(v_major[0]))
-    # Resolve 180-deg PCA sign ambiguity against the rigid-body predicted yaw
+    # Resolve 180-deg PCA sign ambiguity against rigid-body prediction & clamp twist to physical +-32 deg
     err0 = abs(_wrap_pi(raw_yaw - pred_shoe_yaw_rad))
     err1 = abs(_wrap_pi((raw_yaw + math.pi) - pred_shoe_yaw_rad))
     shoe_yaw = raw_yaw if err0 <= err1 else _wrap_pi(raw_yaw + math.pi)
+    twist_delta = _wrap_pi(shoe_yaw - pred_shoe_yaw_rad)
+    shoe_yaw = _wrap_pi(pred_shoe_yaw_rad + float(np.clip(twist_delta, -math.radians(32.0), math.radians(32.0))))
 
     # Measure true sole height below grasp_site (5th percentile Z of visible shoe points - half sole allowance)
     z_low = float(np.percentile(s_pts[:, 2], 5))

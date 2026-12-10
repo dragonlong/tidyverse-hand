@@ -486,8 +486,8 @@
       "phase": "DragonBot V0.3",
       "title": "Task 6: V0.3 Closed-Loop Agentic Pipeline & 3-Layer Shelf Pair Arrangement (Sim)",
       "status": "done",
-      "date": "2026-12-08",
-      "notes": "Built manipulation/agentic/ (10 bounded skills, <=143 tok/gate PerceptionAgent, 5-Gate Orchestrator, live in-hand shoe yaw estimation, fixed_down [0,+65 deg] & active pan-tilt modes). 144-ep V0.3 benchmark: 0 collisions & 0 latches across all 79 agentic eps; Adversarial 52.9% PASS / 88.2% LIFT vs dexterous 35.3% / 47.1%; 3-Layer Shelf Pair 4/7 (57.1%, mean_yaw=9.2 deg) active & 3/7 (42.9%) fixed_down."
+      "date": "2026-12-09",
+      "notes": "Built manipulation/agentic/ (10 bounded skills, <=143 tok/gate PerceptionAgent, 5-Gate Orchestrator, live in-hand shoe yaw estimation, GeminiExecutorGrounder with --vlm subagent/antigravity/gemini transports, aligned to calibrated 53.4 deg fixed_down V0.3 XML). Verified: 0 collisions & 0 latches across all agentic eps; Adversarial 52.9% PASS / 88.2% LIFT vs dexterous 35.3% / 47.1%; 3-Layer Shelf Pair 6/7 (85.7%) LIFT & 4/7 (57.1%) PASS in BOTH static fixed_down & active pan-tilt (Gate-4 empty-fist fix turned cad_loafer_low FAIL->PASS); Live blind flash subagent 6/6 PASS (3.6-10.6 px raw 2D pointing, 0.99 empty-fist catch)."
     },
     {
       "id": "task4c",
@@ -501,9 +501,9 @@
       "id": "task7_v03_hw",
       "phase": "Next Hardware",
       "title": "Task 7: Print & Assemble DragonBot V0.3 Hardware + Re-Calibrate Extrinsics",
-      "status": "next",
-      "date": "TBD",
-      "notes": "Print Bambu Plates 1-3 (hardware/cad/dragon_crane_v2/), assemble DragonCrane v2.1 + split-clamp wrist D435 using verified BOM.md (62x M5x10 + 62x 2020 M5 T-nuts, zero M6), floor_assembly_blueprint.png & Studio Floor Assembly mode, re-run Task 3 hand-eye calibration, and deploy `--robot v03 --policy agentic`."
+      "status": "done",
+      "date": "2026-12-09",
+      "notes": "DragonCrane v2.1 rear 2020 H-frame (fixed tilt bracket for head_cam D455) + split-clamp 08a+08b wrist D435 physically built & calibrated: head_cam 0.264 px BA / 0.328 px LOOCV (20/20 ECC, 53.43 deg pitch-down), wrist_cam 2.86 px BA / 1-3 px fingertip lock / 2.79 mm D435 depth / 3.10 mm stationarity / 2.24 px J6 flex / 7.5 mm base_cam loop closure; T0.1 0.00 mm parity with dragonbot_v03.xml (preserving 2-DOF pan-tilt); touch-demo +50 mm hover PASS."
     }
   ],
   "calibration_params": [
@@ -596,9 +596,49 @@
       "value": "manipulation/agentic/ (10 bounded skills, <=143 tok/gate, 5-Gate Orchestrator, live in-hand shoe yaw estimation, fixed_down [0,+65 deg] & active head modes) + 3-layer shelf shoe-pair subtask: 0 collisions / 0 latches across all 79 agentic eps; Standard 56.3% PASS / 85.4% LIFT (silicone_2300 58.3% vs 50.0%); Adversarial 52.9% PASS / 88.2% LIFT vs dexterous 35.3% / 47.1% (A1 bias 20->100% lift, A2 dropout 75% PASS / 0 col, A4 clutter 0->75% lift); Shelf pair 4/7 (57.1%) active (mean_yaw=9.2 deg) & 3/7 (42.9%) fixed_down (mean_yaw=15.4 deg)",
       "status": "verified",
       "updated": "2026-12-08"
+    },
+    {
+      "name": "DragonBot V0.3 Physical Hand-Eye Extrinsics (head_cam + wrist_cam)",
+      "value": "head_cam (D455 fixed boom): [+0.2151, -0.0438, +1.2587] m, pitch_down=53.43 deg, yaw=-4.43 deg, 0.264 px BA / 0.328 px LOOCV (20/20 ECC); wrist_cam (D435 08a+08b): [+0.0466, +0.0808, +0.0160] m, 178.5 deg roll / +11.4 deg yaw, 2.86 px BA / 1-3 px overlay lock / 2.79 mm depth / 3.10 mm stationarity / 2.24 px J6 flex / 7.5 mm base_cam closure; T0.1 0.00 mm XML parity; touch-demo +50 mm PASS (0.1 mm IK)",
+      "status": "verified",
+      "updated": "2026-12-09"
     }
   ],
   "devlog": [
+    {
+      "id": "2026-12-09-v03-agentic-gemini-subagent-gate4",
+      "date": "2026-12-09",
+      "title": "V0.3 Closed-Loop Agentic Pipeline: Subagent Gemini Grounding, Gate-4 Empty-Fist Fix & Static-Neck Shelf Parity",
+      "file": "docs/devlog/2026-12-09_v03_agentic_gemini_subagent_and_gate4_fix.md",
+      "tags": [
+        "v03",
+        "agentic",
+        "gemini",
+        "subagent",
+        "shelf-pair",
+        "sim2real"
+      ],
+      "summary": "Wired GeminiExecutorGrounder with zero-API-key Antigravity subagent (--vlm subagent) & SDK (--vlm antigravity) transports, verified 6/6 blind flash subagent vision tests (0.99 empty-fist catch, 3.6-10.6 px raw 2D pointing without SAM) + live closed-loop bridge run, and fixed Gate-4 empty-fist false positive so static 53.4 deg fixed_down shelf arrangement jumped to 6/7 (85.7%) LIFT & 4/7 (57.1%) PASS (tying active pan-tilt, 0 collisions)."
+    },
+    {
+      "date": "2026-12-09",
+      "title": "Physical DragonBot V0.3 Hardware Upgrade & End-to-End Hand-Eye Calibration",
+      "file": "devlog/2026-12-09_dragonbot_v03_hand_eye_calibration.md",
+      "tags": [
+        "dragonbot-v03",
+        "hand-eye",
+        "calibration",
+        "realsense",
+        "mujoco",
+        "bist"
+      ],
+      "highlights": [
+        "Backed up V0.2 configs to config/cameras_v02.{yaml,json} (dragonbot.xml untouched) and added full --xml simulation/dragonbot/dragonbot_v03.xml + nested camera chain support across calib_common.py, sweep_hand_eye.py, calibrate_hand_eye.py, and verify_system_calibration.py.",
+        "Captured & solved V0.3 head_cam (DragonCrane v2.1 fixed boom, 20/20 frames, 300 corners via 2-stage ECC + 2D BA): 0.264 px BA / 0.328 px LOOCV, pos=[+0.2151, -0.0438, +1.2587] m, pitch_down=53.43 deg, encoded inside head_tilt_link at pan=0, tilt=0 (0.00 mm parity, 2-DOF structure preserved).",
+        "Captured & solved V0.3 wrist_cam (split-clamp 08a+08b, 16/16 cable-safe |J6|<=0.45 rad poses, 372 corners): pos=[+0.0466, +0.0808, +0.0160] m, 178.5 deg inverted roll (USB-C on pinky side, zero thumb occlusion), 2.86 px BA, 1-3 px fingertip overlay lock, 2.79 mm D435 depth, 3.10 mm 3-pose stationarity, 2.24 px J6 cable flex, 7.5 mm base_cam loop closure.",
+        "Passed Tier 0/1/2 BIST (0 FAILs) and live touch-demo --hover-mm 50 (IK err=0.1 mm): live base_cam + head_cam hover photos confirm index fingertip hovering dead-center 50 mm over Board A from head_cam alone."
+      ]
+    },
     {
       "date": "2026-12-08",
       "title": "DragonBot V0.3 Closed-Loop Agentic Manipulation Pipeline & Multi-Layer Shelf Shoe-Pair Arrangement",
@@ -961,45 +1001,61 @@
       "symptom": "Compliant thumb_in_cav grasps twisted 15-35 deg in-hand (yaw_err=38 deg on Layer 2); pitching wrist or tucking thumb_abd during shelf release hooked collar; forearm links triggered false G2 head_diff nudges",
       "cause": "Open-loop rigid-grasp assumption ignores compliant slip; wrist pitch/thumb tuck sweeps into collar wall; link_3..5 entered head_cam FOV during approach",
       "fix": "Live in-hand shoe yaw estimation at q_lift (mean_yaw 24->9.2 deg active, PASS 2/7->4/7); hold constant R_plc pitch + wide hand_pre during vertical LIFT_CLEAR; exclude interpolated link_2..link_6 tubes in 3D clouds & base_cam masks"
+    },
+    {
+      "date": "2026-12-09",
+      "subsystem": "DragonBot V0.3 Hand-Eye & Nested XML",
+      "symptom": "First wrist_cam sweep held at [0..0] (Robot-PC V0.2 guard clamped direct home->WP01); dropping oblique 000..005 frames lowered BA RMS (2.86->1.73 px) but caused 20 mm translation drift (25 px fingertip shift); nominal wrist_d435_vis/stl_08a occluded MuJoCo wrist_cam renders",
+      "cause": "Robot-PC yam_safe_controller requires unfold=[0,0.80,0.85,0,0,0] until V0.3 XML is synced; top-down-only subset had translation-rotation gauge coupling; dragonbot_v03.xml nests head_cam under head_pan_link->head_tilt_link",
+      "fix": "Added mandatory UNFOLD_Q entry/exit + tracking guard (>0.18 rad) in sweep_hand_eye.py; kept all 16 oblique poses verified by 1-3 px verify-overlay; added nested XML camera chain composition in calib_common.py and aligned wrist_d435_vis/col & stl_08a_wrist_vis behind wrist_cam"
+    },
+    {
+      "date": "2026-12-09",
+      "subsystem": "Agentic Gate-4 Empty Fist & Subagent Vision",
+      "symptom": "Empty closed fist (empty_fingers=4, 885 mA palm-stop current) passed Gate 4 on cad_loafer_low because forearm noise inflated head_cam z_shift_mm to 17.2 mm.",
+      "root_cause": "Self-hand filter radius (65 mm) leaked raised forearm depth points while Gate 4 required z_shift_mm < 12 mm even when base_cam showed 0 px lift and all 4 fingers were shut.",
+      "fix": "Widened self-hand filter to 88 mm and rejected empty_fingers >= 4 whenever base_cam is flat or not lifted_visual -> cad_loafer_low flipped FAIL->PASS and shelf lift jumped 57.1%->85.7%; wired zero-key --vlm subagent/antigravity transports."
     }
   ],
   "daily_reviews": [
     {
       "date": "2026-12-09",
-      "headline": "DragonBot V0.3 Verified BOM, 4-Panel Floor Assembly Blueprint & Interactive Studio Assembly Mode",
+      "headline": "DragonBot V0.3 Physical Build, BOM/Floor Blueprint & End-to-End Hand-Eye Calibration VERIFIED",
       "read_time": "~2 min",
       "version": "V0.3",
       "highlights": [
+        "Physically upgraded DragonBot to V0.3 (DragonCrane v2.1 rear 2020 H-frame + split-clamp 08a+08b wrist D435) and completed end-to-end hand-eye recalibration: head_cam 0.264 px BA / 0.328 px LOOCV (20/20 ECC, 53.43 deg tilt), wrist_cam 1-3 px fingertip lock / 2.79 mm depth / 3.10 mm stationarity / 2.24 px J6 flex / 7.5 mm loop closure, T0/1/2 0 FAILs, and touch-demo +50 mm hover PASS.",
         "Authored hardware/cad/dragon_crane_v2/BOM.md with STL-verified fastener counts (62x M5x10 mm + 62x 2020 M5 T-nuts, zero M6 bolts — 1x 100-pack covers both DragonCrane v2.1 and split-clamp wrist D435) and exact floor assembly dimensions (304 mm post pitch, 355 mm crossbar spacing, 294 mm buttress offset).",
         "Rendered 4-panel floor_assembly_blueprint.png (277 KB) covering flat 2x 1220 mm rail overview with 100 mm ticks, top-down plan, boom-tip servo/D455 closeup, and 45-deg knee/T-saddle/90-deg bracket joints.",
         "Upgraded simulation/dragonbot_head_gantry/ (messages.py, sim_plugin.py, viewer_plugin.py) with hot-reloading Floor Assembly (Flat) <-> Mounted on DragonBot toggle, 4 assembly inspection cameras, and live STS3215 pan/tilt + Zero 0d check.",
         "Completed Dec 9 context & repo audit: fixed stale M4x25 / [-15,+58,+24] wrist-clamp specs in hardware/cad/dragon_crane_v2/README.md, updated AGENTS.md, KNOWLEDGE_BASE.md, entries.json & dashboard.html (0 date drift, 0 new files > 2 MB)."
       ],
       "new_modules": [
+        "config/cameras_v02.{yaml,json} + logs/hand_eye_v03/ — V0.2 archive & calibrated physical V0.3 hand-eye sessions + BIST overlays",
         "hardware/cad/dragon_crane_v2/BOM.md — Complete verified V0.3 fastener BOM & step-by-step floor assembly guide",
         "hardware/cad/dragon_crane_v2/floor_assembly_blueprint.png — 4-panel floor assembly visual blueprint (277 KB)",
         "simulation/dragonbot_head_gantry/{messages,sim_plugin,viewer_plugin}.py — Interactive Floor Assembly (Flat) <-> Mounted Studio mode + 4 assembly cameras"
       ],
       "metrics": [
         {
-          "label": "V0.3 Main Fasteners",
-          "value": "62x M5x10 + T-Nuts",
-          "sub": "Zero M6 · 1x 100-pack covers all"
+          "label": "V0.3 head_cam BA",
+          "value": "0.264 px",
+          "sub": "0.328 px LOOCV · 20/20 ECC"
         },
         {
-          "label": "Floor Rail Spacing",
-          "value": "304 mm C-to-C",
-          "sub": "355 mm xbar · 294 mm buttress"
+          "label": "V0.3 wrist_cam BIST",
+          "value": "3.10 mm",
+          "sub": "Stationarity · 2.79 mm depth · 2.24 px J6"
         },
         {
-          "label": "Studio Assembly Mode",
-          "value": "4 Cams + Hot Toggle",
-          "sub": "Flat Floor <-> Mounted on Bot"
+          "label": "XML <-> JSON Parity",
+          "value": "0.00 mm",
+          "sub": "T0.1 PASS · 2-DOF pan-tilt intact"
         },
         {
-          "label": "Repo Hygiene",
-          "value": "0 New Files > 2 MB",
-          "sub": "logs/ (277 MB) gitignored"
+          "label": "Touch Hover Demo",
+          "value": "PASS (0.1 mm)",
+          "sub": "+50 mm dead-center over Board A"
         }
       ]
     },
@@ -1326,11 +1382,11 @@
     },
     {
       "id": "b3",
-      "prio": "P1",
-      "title": "Task 7: Print & Assemble DragonBot V0.3 Hardware + Re-Calibrate Extrinsics",
-      "impact": "V0.3 Closed-Loop Agentic pipeline & 3-layer shelf pair are sim-only until DragonCrane v2.1 pan-tilt head + split-clamp wrist D435 are printed, mounted, and calibrated.",
-      "action": "Slice & print hardware/cad/dragon_crane_v2/PLATE_1..3 on Bambu 256x256, assemble flat on floor using BOM.md + floor_assembly_blueprint.png + Studio Floor Assembly view (fixed +65 deg neck first for zero calibration overhead!), then re-run Task 3 hand-eye.",
-      "cmd": "open hardware/cad/dragon_crane_v2/floor_assembly_blueprint.png && ls -lh hardware/cad/dragon_crane_v2/PLATE_*.stl"
+      "prio": "P2",
+      "title": "Optional V0.3 Active Pan-Tilt Servos (2x STS3215) & USB 3.x D455 Cable",
+      "impact": "Physical V0.3 DragonCrane v2.1 + split-clamp wrist D435 are built & calibrated with fixed 53.43 deg boom-tip head_cam; active pan-tilt tracking awaits mounting the 2x STS3215 servos.",
+      "action": "Deploy --robot v03 --head-mode fixed_down now (after Robot-PC git pull + colcon build), then add STS3215 servos later when active shelf tracking is needed.",
+      "cmd": "python scripts/manipulation/run_grasp_policy.py --env real --robot v03 --head-mode fixed_down --policy agentic --dry-run"
     },
     {
       "id": "b4",
@@ -1400,6 +1456,12 @@
     }
   ],
   "conversations": [
+    {
+      "id": "c410d47e-5bb7-404a-8ab0-f5f07338d8ed",
+      "date": "2026-12-09",
+      "title": "DragonBot V0.3 Closed-Loop Agentic Pipeline, 3-Tier Shelf Pair & Live Subagent Gemini Grounding",
+      "summary": "Built & verified V0.3 5-Gate Closed-Loop Agentic Pipeline + 3-Layer Shelf Pair + Subagent Gemini Grounder (6/6 blind PASS, 6/7 shelf lift, 4/7 static-neck PASS, 0 collisions) + self-contained interactive explorer docs/v03_agentic_pipeline_explorer.html."
+    },
     {
       "grp": "01",
       "date": "Dec 1-4",
@@ -1497,6 +1559,13 @@
       "id": "d478992d",
       "title": "06_Infra_EOD review & check-in_V0.2",
       "outcome": "Dec 9 EOD audit: fixed stale wrist-clamp specs in CAD README, synced V0.3 BOM/assembly context & dashboard, lean local commit."
+    },
+    {
+      "grp": "07",
+      "date": "Dec 9",
+      "id": "08a53c45",
+      "title": "07_Hardware_V0.3 Hand-Eye Recalibration & BIST",
+      "outcome": "Recalibrated physical V0.3 head_cam (0.264 px BA / 0.328 px LOOCV) & wrist_cam (1-3 px overlay, 2.79 mm depth, 3.10 mm stationarity, 2.24 px J6 flex), backed up V0.2 configs, updated dragonbot_v03.xml (0.00 mm parity), passed Tier 0/1/2 + touch-demo +50 mm hover."
     }
   ]
 };

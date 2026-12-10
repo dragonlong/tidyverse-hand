@@ -178,6 +178,8 @@ class AgenticGraspPolicy:
 
   def reset(self, task_instruction: str, env_info: Dict[str, Any]) -> None:
     self._reset_internal()
+    if self._vlm is not None and hasattr(self._vlm, "reset_history"):
+      self._vlm.reset_history()
     self._task_instruction = task_instruction or ""
     self._env_info = dict(env_info or {})
     txt_l = self._task_instruction.lower()
@@ -265,7 +267,7 @@ class AgenticGraspPolicy:
   def get_run_summary(self) -> dict[str, Any]:
     """Returns compact summary of gate latencies, retries, and context token efficiency."""
     max_tok = max((e.get("tokens_est", 0) for e in self.gate_events), default=0)
-    return {
+    out = {
         "policy": self.name,
         "robot_version": self._robot_version,
         "head_mode": self._head_mode,
@@ -280,6 +282,9 @@ class AgenticGraspPolicy:
         "max_gate_tokens": max_tok,
         "gate_events": self.gate_events,
     }
+    if self._vlm is not None and hasattr(self._vlm, "call_history"):
+      out["gemini_calls"] = [c.to_dict() for c in self._vlm.call_history]
+    return out
 
   def _solve_closeup_hover_pose(
       self,

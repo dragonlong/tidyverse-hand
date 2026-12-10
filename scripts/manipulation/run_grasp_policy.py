@@ -41,6 +41,9 @@ def _build_policy(
     robot_version: str = "v02",
     head_mode: str = "active",
     log_dir: Path | None = None,
+    vlm_backend: str = "none",
+    gemini_model: str = "gemini-2.5-flash",
+    vlm_bridge_dir: Path | None = None,
 ) -> GraspPolicy:
   if policy_name == "strategy":
     return StrategyGraspPolicy(robot_version=robot_version)
@@ -65,11 +68,41 @@ def _build_policy(
   if policy_name == "agentic":
     from manipulation.agentic.orchestrator import AgenticGraspPolicy
 
+    vlm = None
+    if vlm_backend == "gemini":
+      from manipulation.agentic.gemini_grounder import GeminiExecutorGrounder
+
+      vlm = GeminiExecutorGrounder(model=gemini_model)
+      if not vlm.is_configured:
+        print("[WARN] --vlm gemini requested but GEMINI_API_KEY/GOOGLE_API_KEY is unset; falling back to deterministic RGB-D.")
+    elif vlm_backend == "antigravity":
+      from manipulation.agentic.gemini_grounder import (
+          GeminiExecutorGrounder,
+          make_antigravity_sdk_transport,
+      )
+
+      vlm = GeminiExecutorGrounder(
+          model="antigravity-sdk",
+          transport_fn=make_antigravity_sdk_transport(),
+      )
+    elif vlm_backend == "subagent":
+      from manipulation.agentic.gemini_grounder import (
+          GeminiExecutorGrounder,
+          make_file_bridge_transport,
+      )
+
+      bdir = vlm_bridge_dir or (log_dir / "vlm_bridge" if log_dir else Path("logs/agentic/vlm_bridge"))
+      vlm = GeminiExecutorGrounder(
+          model="antigravity-subagent",
+          transport_fn=make_file_bridge_transport(bdir),
+      )
+
     return AgenticGraspPolicy(
         robot_version=robot_version,
         head_mode=head_mode,
         log_dir=log_dir,
         save_snapshots=(log_dir is not None),
+        vlm_grounder=vlm,
     )
   raise ValueError(
       f"Unknown policy: {policy_name!r} "
@@ -112,7 +145,7 @@ def _run_sim(args: argparse.Namespace, policy: GraspPolicy) -> int:
       }
       policy.reset(obs.task_instruction, env_info)
       status = "running"
-      n_steps = int(round(max(args.max_time, 60.0) / 0.05))
+      n_steps = int(round(max(args.max_time, 80.0) / 0.05))
       for _ in range(n_steps):
         action, status = policy.act(obs)
         obs, _ = env.step(action, duration_s=0.05)
@@ -234,6 +267,14 @@ def main() -> int:
       default="dexterous",
   )
   p.add_argument("--log-dir", type=Path, default=None, help="Optional gate log & snapshot output dir for agentic policy")
+  p.add_argument(
+      "--vlm",
+      choices=["none", "gemini", "antigravity", "subagent"],
+      default="none",
+      help="Optional VLM multimodal grounder backend (subagent=Antigravity file bridge, antigravity=google-antigravity SDK, gemini=API key)",
+  )
+  p.add_argument("--vlm-bridge-dir", type=Path, default=None, help="Bridge directory for --vlm subagent")
+  p.add_argument("--gemini-model", type=str, default="gemini-2.5-flash", help="Gemini model ID (e.g. gemini-2.5-flash or gemini-robotics-er-1.5-preview)")
   p.add_argument("--shelf-pair", action="store_true", help="Run floor-to-multi-layer-shelf shoe-pair arrangement subtask")
   p.add_argument("--weights", type=Path, default=None, help="Optional residual policy weights (.npz)")
   p.add_argument("--regime", choices=["bare_1500", "bare_2300", "silicone_1500", "silicone_2300"], default="silicone_2300")
@@ -257,6 +298,9 @@ def main() -> int:
       robot_version=args.robot,
       head_mode=args.head_mode,
       log_dir=args.log_dir,
+      vlm_backend=args.vlm,
+      gemini_model=args.gemini_model,
+      vlm_bridge_dir=args.vlm_bridge_dir,
   )
   if args.env == "sim":
     return _run_sim(args, policy)

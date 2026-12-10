@@ -31,14 +31,28 @@ RobotVersion = Literal["v02", "v03"]
 HeadMode = Literal["fixed_down", "active"]
 
 # DragonBot V0.3 2-DOF SO-101 Pan-Tilt Head limits & presets (dragonbot_v03.xml)
+# Note: 2026-12-09 real hand-eye calibration baked the static downward D455 tilt (~53.4 deg)
+# directly into `head_cam` at joint_head_pan=0, joint_head_tilt=0, so `HEAD_FIXED_DOWN_RAD` = [0, 0]!
 HEAD_PAN_RANGE_RAD: tuple[float, float] = (-1.5708, 1.5708)
-HEAD_TILT_RANGE_RAD: tuple[float, float] = (-0.2618, 1.1868)   # [-15 deg, +68 deg]
-HEAD_NOMINAL_RAD = np.array([0.0, math.radians(50.0)], dtype=np.float64)
-# Fixed downward-looking preset: centers entire floor workspace [0.48..0.74] x [-0.20..+0.20]
-# at pixel (320, 311) in 640x480 head_cam with zero pan-tilt motor motion needed!
-HEAD_FIXED_DOWN_RAD = np.array([0.0, math.radians(65.0)], dtype=np.float64)
+HEAD_TILT_RANGE_RAD: tuple[float, float] = (-0.95, 1.1868)
+HEAD_NOMINAL_RAD = np.array([0.0, 0.0], dtype=np.float64)
+HEAD_FIXED_DOWN_RAD = np.array([0.0, 0.0], dtype=np.float64)
 HEAD_PIVOT_IN_BASE = np.array([0.2421, 0.0, 1.4105], dtype=np.float64)
 HEAD_MAX_VEL_RAD_S = 2.0
+_HEAD_ZERO_CACHE: Optional[tuple[np.ndarray, float, float]] = None
+
+
+def _get_v03_head_zero_pose() -> tuple[np.ndarray, float, float]:
+  """Reads calibrated V0.3 `head_cam` (pos, yaw_rad, pitch_down_rad) at joint_head=[0, 0]."""
+  global _HEAD_ZERO_CACHE
+  if _HEAD_ZERO_CACHE is None:
+    m = mujoco.MjModel.from_xml_path(str(DRAGONBOT_V03_XML))
+    T0 = camera_pose_opencv_in_base(m, ARM_POSES["unfold"], "head_cam", head_pan_tilt_rad=np.zeros(2))
+    fwd0 = T0[:3, 2]
+    yaw0 = math.atan2(float(fwd0[1]), float(fwd0[0]))
+    pitch_down0 = math.asin(float(np.clip(-fwd0[2], -1.0, 1.0)))
+    _HEAD_ZERO_CACHE = (T0[:3, 3].copy(), float(yaw0), float(pitch_down0))
+  return _HEAD_ZERO_CACHE
 
 
 def get_dragonbot_xml(robot_version: RobotVersion = "v02") -> Path:
@@ -59,13 +73,15 @@ def clamp_head_pan_tilt(pan_tilt_rad: np.ndarray | list[float]) -> np.ndarray:
 
 
 def compute_head_pan_tilt_for_target(target_xyz_base: np.ndarray | list[float]) -> np.ndarray:
-  """Computes V0.3 `[pan_rad, tilt_rad]` aiming `head_cam` directly at a 3D point in `base_link`."""
+  """Computes V0.3 `[pan_rad, tilt_rad]` delta aiming `head_cam` at a 3D point in `base_link`."""
   p = np.asarray(target_xyz_base, dtype=np.float64).reshape(3)
-  d = p - HEAD_PIVOT_IN_BASE
+  cam_pos0, yaw0, pitch_down0 = _get_v03_head_zero_pose()
+  d = p - cam_pos0
   r_xy = max(1e-4, math.hypot(float(d[0]), float(d[1])))
-  pan = math.atan2(float(d[1]), float(d[0]))
-  # Positive joint_head_tilt pitches +X camera forward ray downward (-Z)
-  tilt = math.atan2(float(-d[2]), r_xy)
+  des_yaw = math.atan2(float(d[1]), float(d[0]))
+  des_pitch_down = math.atan2(float(-d[2]), r_xy)
+  pan = (des_yaw - yaw0 + math.pi) % (2.0 * math.pi) - math.pi
+  tilt = des_pitch_down - pitch_down0
   return clamp_head_pan_tilt(np.array([pan, tilt], dtype=np.float64))
 
 

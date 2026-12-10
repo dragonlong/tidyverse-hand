@@ -21,6 +21,10 @@ tools/lerobot_single_episode/
 tools/test_lerobot_output/
 tools/plots_arm_action_state/
 
+# local secrets (never commit API keys)
+.env
+.env.*
+
 # runtime logs, large rollouts & generated media (keep repo lean)
 logs/
 MUJOCO_LOG.TXT

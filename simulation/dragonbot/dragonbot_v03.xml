@@ -273,23 +273,23 @@
 
                     <site name="tcp_site" pos="0 0 0" size="0.006" rgba="1 0 0 0.5" group="4"/>
 
-                    <!-- DragonBot v0.3 Split-Clamp Slide-In Wrist RealSense D435 (08a + 08b, M5x10 + T-nuts)
-                         Bar center [+8.0, +55.5, +26.0] mm, 0 deg roll, -2 deg pitch, +11 deg inward yaw -->
-                    <camera name="wrist_cam" pos="0.022604 0.055971 0.042583" quat="0.017372 0.995245 -0.001673 0.095831" fovy="42.9786" resolution="640 480"/>
+                    <!-- DragonBot v0.3 Split-Clamp Slide-In Wrist RealSense D435 (08a + 08b, calibrated 2026-12-09,
+                         2.86 px BA / 2.4 mm base_cam loop closure / 1-3 px fingertip lock; inverted 178.5 deg roll, +11.4 deg yaw) -->
+                    <camera name="wrist_cam" pos="0.046614 0.080806 0.015964" quat="0.099325 0.012097 0.994972 0.004424" fovy="42.9786" resolution="640 480"/>
                     <geom name="stl_08a_wrist_vis" type="mesh" mesh="v03/08a_wrist"
-                          pos="0.002424 0.036409 -0.000676" contype="0" conaffinity="0" group="2"
+                          pos="0.026000 0.061000 -0.028000" contype="0" conaffinity="0" group="2"
                           density="0" mass="0" material="print_cyan"/>
                     <geom name="stl_08b_wrist_vis" type="mesh" mesh="v03/08b_wrist"
                           pos="0.000000 -0.020000 0.017000" contype="0" conaffinity="0" group="2"
                           density="0" mass="0" material="print_org"/>
                     <geom name="wrist_d435_vis" type="box" size="0.045 0.0125 0.0125"
-                          pos="0.008000 0.055500 0.026000" quat="0.017372 0.995245 -0.001673 0.095831"
+                          pos="0.032332 0.081335 -0.001706" quat="0.099325 0.012097 0.994972 0.004424"
                           contype="0" conaffinity="0" group="2" density="0" mass="0" material="cam_housing"/>
                     <geom name="wrist_d435_glass_vis" type="box" size="0.042 0.0095 0.0015"
-                          pos="0.005597 0.055940 0.038361" quat="0.017372 0.995245 -0.001673 0.095831"
+                          pos="0.029860 0.081255 0.010547" quat="0.099325 0.012097 0.994972 0.004424"
                           contype="0" conaffinity="0" group="2" density="0" mass="0" material="cam_glass"/>
                     <geom name="wrist_d435_col" type="box" size="0.048 0.0155 0.0155"
-                          pos="0.008000 0.055500 0.026000" quat="0.017372 0.995245 -0.001673 0.095831"
+                          pos="0.032332 0.081335 -0.001706" quat="0.099325 0.012097 0.994972 0.004424"
                           group="3" contype="1" conaffinity="1" rgba="0.25 0.70 0.95 0.40"/>
 
                     <!-- Coaxial Aero Hand mount (calibrated 2026-12-06) -->
@@ -333,7 +333,7 @@
           <geom name="head_d455_usbc_vis" type="cylinder" pos="0.048 -0.040 -0.028" size="0.0055 0.014"
                 contype="0" conaffinity="0" group="2" density="0" mass="0" material="usb_cable"/>
           <!-- Active 2-DOF RealSense D455 head_cam (0 deg = horizontal, +50 deg = nominal floor+shelf view) -->
-          <camera name="head_cam" pos="0.066 0 0" quat="-0.500000 -0.500000 0.500000 0.500000" fovy="64.0344" resolution="640 480"/>
+          <camera name="head_cam" pos="-0.027023 -0.043796 -0.151781" quat="0.647782 0.212177 -0.231130 -0.694218" fovy="64.0344" resolution="640 480"/>
         </body>  <!-- head_tilt_link -->
       </body>  <!-- head_pan_link -->
 

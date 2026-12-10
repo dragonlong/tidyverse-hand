@@ -1,0 +1,30 @@
+{
+  "panel_length_m": 0.790,
+  "panel_depth_m": 0.250,
+  "post_spacing_x_m": 0.835,
+  "deck_rod_radius_m": 0.005,
+  "upright_radius_m": 0.008,
+  "side_brace_radius_m": 0.005,
+  "hook_wire_radius_m": 0.003,
+  "rail_center_heights_m": [0.169, 0.358, 0.538, 0.721],
+  "side_brace_heights_m": [0.102, 0.473],
+  "side_handle_center_height_m": 0.895,
+  "side_handle_bend_radius_m": 0.041,
+  "back_tie_height_m": 0.963,
+  "hook_rail_center_heights_m": [[1.244, 1.297], [1.710, 1.760]],
+  "hook_stations_x_m": [-0.302, -0.110, 0.094, 0.280],
+  "post_top_height_m": 1.793,
+  "deck_center_sag_m": 0.0035,
+  "fabric_thickness_m": 0.0016,
+  "steel_density_kg_m3": 7850,
+  "tube_wall_m": 0.00065,
+  "fabric_areal_density_kg_m2": 0.15,
+  "friction_slide_spin_roll": {
+    "cloth": [0.65, 0.003, 0.0001],
+    "steel": [0.45, 0.002, 0.0001],
+    "foot": [0.8, 0.004, 0.0001],
+    "slide": [0.75, 0.004, 0.0001]
+  },
+  "example_slide_length_width_height_m": [0.272, 0.103, 0.090],
+  "example_slide_mass_kg": 0.18
+}

@@ -52,6 +52,7 @@ class ObjectPerception:
   best_waist_xy: Optional[np.ndarray] = None # Optimal graspable cross-section XY from 12-slice 3D profile
   best_waist_width_m: float = 0.0         # Local minor width at best_waist_xy
   best_waist_z_m: float = 0.0             # Local top height at best_waist_xy
+  side_sole_sign: int = 0                 # For side_shoe: +1 if flat outsole is on +v_minor, -1 if on -v_minor
   num_points: int = 0
   feature_vec: Optional[np.ndarray] = None  # Compact geometric feature vector for learned residual policies
 
@@ -185,14 +186,14 @@ def perceive_object(obs: Observation) -> Optional[ObjectPerception]:
   if major_len > 0.165:
     half_len = 0.5 * major_len
     for sign in (-1, +1):
-      # Adaptive cavity window scaled to shoe length (covers compact 22 cm sneakers to 28 cm boots!)
-      s_in_lo = max(0.015, 0.12 * half_len)
-      s_in_hi = min(0.110, 0.78 * half_len)
-      t_in_lim = max(0.016, 0.24 * minor_len)
+      # Adaptive cavity window past tall tongue crest (>= 24% of half_len) to inner heel wall (<= 88%)
+      s_in_lo = max(0.026, 0.24 * half_len)
+      s_in_hi = min(0.135, 0.88 * half_len)
+      t_in_lim = max(0.018, 0.26 * minor_len)
       in_mask = (sign * s_coord > s_in_lo) & (sign * s_coord < s_in_hi) & (np.abs(t_coord) < t_in_lim)
       rim_mask = (
           (
-              (sign * s_coord > 0.08 * half_len)
+              (sign * s_coord > 0.14 * half_len)
               & (sign * s_coord < 0.96 * half_len)
               & (np.abs(t_coord) > 0.28 * minor_len)
               & (np.abs(t_coord) < 0.56 * minor_len)
@@ -204,27 +205,29 @@ def perceive_object(obs: Observation) -> Optional[ObjectPerception]:
           )
       )
       if np.sum(in_mask) >= 12 and np.sum(rim_mask) >= 20:
-        z_in = float(np.percentile(z_vals[in_mask], 25))
+        z_in = float(np.percentile(z_vals[in_mask], 15))
         z_rim = float(np.percentile(z_vals[rim_mask], 88))
         depth_drop = z_rim - z_in
-        # True upright shoe collar cavity has interior well below rim (handles both 68 mm loafers & 145 mm deep boots)
-        if z_in < min(0.088, z_rim - 0.035) and z_rim >= 0.052 and depth_drop > best_cav_depth:
+        if z_in < min(0.088, z_rim - 0.030) and z_rim >= 0.052 and depth_drop > best_cav_depth:
           best_cav_depth = depth_drop
           best_z_rim = z_rim
           heel_sign = sign
-          # True interior centroid of the detected cavity points
-          cav_s = float(np.median(s_coord[in_mask]))
-          cav_t = float(np.median(t_coord[in_mask]))
+          # Anchor cavity center ONLY on the deepest interior footbed points (removes 25-45 mm tongue skew!)
+          deep_mask = in_mask & (z_vals <= z_in + 0.016)
+          use_m = deep_mask if int(np.sum(deep_mask)) >= 8 else in_mask
+          cav_s = float(np.median(s_coord[use_m]))
+          cav_t = float(np.median(t_coord[use_m]))
           cavity_xy = (center_xy + cav_s * v_major + cav_t * v_minor).astype(np.float64)
           heel_xy = (center_xy + (sign * 0.86 * half_len) * v_major).astype(np.float64)
 
     # Build ALL THREE graspable collar walls (rear heel, left/medial wall, right/lateral wall)
     # whenever a true hollow cavity (>= 30 mm drop & rim >= 52 mm) is detected!
-    if best_cav_depth >= 0.030 and best_z_rim >= 0.052 and cavity_xy is not None and heel_xy is not None:
-      v_heel_to_cav = cavity_xy - heel_xy
-      n_hc = float(np.linalg.norm(v_heel_to_cav))
+    if best_cav_depth >= 0.030 and best_z_rim >= 0.052 and cavity_xy is not None and heel_xy is not None and heel_sign != 0:
+      # Use rock-solid 260-300 mm PCA shoe axis from heel -> toe (avoids 25+ deg noise from short heel_xy->cavity_xy!)
+      u_into = (-float(heel_sign)) * v_major
+      n_hc = float(np.linalg.norm(u_into))
       if n_hc > 1e-4:
-        u_into = v_heel_to_cav / n_hc  # points heel -> cavity (into opening)
+        u_into = u_into / n_hc  # points heel -> toe (into opening)
         u_lat = np.array([-u_into[1], u_into[0]], dtype=np.float64)  # +90 deg left of u_into
         half_w_col = max(0.024, min(0.048, 0.44 * minor_len))
         # Wall 0: Rear heel wall (thumb outside rear heel, fingers drop inside cavity along u_into)
@@ -364,6 +367,18 @@ def perceive_object(obs: Observation) -> Optional[ObjectPerception]:
     else:
       state = "lying_box"
 
+  side_sole_sign = 0
+  if state == "side_shoe":
+    pos_t = (np.abs(s_coord) < 0.36 * major_len) & (t_coord > 0.12 * minor_len)
+    neg_t = (np.abs(s_coord) < 0.36 * major_len) & (t_coord < -0.12 * minor_len)
+    if np.sum(pos_t) >= 15 and np.sum(neg_t) >= 15:
+      # Flat rubber outsole side has higher mass/point coverage at extreme |t| across the full shoe length
+      n_p = int(np.sum(t_coord > 0.28 * minor_len))
+      n_n = int(np.sum(t_coord < -0.28 * minor_len))
+      z_p = float(np.percentile(z_vals[pos_t], 80))
+      z_n = float(np.percentile(z_vals[neg_t], 80))
+      side_sole_sign = 1 if (n_p / max(n_p + n_n, 1) + 2.0 * (z_p - z_n)) >= 0.5 else -1
+
   # Build compact normalized 10-D geometric feature vector (used by residual learned policy)
   feat = np.array(
       [
@@ -399,6 +414,7 @@ def perceive_object(obs: Observation) -> Optional[ObjectPerception]:
       best_waist_xy=best_waist_xy,
       best_waist_width_m=float(best_waist_width),
       best_waist_z_m=float(best_waist_z),
+      side_sole_sign=int(side_sole_sign),
       num_points=int(len(pts)),
       feature_vec=feat,
   )

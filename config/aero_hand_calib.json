@@ -1,0 +1,250 @@
+{
+  "hand_open_ctrl_mj": [
+    0.10747,
+    0.112386,
+    0.11082,
+    0.113282,
+    0.0,
+    0.038356,
+    0.111858
+  ],
+  "hand_closed_ctrl_mj": [
+    0.066636,
+    0.067067,
+    0.064546,
+    0.065556,
+    1.7453,
+    0.0245,
+    0.086062
+  ],
+  "finger_spring_scales": {
+    "index": {
+      "mcp_spring_scale": 0.0197,
+      "distal_spring_scale": 2.3829,
+      "mcp_stiffness_new": 6.94,
+      "distal_stiffness_new": 9531.46
+    },
+    "middle": {
+      "mcp_spring_scale": 0.0155,
+      "distal_spring_scale": 2.5371,
+      "mcp_stiffness_new": 5.45,
+      "distal_stiffness_new": 10148.37
+    },
+    "ring": {
+      "mcp_spring_scale": 0.0396,
+      "distal_spring_scale": 2.2438,
+      "mcp_stiffness_new": 13.95,
+      "distal_stiffness_new": 8975.22
+    },
+    "pinky": {
+      "mcp_spring_scale": 0.0151,
+      "distal_spring_scale": 2.3236,
+      "mcp_stiffness_new": 5.31,
+      "distal_stiffness_new": 9294.59
+    }
+  },
+  "thumb_abd_fit": {
+    "offset_deg": 5.25,
+    "gain_deg_per_slider": 83.25,
+    "rms_deg_before": 5.35,
+    "rms_deg_after": 2.68
+  },
+  "per_digit_summary": {
+    "index": {
+      "n_samples": 4,
+      "rms_deg_before": 22.97,
+      "rms_deg_after": 2.25,
+      "dL_open_mm": 0.02,
+      "dL_closed_mm": 10.64,
+      "mean_xor_iou": 0.35
+    },
+    "middle": {
+      "n_samples": 4,
+      "rms_deg_before": 24.03,
+      "rms_deg_after": 2.63,
+      "dL_open_mm": 4.24,
+      "dL_closed_mm": 11.07,
+      "mean_xor_iou": 0.4
+    },
+    "ring": {
+      "n_samples": 4,
+      "rms_deg_before": 20.97,
+      "rms_deg_after": 3.3,
+      "dL_open_mm": 3.38,
+      "dL_closed_mm": 8.55,
+      "mean_xor_iou": 0.422
+    },
+    "pinky": {
+      "n_samples": 4,
+      "rms_deg_before": 23.02,
+      "rms_deg_after": 2.82,
+      "dL_open_mm": 3.99,
+      "dL_closed_mm": 9.56,
+      "mean_xor_iou": 0.54
+    },
+    "thumb_flex": {
+      "n_samples": 4,
+      "rms_deg_before": 20.64,
+      "rms_deg_after": 6.77,
+      "dL_open_mm": 1.99,
+      "dL_closed_mm": 10.06,
+      "verified_angles_deg": {
+        "25%": 18.6,
+        "45%": 28.5,
+        "65%": 45.9,
+        "85%": 62.5
+      }
+    }
+  },
+  "calibrated_date": "2026-12-10",
+  "session_dir": "logs/aero_hand_calib/session_v03",
+  "hysteresis_open_vs_close": {
+    "thumb_mcp_ip": {
+      "close_ma": 492.7,
+      "open_ma": 1.3,
+      "open_to_close_ratio": 0.003,
+      "close_act_deg": 110.2,
+      "open_act_deg": 111.3
+    },
+    "index": {
+      "close_ma": 561.6,
+      "open_ma": 159.9,
+      "open_to_close_ratio": 0.285,
+      "close_act_deg": 121.0,
+      "open_act_deg": 135.6
+    },
+    "middle": {
+      "close_ma": 469.3,
+      "open_ma": 101.4,
+      "open_to_close_ratio": 0.216,
+      "close_act_deg": 121.1,
+      "open_act_deg": 135.7
+    },
+    "ring": {
+      "close_ma": 569.4,
+      "open_ma": 83.2,
+      "open_to_close_ratio": 0.146,
+      "close_act_deg": 121.0,
+      "open_act_deg": 135.7
+    },
+    "pinky": {
+      "close_ma": 575.9,
+      "open_ma": 102.7,
+      "open_to_close_ratio": 0.178,
+      "close_act_deg": 121.0,
+      "open_act_deg": 135.7
+    }
+  },
+  "empty_close_curves_v03": {
+    "thumb_mcp_ip": [
+      {
+        "slider": 0.25,
+        "act_deg": 70.0,
+        "ma": 257.4
+      },
+      {
+        "slider": 0.45,
+        "act_deg": 110.2,
+        "ma": 492.7
+      },
+      {
+        "slider": 0.65,
+        "act_deg": 150.5,
+        "ma": 607.1
+      },
+      {
+        "slider": 0.85,
+        "act_deg": 191.1,
+        "ma": 661.7
+      }
+    ],
+    "index": [
+      {
+        "slider": 0.25,
+        "act_deg": 66.7,
+        "ma": 482.3
+      },
+      {
+        "slider": 0.45,
+        "act_deg": 121.0,
+        "ma": 561.6
+      },
+      {
+        "slider": 0.65,
+        "act_deg": 175.4,
+        "ma": 587.6
+      },
+      {
+        "slider": 0.85,
+        "act_deg": 229.2,
+        "ma": 947.7
+      }
+    ],
+    "middle": [
+      {
+        "slider": 0.25,
+        "act_deg": 66.6,
+        "ma": 517.4
+      },
+      {
+        "slider": 0.45,
+        "act_deg": 121.1,
+        "ma": 469.3
+      },
+      {
+        "slider": 0.65,
+        "act_deg": 175.3,
+        "ma": 644.8
+      },
+      {
+        "slider": 0.85,
+        "act_deg": 229.3,
+        "ma": 902.2
+      }
+    ],
+    "ring": [
+      {
+        "slider": 0.25,
+        "act_deg": 66.7,
+        "ma": 477.1
+      },
+      {
+        "slider": 0.45,
+        "act_deg": 121.0,
+        "ma": 569.4
+      },
+      {
+        "slider": 0.65,
+        "act_deg": 175.4,
+        "ma": 609.7
+      },
+      {
+        "slider": 0.85,
+        "act_deg": 229.2,
+        "ma": 968.5
+      }
+    ],
+    "pinky": [
+      {
+        "slider": 0.25,
+        "act_deg": 66.8,
+        "ma": 458.9
+      },
+      {
+        "slider": 0.45,
+        "act_deg": 121.0,
+        "ma": 575.9
+      },
+      {
+        "slider": 0.65,
+        "act_deg": 175.2,
+        "ma": 724.1
+      },
+      {
+        "slider": 0.85,
+        "act_deg": 229.2,
+        "ma": 976.3
+      }
+    ]
+  }
+}

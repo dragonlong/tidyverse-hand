@@ -435,6 +435,72 @@ def update_yam_mount_in_xml(
   return old_tag, new_tag
 
 
+def _find_camera_holder_transform(
+    xml_path: Path,
+    cam_name: str,
+    parent_body: str | None = None,
+) -> tuple[np.ndarray, ET.Element | None, str]:
+  """Finds `<camera name=cam_name>` in XML and returns `(T_parent_holder, cam_elem, resolved_parent)`.
+
+  Walks nested `<body>` elements starting from `parent_body` (or `base_link` / direct parent if None)
+  using zero-joint body `pos`/`quat` so cameras mounted on kinematic sub-chains (e.g., DragonBot V0.3
+  `base_link -> head_pan_link -> head_tilt_link -> head_cam`) compose cleanly into `parent_body`.
+  """
+  root = ET.parse(xml_path).getroot()
+  worldbody = root.find("worldbody")
+  if worldbody is None:
+    return np.eye(4, dtype=np.float64), None, parent_body or "base_link"
+
+  def _body_tf(body: ET.Element) -> np.ndarray:
+    pos = np.fromstring(body.attrib.get("pos", "0 0 0"), sep=" ", dtype=np.float64)
+    quat = np.fromstring(body.attrib.get("quat", "1 0 0 0"), sep=" ", dtype=np.float64)
+    return se3_from_pos_quat(pos, quat)
+
+  def _search_under(body: ET.Element, T_acc: np.ndarray) -> tuple[np.ndarray, ET.Element] | None:
+    for cam in body.findall("camera"):
+      if cam.attrib.get("name") == cam_name:
+        return T_acc, cam
+    for child in body.findall("body"):
+      res = _search_under(child, T_acc @ _body_tf(child))
+      if res is not None:
+        return res
+    return None
+
+  if parent_body is not None:
+    for body in worldbody.iter("body"):
+      if body.attrib.get("name") == parent_body:
+        res = _search_under(body, np.eye(4, dtype=np.float64))
+        if res is not None:
+          return res[0], res[1], parent_body
+        return np.eye(4, dtype=np.float64), None, parent_body
+
+  # Default parent inference: link_6 for wrist_cam, else base_link
+  default_parent = "link_6" if cam_name == "wrist_cam" else "base_link"
+  for body in worldbody.iter("body"):
+    if body.attrib.get("name") == default_parent:
+      res = _search_under(body, np.eye(4, dtype=np.float64))
+      if res is not None:
+        return res[0], res[1], default_parent
+  return np.eye(4, dtype=np.float64), None, default_parent
+
+
+def get_camera_pose_in_parent_xml(
+    xml_path: Path,
+    cam_name: str,
+    parent_body: str | None = None,
+) -> tuple[np.ndarray, float, str] | None:
+  """Returns `(T_parent_cam_mj, fovy_deg, parent_body)` composing nested bodies at zero joint angles."""
+  T_parent_holder, cam_elem, resolved_parent = _find_camera_holder_transform(
+      xml_path, cam_name, parent_body=parent_body
+  )
+  if cam_elem is None:
+    return None
+  pos = np.fromstring(cam_elem.attrib.get("pos", "0 0 0"), sep=" ", dtype=np.float64)
+  quat = np.fromstring(cam_elem.attrib.get("quat", "1 0 0 0"), sep=" ", dtype=np.float64)
+  fovy = float(cam_elem.attrib.get("fovy", "0"))
+  return T_parent_holder @ se3_from_pos_quat(pos, quat), fovy, resolved_parent
+
+
 def update_camera_in_xml(
     cam_name: str,
     parent_body: str,
@@ -443,10 +509,23 @@ def update_camera_in_xml(
     resolution: tuple[int, int],
     xml_path: Path = DRAGONBOT_XML,
 ) -> tuple[str, str]:
-  """Updates or inserts a `<camera name="...">` in `dragonbot.xml` from OpenCV extrinsics."""
+  """Updates or inserts a `<camera name="...">` in `dragonbot*.xml` from OpenCV extrinsics.
+
+  Automatically handles cameras nested inside kinematic sub-bodies under `parent_body`
+  (e.g. `base_link -> head_pan_link -> head_tilt_link -> head_cam` in `dragonbot_v03.xml`)
+  by expressing the camera tag in its immediate enclosing body frame at zero joint angles.
+  """
   text = xml_path.read_text(encoding="utf-8")
-  T_mj = cv_cam_to_mj_cam(T_parent_cam_cv)
-  pos, quat = se3_to_pos_quat(T_mj)
+  T_mj_in_parent = cv_cam_to_mj_cam(T_parent_cam_cv)
+  T_parent_holder, cam_elem, _ = _find_camera_holder_transform(
+      xml_path, cam_name, parent_body=parent_body
+  )
+  T_mj_local = (
+      se3_inv(T_parent_holder) @ T_mj_in_parent
+      if cam_elem is not None
+      else T_mj_in_parent
+  )
+  pos, quat = se3_to_pos_quat(T_mj_local)
   w, h = int(resolution[0]), int(resolution[1])
 
   new_tag = (

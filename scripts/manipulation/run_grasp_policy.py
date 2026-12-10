@@ -130,6 +130,8 @@ def _run_sim(args: argparse.Namespace, policy: GraspPolicy) -> int:
         robot_version=args.robot,
         head_mode=args.head_mode,
         shelf_pair_mode=True,
+        shelf_asset=args.shelf_asset,
+        shelf_tier=args.shelf_tier,
         record_video_path=vid_path,
     )
     try:
@@ -142,6 +144,8 @@ def _run_sim(args: argparse.Namespace, policy: GraspPolicy) -> int:
           "robot_version": args.robot,
           "head_mode": args.head_mode,
           "task_mode": "shelf_pair",
+          "shelf_asset": env.shelf_asset,
+          "shelf_tier": env.shelf_tier,
       }
       policy.reset(obs.task_instruction, env_info)
       status = "running"
@@ -160,9 +164,9 @@ def _run_sim(args: argparse.Namespace, policy: GraspPolicy) -> int:
     status_str = "PASS" if rep_sh.overall_pass else "FAIL"
     print(
         f"\n[SIM SHELF-PAIR {status_str}] {args.robot}/{args.head_mode} | {args.regime} | {args.object}:{args.state} (seed={args.seed}) "
-        f"| policy={policy.name} | G1={int(rep_sh.g1_safety)} G2={int(rep_sh.g2_clean_approach)} "
+        f"| shelf={env.shelf_asset}:L{env.shelf_tier} | policy={policy.name} | G1={int(rep_sh.g1_safety)} G2={int(rep_sh.g2_clean_approach)} "
         f"G3={int(rep_sh.g3_grasp_lift)} G4_shelf={int(rep_sh.g4_shelf_pair_align)} G5={int(rep_sh.g5_electrical)} "
-        f"| z={rep_sh.final_lowest_z_m*100:.1f}cm dx={rep_sh.pair_lateral_dx_cm:.1f}cm dy={rep_sh.pair_depth_dy_cm:.1f}cm "
+        f"| rack_hits={rep_sh.rack_collision_steps} | z={rep_sh.final_lowest_z_m*100:.1f}cm dx={rep_sh.pair_lateral_dx_cm:.1f}cm dy={rep_sh.pair_depth_dy_cm:.1f}cm "
         f"yaw={rep_sh.pair_yaw_err_deg:.1f}deg"
     )
     if vid_path is not None:
@@ -276,6 +280,8 @@ def main() -> int:
   p.add_argument("--vlm-bridge-dir", type=Path, default=None, help="Bridge directory for --vlm subagent")
   p.add_argument("--gemini-model", type=str, default="gemini-2.5-flash", help="Gemini model ID (e.g. gemini-2.5-flash or gemini-robotics-er-1.5-preview)")
   p.add_argument("--shelf-pair", action="store_true", help="Run floor-to-multi-layer-shelf shoe-pair arrangement subtask")
+  p.add_argument("--shelf-asset", choices=["auto", "synthetic", "real"], default="auto", help="Shelf asset: auto (real for real_* shoes), synthetic, or real (shoe_shelf_mujoco)")
+  p.add_argument("--shelf-tier", type=int, default=2, choices=[1, 2, 3, 4], help="Target shelf tier (default 2 = Layer 2)")
   p.add_argument("--weights", type=Path, default=None, help="Optional residual policy weights (.npz)")
   p.add_argument("--regime", choices=["bare_1500", "bare_2300", "silicone_1500", "silicone_2300"], default="silicone_2300")
   p.add_argument("--object", default="bottle_520g")

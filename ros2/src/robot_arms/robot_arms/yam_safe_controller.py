@@ -83,19 +83,48 @@ def ensure_can_up(iface: str, bitrate: int = 1_000_000) -> None:
   subprocess.run(["sudo", "ip", "link", "set", iface, "up"], check=True)
 
 
-def _try_load_collision_guard(enable: bool):
+def _find_repo_root() -> Path:
+  """Locates tidyverse-hand repo root whether running from src/ or colcon install/."""
+  here = Path(__file__).resolve()
+  for parent in here.parents:
+    if (parent / "simulation" / "dragonbot_digital_twin").is_dir():
+      return parent
+  fallback = Path.home() / "tetheria" / "tidyverse-hand"
+  if (fallback / "simulation" / "dragonbot_digital_twin").is_dir():
+    return fallback
+  return here.parents[4]
+
+
+def _try_load_collision_guard(enable: bool, robot_xml: str = "", floor_clearance_m: float = 0.008):
   """Optionally loads DragonbotCollisionGuard if mujoco is installed on the host."""
   if not enable:
-    return None
+    return None, "", "disabled"
   try:
-    repo_root = Path(__file__).resolve().parents[4]
+    repo_root = _find_repo_root()
     twin_dir = repo_root / "simulation" / "dragonbot_digital_twin"
     if twin_dir.exists() and str(twin_dir) not in sys.path:
       sys.path.insert(0, str(twin_dir))
     from collision_guard import DragonbotCollisionGuard
-    return DragonbotCollisionGuard()
-  except Exception:
-    return None
+
+    xml_path: Optional[Path] = None
+    if robot_xml:
+      cand = Path(robot_xml)
+      if cand.is_absolute():
+        xml_path = cand
+      elif cand.exists():
+        xml_path = cand.resolve()
+      else:
+        xml_path = repo_root / cand
+    if xml_path is None or not xml_path.exists():
+      v03 = repo_root / "simulation" / "dragonbot" / "dragonbot_v03.xml"
+      xml_path = v03 if v03.exists() else (repo_root / "simulation" / "dragonbot" / "dragonbot.xml")
+    return (
+        DragonbotCollisionGuard(xml_path=xml_path, floor_clearance_m=float(floor_clearance_m)),
+        str(xml_path),
+        "",
+    )
+  except Exception as exc:
+    return None, "", str(exc)
 
 
 class YamSafeController(Node):
@@ -115,6 +144,10 @@ class YamSafeController(Node):
     self.declare_parameter("max_cmd_step_rad", 0.35)     # reject sudden huge jumps if > 0.35 rad
     self.declare_parameter("cmd_timeout_s", 0.5)         # hold last pos if cmd stream pauses
     self.declare_parameter("enable_self_collision", True)
+    self.declare_parameter("robot_xml", "simulation/dragonbot/dragonbot_v03.xml")
+    self.declare_parameter("floor_clearance_m", 0.008)
+    self.declare_parameter("i_trim_ki", 0.60)            # slow outer-loop I-trim (1/s) to cancel PD gravity lag
+    self.declare_parameter("i_trim_max_rad", 0.08)       # strict safety clamp on I-trim (rad)
     self.declare_parameter("cmd_topic", "/yam/joint_cmd")
     self.declare_parameter("state_topic", "/yam/joint_states")
     self.declare_parameter("mode_topic", "/yam/mode_cmd")
@@ -130,17 +163,26 @@ class YamSafeController(Node):
     self.max_cmd_step_rad = float(self.get_parameter("max_cmd_step_rad").value)
     self.cmd_timeout_s = float(self.get_parameter("cmd_timeout_s").value)
     enable_sc = bool(self.get_parameter("enable_self_collision").value)
+    robot_xml = str(self.get_parameter("robot_xml").value)
+    floor_clearance_m = float(np.clip(self.get_parameter("floor_clearance_m").value, 0.005, 0.050))
+    self.i_trim_ki = float(np.clip(self.get_parameter("i_trim_ki").value, 0.0, 1.2))
+    self.i_trim_max_rad = float(np.clip(self.get_parameter("i_trim_max_rad").value, 0.0, 0.10))
 
     cmd_topic = str(self.get_parameter("cmd_topic").value)
     state_topic = str(self.get_parameter("state_topic").value)
     mode_topic = str(self.get_parameter("mode_topic").value)
 
-    self._guard = _try_load_collision_guard(enable_sc)
+    self._guard, loaded_xml, guard_err = _try_load_collision_guard(
+        enable_sc, robot_xml=robot_xml, floor_clearance_m=floor_clearance_m
+    )
     if self._guard is not None:
-      self.get_logger().info("On-device MuJoCo 3D self-collision guard ENABLED.")
+      self.get_logger().info(
+          f"On-device MuJoCo 3D self-collision guard ENABLED ({loaded_xml}, "
+          f"floor_clearance={floor_clearance_m*1000:.1f}mm)."
+      )
     else:
       self.get_logger().info(
-          "On-device MuJoCo guard unavailable/disabled; enforcing joint limits + speed limits "
+          f"On-device MuJoCo guard unavailable/disabled ({guard_err}); enforcing joint limits + speed limits "
           "(MacBook Digital Twin enforces full 3D self-collision)."
       )
 
@@ -170,6 +212,7 @@ class YamSafeController(Node):
     self._q_actual = q0.copy()
     self._q_cmd = q0.copy()
     self._q_target = q0.copy()
+    self._q_i_trim = np.zeros(6, dtype=np.float64)
     self._last_cmd_ts = 0.0
     self._mode = "hold"  # "track" | "hold" | "park" | "estop"
     self._park_start_q = q0.copy()
@@ -247,10 +290,12 @@ class YamSafeController(Node):
         self._mode = "estop"
         self._q_target = self._q_actual.copy()
         self._q_cmd = self._q_actual.copy()
+        self._q_i_trim[:] = 0.0
         self.get_logger().warn("YAM E-STOP received: freezing at current pose.")
       elif cmd == "hold":
         self._mode = "hold"
         self._q_target = self._q_actual.copy()
+        self._q_i_trim[:] = 0.0
         self.get_logger().info("YAM mode -> HOLD.")
       elif cmd == "park":
         self._start_park_locked()
@@ -308,8 +353,25 @@ class YamSafeController(Node):
 
       self._q_cmd = q_next
       if self._arm is not None:
+        # Strictly bounded outer-loop I-trim removes ~0.04-0.07 rad DM4340 PD gravity droop
+        # under Aero Hand + D435 payload while staying inside joint limits and CollisionGuard.
+        if self._mode == "track" and self.i_trim_ki > 0.0 and self.i_trim_max_rad > 0.0:
+          err = self._q_cmd - self._q_actual
+          err = np.where(np.abs(err) > 0.004, err, 0.0)
+          cand_trim = np.clip(
+              self._q_i_trim + self.i_trim_ki * err * dt,
+              -self.i_trim_max_rad,
+              self.i_trim_max_rad,
+          )
+          q_send_cand = np.clip(self._q_cmd + cand_trim, YAM_JOINT_LOW, YAM_JOINT_HIGH)
+          if self._guard is None or self._guard.check_pose(q_send_cand).safe:
+            self._q_i_trim = cand_trim
+          q_send = np.clip(self._q_cmd + self._q_i_trim, YAM_JOINT_LOW, YAM_JOINT_HIGH)
+        else:
+          self._q_i_trim *= 0.90
+          q_send = np.clip(self._q_cmd + self._q_i_trim, YAM_JOINT_LOW, YAM_JOINT_HIGH)
         try:
-          self._arm.command_joint_pos(self._q_cmd.tolist())
+          self._arm.command_joint_pos(q_send.tolist())
         except Exception as exc:
           self.get_logger().error(f"Failed commanding YAM: {exc}", throttle_duration_sec=1.0)
       else:

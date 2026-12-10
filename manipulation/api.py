@@ -26,6 +26,21 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DRAGONBOT_XML = REPO_ROOT / "simulation" / "dragonbot" / "dragonbot.xml"
 DRAGONBOT_V03_XML = REPO_ROOT / "simulation" / "dragonbot" / "dragonbot_v03.xml"
 EMPTY_SWEEP_JSON = REPO_ROOT / "logs" / "tier0" / "hand_calib" / "hand_sweep_empty_v2.json"
+AERO_HAND_CALIB_JSON = REPO_ROOT / "config" / "aero_hand_calib.json"
+_CACHED_HAND_CALIB: Optional[dict[str, Any]] = None
+
+
+def load_aero_hand_calib(json_path: Path = AERO_HAND_CALIB_JSON) -> Optional[dict[str, Any]]:
+  """Loads calibrated Aero Hand tendon/spring & hysteresis JSON if present."""
+  global _CACHED_HAND_CALIB
+  if _CACHED_HAND_CALIB is not None and json_path == AERO_HAND_CALIB_JSON:
+    return _CACHED_HAND_CALIB
+  if not json_path.exists():
+    return None
+  data = json.loads(json_path.read_text(encoding="utf-8"))
+  if json_path == AERO_HAND_CALIB_JSON:
+    _CACHED_HAND_CALIB = data
+  return data
 
 RobotVersion = Literal["v02", "v03"]
 HeadMode = Literal["fixed_down", "active"]
@@ -337,22 +352,41 @@ HAND_OPEN_16 = sliders_to_hand_q16(HAND_OPEN_SLIDERS)
 
 @dataclass
 class EmptyCurrentModel:
-  """Monotonic piecewise-linear return-spring baseline I_empty(act_deg) per actuator."""
+  """Monotonic piecewise-linear return-spring baseline I_empty(act_deg, dir) per actuator.
+
+  Supports directional tendon-friction hysteresis (`direction="close"` vs `"open"`),
+  calibrated 2026-12-10 on DragonBot V0.3 (`config/aero_hand_calib.json`), where opening
+  steady-state holding currents drop 3.5-6.8x due to capstan/pulley friction.
+  """
 
   act_knots_deg: list[np.ndarray]
   ma_knots: list[np.ndarray]
+  open_to_close_ratio: np.ndarray = field(
+      default_factory=lambda: np.array([1.0, 1.0, 0.15, 0.285, 0.216, 0.146, 0.178], dtype=np.float64)
+  )
 
-  def predict_empty_ma(self, actuations_deg: np.ndarray) -> np.ndarray:
+  def predict_empty_ma(
+      self,
+      actuations_deg: np.ndarray,
+      direction: Literal["close", "open"] = "close",
+  ) -> np.ndarray:
     act = np.asarray(actuations_deg, dtype=np.float64).reshape(7)
     out = np.zeros(7, dtype=np.float64)
     for i in range(7):
       out[i] = float(np.interp(act[i], self.act_knots_deg[i], self.ma_knots[i]))
+    if direction == "open":
+      out = out * self.open_to_close_ratio
     return out
 
-  def net_contact_ma(self, currents_ma: np.ndarray, actuations_deg: np.ndarray) -> np.ndarray:
-    """Returns estimated net contact current max(0, |I_meas| - I_empty(act)) in mA."""
+  def net_contact_ma(
+      self,
+      currents_ma: np.ndarray,
+      actuations_deg: np.ndarray,
+      direction: Literal["close", "open"] = "close",
+  ) -> np.ndarray:
+    """Returns estimated net contact current max(0, |I_meas| - I_empty(act, dir)) in mA."""
     cur = np.abs(np.asarray(currents_ma, dtype=np.float64).reshape(7))
-    empty = self.predict_empty_ma(actuations_deg)
+    empty = self.predict_empty_ma(actuations_deg, direction=direction)
     return np.maximum(0.0, cur - empty)
 
 
@@ -429,7 +463,14 @@ def load_empty_current_model(json_path: Path = EMPTY_SWEEP_JSON) -> EmptyCurrent
           gy.append(gy[-1] + slope * (280.0 - gx[-1]))
         knots_x.append(np.asarray(gx, dtype=np.float64))
         knots_y.append(np.asarray(gy, dtype=np.float64))
-    model = EmptyCurrentModel(act_knots_deg=knots_x, ma_knots=knots_y)
+    hyst_ratios = np.array([1.0, 1.0, 0.15, 0.285, 0.216, 0.146, 0.178], dtype=np.float64)
+    hand_cal = load_aero_hand_calib()
+    if hand_cal and isinstance(hand_cal.get("hysteresis_open_vs_close"), dict):
+      hm = hand_cal["hysteresis_open_vs_close"]
+      for idx_h, key_h in [(2, "thumb_mcp_ip"), (3, "index"), (4, "middle"), (5, "ring"), (6, "pinky")]:
+        if key_h in hm and "open_to_close_ratio" in hm[key_h]:
+          hyst_ratios[idx_h] = max(0.05, float(hm[key_h]["open_to_close_ratio"]))
+    model = EmptyCurrentModel(act_knots_deg=knots_x, ma_knots=knots_y, open_to_close_ratio=hyst_ratios)
   else:
     model = EmptyCurrentModel(act_knots_deg=default_knots_x, ma_knots=default_knots_y)
 

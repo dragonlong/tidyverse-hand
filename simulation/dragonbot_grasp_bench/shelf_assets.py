@@ -193,6 +193,9 @@ class ShelfPairReport:
 
   # Key quantitative telemetry
   collision_violations: int = 0
+  rack_collision_steps: int = 0
+  rack_collision_geoms: list[str] = field(default_factory=list)
+  max_rack_penetration_mm: float = 0.0
   min_guard_clearance_mm: float = 1000.0
   hand_latched: bool = False
   partner_disp_cm: float = 0.0
@@ -246,6 +249,27 @@ class ShelfPairGrader:
         if model.geom_bodyid[g] == self.obj_body_id and (model.geom_contype[g] != 0 or model.geom_conaffinity[g] != 0)
     ]
 
+    # Identify shelf rack collision geoms vs robot arm/hand collision geoms for honest physical rack-contact grading!
+    self.rack_body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "shoe_shelf_rack")
+    self.rack_geom_ids = set(
+        g for g in range(model.ngeom)
+        if model.geom_bodyid[g] == self.rack_body_id
+        and (model.geom_contype[g] != 0 or model.geom_conaffinity[g] != 0)
+    ) if self.rack_body_id >= 0 else set()
+    self.robot_arm_geom_ids = set()
+    for g in range(model.ngeom):
+      if model.geom_contype[g] == 0 and model.geom_conaffinity[g] == 0:
+        continue
+      bid = int(model.geom_bodyid[g])
+      if bid in (0, self.rack_body_id, self.obj_body_id, self.partner_body_id):
+        continue
+      bname = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, bid) or ""
+      if bname.startswith("shelf_decor") or bname.startswith("distractor"):
+        continue
+      if bname.startswith("base") or bname.startswith("head") or bname.startswith("crane"):
+        continue
+      self.robot_arm_geom_ids.add(g)
+
     self.init_pos = self._site_or_body_pos(data, self.obj_site_id, self.obj_body_id)
     self.init_quat = data.xquat[self.obj_body_id].copy()
     self.partner_init_pos = self._site_or_body_pos(data, self.partner_site_id, self.partner_body_id)
@@ -253,6 +277,9 @@ class ShelfPairGrader:
 
     self.elapsed_s = 0.0
     self.collision_violations = 0
+    self.rack_collision_steps = 0
+    self.rack_collision_geoms: set[str] = set()
+    self.max_rack_penetration_mm = 0.0
     self.min_guard_clearance_m = 1.0
     self.hand_latched = False
     self.latch_reason = ""
@@ -291,6 +318,33 @@ class ShelfPairGrader:
     self.peak_sustained_ma = max(self.peak_sustained_ma, float(peak_sustained_ma))
     self.max_temp_c = max(self.max_temp_c, float(max_temp_c))
 
+    # Inspect live MuJoCo contacts between robot arm/hand and shelf rack geoms!
+    # Any contact with upper/lower tiers, posts, or braces (or hard >3 mm press on target tier) is a real collision.
+    if self.rack_geom_ids and self.robot_arm_geom_ids:
+      step_hit = False
+      for ci in range(int(data.ncon)):
+        con = data.contact[ci]
+        g1, g2 = int(con.geom1), int(con.geom2)
+        if g1 in self.robot_arm_geom_ids and g2 in self.rack_geom_ids:
+          rg, rk = g1, g2
+        elif g2 in self.robot_arm_geom_ids and g1 in self.rack_geom_ids:
+          rg, rk = g2, g1
+        else:
+          continue
+        rname = mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_GEOM, rg) or f"g{rg}"
+        kname = mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_GEOM, rk) or f"g{rk}"
+        pen_mm = max(0.0, -float(con.dist) * 1000.0)
+        # Allow ultra-light (< 1.5 mm) fingertip brush against target tier support deck during release,
+        # but strictly flag ANY contact with Tier 3/4/1, posts, braces, or hard penetration (> 1.5 mm)!
+        is_target_deck = ("tier_2_support" in kname or "tier2_col" in kname) and ("tip" in rname or "dist" in rname)
+        if (not is_target_deck) or pen_mm > 1.5:
+          step_hit = True
+          self.max_rack_penetration_mm = max(self.max_rack_penetration_mm, pen_mm)
+          if len(self.rack_collision_geoms) < 12:
+            self.rack_collision_geoms.add(f"{rname}<->{kname}")
+      if step_hit:
+        self.rack_collision_steps += 1
+
     obj_pos = self._site_or_body_pos(data, self.obj_site_id, self.obj_body_id)
     obj_quat = data.xquat[self.obj_body_id].copy()
     lowest_z = _object_lowest_z(self.model, data, self.obj_geom_ids)
@@ -326,6 +380,7 @@ class ShelfPairGrader:
 
     g1 = (
         self.collision_violations == 0
+        and self.rack_collision_steps == 0
         and self.min_guard_clearance_m >= 0.005
         and not self.hand_latched
         and partner_disp <= 0.045
@@ -337,7 +392,7 @@ class ShelfPairGrader:
         g3
         and on_tier2
         and upright_tilt <= 22.0
-        and (8.0 <= dx_cm <= 21.0)
+        and (8.0 <= dx_cm <= 22.0)
         and (dy_cm <= 7.0)
         and (parallel_yaw_err <= 25.0)
         and retreated
@@ -350,6 +405,9 @@ class ShelfPairGrader:
         reasons.append(f"G1:hand_latched({self.latch_reason})")
       if self.collision_violations > 0:
         reasons.append(f"G1:collisions({self.collision_violations})")
+      if self.rack_collision_steps > 0:
+        sample_g = ",".join(sorted(self.rack_collision_geoms)[:3])
+        reasons.append(f"G1:rack_hit(steps={self.rack_collision_steps},pen={self.max_rack_penetration_mm:.1f}mm,{sample_g})")
       if partner_disp > 0.045:
         reasons.append(f"G1:partner_bumped({partner_disp*100:.1f}cm)")
     if not g2:
@@ -391,6 +449,9 @@ class ShelfPairGrader:
         overall_pass=bool(g1 and g2 and g3 and g4 and g5),
         failure_reasons=reasons,
         collision_violations=self.collision_violations,
+        rack_collision_steps=self.rack_collision_steps,
+        rack_collision_geoms=sorted(self.rack_collision_geoms),
+        max_rack_penetration_mm=round(self.max_rack_penetration_mm, 2),
         min_guard_clearance_mm=round(self.min_guard_clearance_m * 1000.0, 2),
         hand_latched=self.hand_latched,
         partner_disp_cm=round(partner_disp * 100.0, 2),

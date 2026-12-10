@@ -165,6 +165,9 @@ class AgenticGraspPolicy:
     self._pending_bump_nudge: bool = False
     self._shelf_pair_mode: bool = False
     self._shelf_partner: Optional[ShelfPartnerTarget] = None
+    self._pre_shelf_partner: Optional[ShelfPartnerTarget] = None
+    self._shelf_peek_ticks: int = 0
+    self._shelf_peek_captured: bool = False
     self._shelf_scan_ticks: int = 0
     self._shelf_scan_captured: bool = False
     self._shelf_in_hand_obs: Optional[Observation] = None
@@ -347,9 +350,9 @@ class AgenticGraspPolicy:
             q_approach=q_hov,
             hand_pre_sliders=self._planner._s_pre,
             head_target_pt=self._head_target_pt,
-            app_tol=0.065,
+            app_tol=0.095,
             check_cams=("wrist_cam", "head_cam", "base_cam"),
-            timeout_s=4.5,
+            timeout_s=4.0,
         )
         return
 
@@ -409,6 +412,56 @@ class AgenticGraspPolicy:
         timeout_s=2.4,
     )
 
+  def _check_shelf_bay_clearance(
+      self,
+      q_waypoints: list[tuple[np.ndarray, np.ndarray]],
+      shelf_z: float,
+      bay_clear_h: float,
+      front_y: float,
+  ) -> bool:
+    """Strictly camera-derived bay-ceiling & deck clearance check (zero oracle rack model!).
+
+    Ensures no arm/wrist/hand collision geom enters `y > front_y - 0.015` above the
+    measured upper shelf ceiling `tier3_z = shelf_z + bay_clear_h` or below `shelf_z`.
+    """
+    import mujoco as _mj
+
+    m = self._planner._guard.model
+    d = _mj.MjData(m)
+    tier3_z = float(shelf_z) + float(bay_clear_h)
+    arm_gids = []
+    for g in range(m.ngeom):
+      if m.geom_contype[g] == 0 and m.geom_conaffinity[g] == 0:
+        continue
+      bn = _mj.mj_id2name(m, _mj.mjtObj.mjOBJ_BODY, int(m.geom_bodyid[g])) or ""
+      if bn.startswith(("base", "head", "crane")) or bn == "world":
+        continue
+      arm_gids.append((g, float(m.geom_rbound[g])))
+
+    for idx in range(len(q_waypoints) - 1):
+      qa, qha = q_waypoints[idx]
+      qb, qhb = q_waypoints[idx + 1]
+      for alpha in (0.0, 0.35, 0.70, 1.0):
+        q = (1.0 - alpha) * qa + alpha * qb
+        qh = (1.0 - alpha) * qha + alpha * qhb
+        d.qpos[:] = 0.0
+        d.qpos[3:9] = q
+        d.qpos[9:25] = qh
+        _mj.mj_forward(m, d)
+        for g, rad in arm_gids:
+          gp = d.geom_xpos[g]
+          gn = _mj.mj_id2name(m, _mj.mjtObj.mjOBJ_GEOM, g) or ""
+          # Actual physical thickness: slender fingertips/palm capsules (~8-9 mm), wrist/arm links (~15 mm)
+          is_finger_or_palm = any(k in gn for k in ("hand_", "thumb", "index", "middle", "ring", "pinky", "palm"))
+          eff_r = min(rad, 0.011 if is_finger_or_palm else 0.016)
+          if gp[1] + eff_r > front_y - 0.008:
+            # Must stay strictly below Tier-3 front rod (6 mm margin) & above Tier-2 deck!
+            if gp[2] + eff_r > tier3_z - 0.006:
+              return False
+            if gp[2] - eff_r < shelf_z - 0.002:
+              return False
+    return True
+
   def _plan_shelf_placement_chain(
       self,
       target: ShelfPartnerTarget,
@@ -417,9 +470,13 @@ class AgenticGraspPolicy:
   ) -> Optional[dict[str, np.ndarray]]:
     """Computes collision-guarded multi-layer shelf entry & partner-aligned placement waypoints.
 
-    Uses closed-loop camera-measured in-hand shoe pose (`in_hand`) when available to cancel any
-    15-35 deg in-hand twist & sole drop offset from compliant 5-finger grasping, falling back to
-    the pre-grasp rigid transform if the shoe was occluded.
+    Automatically adapts between:
+      - **Tight-Bay Horizontal Slide-In (`bay_clear_h_m < 0.24 m`, e.g. real 17 cm 4-tier rack):**
+        Aligns shoe toe-in OUTSIDE the shelf (`y = front_y - 0.16`) at low horizontal wrist pitch
+        (`3-10 deg`), slides horizontally into Layer 2 staying strictly below Tier 3, releases wide,
+        lifts `+2.6 cm` inside bay headroom, and backs straight out `-Y` with 0 rack hits!
+      - **Open-Headroom Top-Entry (`bay_clear_h_m >= 0.24 m`, synthetic stepped 3-layer rack):**
+        Original verified top-entry & vertical collar exit chain.
     """
     from manipulation.policies.strategy_policy import _IK_SEEDS
     from manipulation.agentic.skills import _fk_grasp_site
@@ -432,9 +489,6 @@ class AgenticGraspPolicy:
     grp_pick = np.asarray(meta.get("grasp_pt", [self._perc.center_xy[0], self._perc.center_xy[1], 0.072]), dtype=np.float64)
 
     if in_hand is not None:
-      # Exact live FK hand yaw at `q_cur`: R_cur @ R_PALM_DOWN.T = Rz(yaw) @ Ry(pitch) @ Rx(0)
-      # Use camera-measured live shoe yaw to cancel 15-35 deg compliant in-hand twist while
-      # preserving exact pre-grasp XY/Z sole geometry (since overhead head_cam only sees the shoe top!)
       _, R_cur = _fk_grasp_site(self._planner._guard.model, q_cur)
       M_cur = R_cur @ R_PALM_DOWN.T
       yaw_hand_ref = math.atan2(float(-M_cur[0, 1]), float(M_cur[1, 1]))
@@ -443,7 +497,6 @@ class AgenticGraspPolicy:
       yaw_hand_ref = yaw_hand_pick
       yaw_shoe_ref = yaw_shoe_pick
 
-    # Rigid offset of grasp_site in shoe body frame (measured cleanly at pickup before overhead occlusion)
     off_xy_world = grp_pick[:2] - self._perc.center_xy[:2]
     z_grasp_rel = float(grp_pick[2])
     cp, sp = math.cos(-yaw_shoe_pick), math.sin(-yaw_shoe_pick)
@@ -452,91 +505,193 @@ class AgenticGraspPolicy:
         sp * off_xy_world[0] + cp * off_xy_world[1],
     ], dtype=np.float64)
 
-    # Try exact toe-to-toe match (`slot_yaw_rad`) first, then parallel 180-deg flip fallback
     yaw_rel = (yaw_shoe_ref - yaw_hand_ref + math.pi) % (2.0 * math.pi) - math.pi
     slot_x, slot_y = float(target.slot_xy[0]), float(target.slot_xy[1])
     shelf_z = float(target.shelf_z_m)
+    bay_h = float(getattr(target, "bay_clear_h_m", 0.32))
+    front_y = float(getattr(target, "shelf_front_y_m", 0.36))
+    tight_bay = bay_h < 0.24
 
-    for flip in (0.0, math.pi):
-      des_shoe_yaw = (target.slot_yaw_rad + flip + math.pi) % (2.0 * math.pi) - math.pi
-      des_hand_yaw_rad = (des_shoe_yaw - yaw_rel + math.pi) % (2.0 * math.pi) - math.pi
-      des_hand_yaw_deg = math.degrees(des_hand_yaw_rad)
-      c_s, s_s = math.cos(des_shoe_yaw), math.sin(des_shoe_yaw)
-      off_place = np.array([
-          c_s * off_local[0] - s_s * off_local[1],
-          s_s * off_local[0] + c_s * off_local[1],
-      ], dtype=np.float64)
+    # In tight-bay real rack mode, prefer whichever parallel flip (0=toe-in or pi=heel-in) places
+    # des_hand_yaw closest to the +84 deg collision-free Layer-2 insertion cone (+15..+33 mm clearance)!
+    flips_ordered = [0.0, math.pi]
+    if tight_bay:
+      def _cone_err(fl: float) -> float:
+        ds = (target.slot_yaw_rad + fl + math.pi) % (2.0 * math.pi) - math.pi
+        dh = math.degrees((ds - yaw_rel + math.pi) % (2.0 * math.pi) - math.pi)
+        return abs(dh - 84.0)
+      flips_ordered.sort(key=_cone_err)
 
-      wx = float(np.clip(slot_x + off_place[0], 0.25, 0.62))
-      # Keep placed shoe comfortably centered on Layer 2 plank (away from front lip y=0.36 & rear backstop y=0.63)
-      wy = float(np.clip(min(slot_y, 0.478) + off_place[1], 0.440, 0.498))
-      wz = shelf_z + max(0.068, z_grasp_rel) + 0.002
+    yaw_nudges = (0.0, 8.0, -8.0, 16.0, -16.0, 24.0, -24.0) if tight_bay else (0.0,)
 
-      for pitch_d in (32.0, 26.0, 38.0, 20.0):
-        R_plc = hand_target_rot("top_down", yaw_deg=des_hand_yaw_deg, pitch_deg=pitch_d, roll_deg=0.0)
-        R_ent = hand_target_rot("top_down", yaw_deg=des_hand_yaw_deg, pitch_deg=max(16.0, pitch_d - 8.0), roll_deg=0.0)
-        p_pre = np.array([wx, 0.23, wz + 0.110], dtype=np.float64)
-        p_abv = np.array([wx, wy, wz + 0.075], dtype=np.float64)
-        p_plc = np.array([wx, wy, wz], dtype=np.float64)
-        # Lift straight UP +10.5 cm with constant wrist pitch (R_plc) so thumb exits collar vertically!
-        p_clr = np.array([wx, wy, wz + 0.105], dtype=np.float64)
-        p_bak = np.array([wx, 0.23, wz + 0.105], dtype=np.float64)
-
-        j1_hint = math.atan2(wy, max(wx - 0.12, 0.15))
-        seed_sh = np.array([j1_hint, 1.45, 1.35, 0.15, 0.0, 0.0], dtype=np.float64)
-        seeds = [seed_sh, q_cur] + _IK_SEEDS[:5]
-
-        q_pre, pe1, re1, _ = solve_yam_ik_guarded(
-            self._planner._guard.model, self._planner._guard, p_pre, R_ent, seeds,
-            pos_tol=4e-3, rot_tol=8e-2, q_hand=self._planner._qhand_closed,
-        )
-        if q_pre is None or pe1 > 0.020 or re1 > 0.22:
+    for flip in flips_ordered:
+      for yn_deg in yaw_nudges:
+        des_shoe_yaw = (target.slot_yaw_rad + flip + math.radians(yn_deg) + math.pi) % (2.0 * math.pi) - math.pi
+        des_hand_yaw_rad = (des_shoe_yaw - yaw_rel + math.pi) % (2.0 * math.pi) - math.pi
+        des_hand_yaw_deg = math.degrees(des_hand_yaw_rad)
+        if tight_bay and not (52.0 <= des_hand_yaw_deg <= 116.0):
           continue
-        q_abv, pe2, re2, _ = solve_yam_ik_guarded(
-            self._planner._guard.model, self._planner._guard, p_abv, R_ent, [q_pre] + seeds,
-            pos_tol=4e-3, rot_tol=8e-2, q_hand=self._planner._qhand_closed,
-        )
-        if q_abv is None or pe2 > 0.020 or re2 > 0.22:
-          continue
-        q_plc, pe3, re3, _ = solve_yam_ik_guarded(
-            self._planner._guard.model, self._planner._guard, p_plc, R_plc, [q_abv, q_pre],
-            pos_tol=4e-3, rot_tol=8e-2, q_hand=self._planner._qhand_closed,
-        )
-        if q_plc is None or pe3 > 0.018 or re3 > 0.22:
-          continue
-        q_clr, pe4, _, _ = solve_yam_ik_guarded(
-            self._planner._guard.model, self._planner._guard, p_clr, R_plc, [q_plc, q_abv],
-            pos_tol=5e-3, rot_tol=1e-1, q_hand=self._planner._qhand_open,
-        )
-        if q_clr is None or pe4 > 0.025:
-          q_clr = q_abv.copy()
-        q_bak, pe5, _, _ = solve_yam_ik_guarded(
-            self._planner._guard.model, self._planner._guard, p_bak, R_ent, [q_pre, q_clr],
-            pos_tol=5e-3, rot_tol=1e-1, q_hand=self._planner._qhand_open,
-        )
-        if q_bak is None or pe5 > 0.025:
-          q_bak = q_pre.copy()
+        c_s, s_s = math.cos(des_shoe_yaw), math.sin(des_shoe_yaw)
+        off_place = np.array([
+            c_s * off_local[0] - s_s * off_local[1],
+            s_s * off_local[0] + c_s * off_local[1],
+        ], dtype=np.float64)
 
-        # Verify all swept shelf segments with CollisionGuard
-        ok_paths = all(
-            self._planner._guard.check_path(qa, qb, q_hand=qh).safe
-            for qa, qb, qh in (
-                (q_cur, q_pre, self._planner._qhand_closed),
-                (q_pre, q_abv, self._planner._qhand_closed),
-                (q_abv, q_plc, self._planner._qhand_closed),
-                (q_plc, q_clr, self._planner._qhand_open),
-                (q_clr, q_bak, self._planner._qhand_open),
-                (q_bak, ARM_POSES["unfold"], self._planner._qhand_open),
+        wx = float(np.clip(slot_x + off_place[0], 0.22, 0.56 if tight_bay else 0.65))
+        if tight_bay:
+          wy_raw = slot_y + off_place[1]
+          wy_cands = [float(np.clip(wy_raw, 0.36, 0.53))]
+          if wy_raw > 0.495:
+            wy_cands.append(0.490)
+          # Negative-pitch ("pizza-peel") entry keeps wrist DROPPED below Tier 3 (+11..+18 mm clearance)
+          # while raising grasp_site to +9.6..+10.4 cm above Tier 2 so the shoe clears Tier 2's front lip,
+          # then plants sole firmly at +6.4 cm (+4 deg pitch), opens fingers wide, and exits via mid-bay!
+          pose_triples = (
+              # (wz_plc_off, z_ent_off, z_clr_off, pitch_ent, pitch_plc, pitch_clr)
+              (0.064, 0.100, 0.094, -12.0, 4.0, -8.0),
+              (0.064, 0.104, 0.096, -14.0, 4.0, -10.0),
+              (0.068, 0.096, 0.092, -10.0, 4.0, -8.0),
+              (0.066, 0.092, 0.090, -6.0, 4.0, -6.0),
+          )
+        else:
+          wy_cands = [float(np.clip(min(slot_y, 0.478) + off_place[1], 0.440, 0.498))]
+          z0 = max(0.068, z_grasp_rel) + 0.002
+          pose_triples = tuple(
+              (z0, z0 + 0.075, z0 + 0.105, max(16.0, pd - 8.0), pd, pd)
+              for pd in (32.0, 26.0, 38.0, 20.0)
+          )
+
+        for wy in wy_cands:
+          for wz_off, z_ent_off, z_clr_off, p_ent_d, p_plc_d, p_clr_d in pose_triples:
+            wz = shelf_z + wz_off
+            R_ent = hand_target_rot("top_down", yaw_deg=des_hand_yaw_deg, pitch_deg=p_ent_d, roll_deg=0.0)
+            R_plc = hand_target_rot("top_down", yaw_deg=des_hand_yaw_deg, pitch_deg=p_plc_d, roll_deg=0.0)
+            R_clr = hand_target_rot("top_down", yaw_deg=des_hand_yaw_deg, pitch_deg=p_clr_d, roll_deg=0.0)
+            if tight_bay:
+              y_pre = min(front_y - 0.115, wy - 0.13)
+              y_mid = front_y + 0.005
+              z_ent = shelf_z + z_ent_off
+              z_clr = shelf_z + z_clr_off
+              p_pre = np.array([min(wx, 0.50), y_pre, z_ent - 0.004], dtype=np.float64)
+              p_mid = np.array([wx, y_mid, z_ent], dtype=np.float64)
+              p_abv = np.array([wx, wy, z_ent], dtype=np.float64)
+              p_plc = np.array([wx, wy, wz], dtype=np.float64)
+              p_clr = np.array([wx, wy, z_clr], dtype=np.float64)
+              p_mbo = np.array([wx, y_mid, z_clr], dtype=np.float64)
+              p_bak = np.array([min(wx, 0.50), y_pre, z_clr - 0.004], dtype=np.float64)
+            else:
+              p_pre = np.array([wx, 0.23, wz + 0.110], dtype=np.float64)
+              p_mid = None
+              p_abv = np.array([wx, wy, wz + 0.075], dtype=np.float64)
+              p_plc = np.array([wx, wy, wz], dtype=np.float64)
+              p_clr = np.array([wx, wy, wz + 0.105], dtype=np.float64)
+              p_mbo = None
+              p_bak = np.array([wx, 0.23, wz + 0.105], dtype=np.float64)
+
+            j1_hint = math.atan2(wy, max(wx - 0.12, 0.15))
+            seed_sh = np.array([j1_hint, 1.85, 1.35, 0.45, 0.0, 0.0], dtype=np.float64)
+            seeds = [seed_sh, q_cur] + _IK_SEEDS[:5]
+
+            q_abv, pe2, re2, _ = solve_yam_ik_guarded(
+                self._planner._guard.model, self._planner._guard, p_abv, R_ent, seeds,
+                pos_tol=4e-3, rot_tol=8e-2, q_hand=self._planner._qhand_closed,
             )
-        )
-        if ok_paths:
-          return {
-              "pre_entry": q_pre,
-              "enter_above": q_abv,
-              "place": q_plc,
-              "lift_clear": q_clr,
-              "backout": q_bak,
-          }
+            if q_abv is None or pe2 > 0.020 or re2 > 0.22:
+              continue
+            q_mid = None
+            if p_mid is not None:
+              q_mid, pe_m, re_m, _ = solve_yam_ik_guarded(
+                  self._planner._guard.model, self._planner._guard, p_mid, R_ent, [q_abv] + seeds,
+                  pos_tol=4e-3, rot_tol=8e-2, q_hand=self._planner._qhand_closed,
+              )
+              if q_mid is None or pe_m > 0.025 or re_m > 0.25:
+                continue
+            pre_seeds = ([q_mid] if q_mid is not None else []) + [q_abv, q_cur] + seeds
+            q_pre, pe1, re1, _ = solve_yam_ik_guarded(
+                self._planner._guard.model, self._planner._guard, p_pre, R_ent, pre_seeds,
+                pos_tol=4e-3, rot_tol=8e-2, q_hand=self._planner._qhand_closed,
+            )
+            if q_pre is None or pe1 > (0.045 if tight_bay else 0.020) or re1 > (0.28 if tight_bay else 0.22):
+              continue
+            q_plc, pe3, re3, _ = solve_yam_ik_guarded(
+                self._planner._guard.model, self._planner._guard, p_plc, R_plc, [q_abv, q_pre],
+                pos_tol=4e-3, rot_tol=8e-2, q_hand=self._planner._qhand_closed,
+            )
+            if q_plc is None or pe3 > 0.018 or re3 > 0.22:
+              continue
+            q_clr, pe4, _, _ = solve_yam_ik_guarded(
+                self._planner._guard.model, self._planner._guard, p_clr, R_clr, [q_plc, q_abv],
+                pos_tol=5e-3, rot_tol=1e-1, q_hand=self._planner._qhand_open,
+            )
+            if q_clr is None or pe4 > 0.025:
+              q_clr = q_abv.copy()
+            q_mbo = None
+            if p_mbo is not None:
+              q_mbo, pe_mb, _, _ = solve_yam_ik_guarded(
+                  self._planner._guard.model, self._planner._guard, p_mbo, R_clr, [q_clr, q_mid if q_mid is not None else q_pre],
+                  pos_tol=5e-3, rot_tol=1e-1, q_hand=self._planner._qhand_open,
+              )
+              if q_mbo is None or pe_mb > 0.030:
+                q_mbo = q_mid.copy() if q_mid is not None else None
+            q_bak, pe5, _, _ = solve_yam_ik_guarded(
+                self._planner._guard.model, self._planner._guard, p_bak, R_clr, [q_mbo if q_mbo is not None else q_pre, q_clr],
+                pos_tol=5e-3, rot_tol=1e-1, q_hand=self._planner._qhand_open,
+            )
+            if q_bak is None or pe5 > (0.048 if tight_bay else 0.025):
+              q_bak = q_pre.copy()
+
+            seg_list = [(q_cur, q_pre, self._planner._qhand_closed)]
+            if q_mid is not None:
+              seg_list.append((q_pre, q_mid, self._planner._qhand_closed))
+              seg_list.append((q_mid, q_abv, self._planner._qhand_closed))
+            else:
+              seg_list.append((q_pre, q_abv, self._planner._qhand_closed))
+            seg_list.append((q_abv, q_plc, self._planner._qhand_closed))
+            seg_list.append((q_plc, q_clr, self._planner._qhand_open))
+            if q_mbo is not None:
+              seg_list.append((q_clr, q_mbo, self._planner._qhand_open))
+              seg_list.append((q_mbo, q_bak, self._planner._qhand_open))
+            else:
+              seg_list.append((q_clr, q_bak, self._planner._qhand_open))
+            seg_list.append((q_bak, ARM_POSES["unfold"], self._planner._qhand_open))
+
+            ok_paths = all(
+                self._planner._guard.check_path(qa, qb, q_hand=qh).safe
+                for qa, qb, qh in seg_list
+            )
+            if not ok_paths:
+              continue
+
+            if tight_bay:
+              wp_chk = [(q_cur, self._planner._qhand_closed), (q_pre, self._planner._qhand_closed)]
+              if q_mid is not None:
+                wp_chk.append((q_mid, self._planner._qhand_closed))
+              wp_chk.extend([
+                  (q_abv, self._planner._qhand_closed),
+                  (q_plc, self._planner._qhand_closed),
+                  (q_clr, self._planner._qhand_open),
+              ])
+              if q_mbo is not None:
+                wp_chk.append((q_mbo, self._planner._qhand_open))
+              wp_chk.append((q_bak, self._planner._qhand_open))
+              bay_ok = self._check_shelf_bay_clearance(
+                  wp_chk,
+                  shelf_z=shelf_z,
+                  bay_clear_h=bay_h,
+                  front_y=front_y,
+              )
+              if not bay_ok:
+                continue
+
+            return {
+                "pre_entry": q_pre,
+                "enter_mid": q_mid,
+                "enter_above": q_abv,
+                "place": q_plc,
+                "lift_clear": q_clr,
+                "backout_mid": q_mbo,
+                "backout": q_bak,
+            }
     return None
 
   def _enter_g5_lift_place(self) -> None:
@@ -569,9 +724,9 @@ class AgenticGraspPolicy:
         q_retreat_up=self._planner._q_retreat_up,
         hand_pre_sliders=self._planner._s_pre,
         strategy_name=str(self._planner.last_plan_meta.get("strategy", "")),
-        hold_s=1.25,
+        hold_s=0.65,
         head_target_pt=self._head_target_pt,
-        timeout_s=30.0,
+        timeout_s=28.0,
     )
 
   def _enter_safe_park(self) -> None:
@@ -592,6 +747,60 @@ class AgenticGraspPolicy:
           head_pan_tilt_target=self._head_target_pt,
           request_cameras=(),
       ), "failed"
+
+    if self._stage == "G1_SHELF_PEEK":
+      # Eye-in-hand horizontal wrist_cam peek straight into Layer 2 bay (eliminates Tier-3 occlusion!)
+      q_peek = np.array([0.30, 1.70, 0.68, 0.80, -1.20, 0.0], dtype=np.float64)
+      self._shelf_peek_ticks += 1
+      if self._shelf_peek_captured:
+        partner_w, sit_w = self._agent.localize_shelf_partner_from_wrist(obs)
+        res_w = SkillResult(
+            skill="wrist_shelf_peek",
+            status="done" if partner_w is not None else "failed",
+            reason=sit_w.note,
+            duration_s=self._shelf_peek_ticks * 0.05,
+            metrics={"tokens": sit_w.estimate_tokens(), "bay_h_cm": round(partner_w.bay_clear_h_m * 100.0, 1) if partner_w else 0.0},
+            snapshot_paths=[sit_w.snapshot_path] if sit_w.snapshot_path else [],
+            situation=sit_w,
+        )
+        self._log_event("G1_shelf_peek", res_w, sit=sit_w, t_s=obs.timestamp_s)
+        if partner_w is not None:
+          self._pre_shelf_partner = partner_w
+        # Proceed directly to top-down floor scan!
+        self._stage = "G1_SCAN"
+        q_scan = np.array([0.00, 1.66, 1.42, -0.76, 0.00, 0.00], dtype=np.float64) if self._robot_version == "v03" else self._planner._scan_pose()
+        self._skill = LookAndScanSkill(
+            perception_agent=self._agent,
+            cams=("wrist_cam", "head_cam", "base_cam"),
+            hint=self._task_instruction,
+            move_arm_if_needed=True,
+            scan_pose=q_scan,
+            head_target_pt=self._head_target_pt,
+            gate_label="G1_grounding",
+            timeout_s=9.5,
+        )
+        return Action(
+            yam_q_target=q_scan,
+            hand_sliders=HAND_OPEN_SLIDERS,
+            head_pan_tilt_target=self._head_target_pt,
+            request_cameras=(),
+        ), "running"
+
+      if float(np.max(np.abs(obs.yam_q - q_peek))) < 0.045 or self._shelf_peek_ticks >= 95:
+        self._shelf_peek_captured = True
+        return Action(
+            yam_q_target=q_peek,
+            hand_sliders=HAND_OPEN_SLIDERS,
+            head_pan_tilt_target=self._head_target_pt,
+            request_cameras=("wrist_cam",),
+        ), "running"
+
+      return Action(
+          yam_q_target=q_peek,
+          hand_sliders=HAND_OPEN_SLIDERS,
+          head_pan_tilt_target=self._head_target_pt,
+          request_cameras=(),
+      ), "running"
 
     if self._stage == "G5_SHELF_LIFT_SCAN":
       # Lift grasped shoe cleanly to high transit clearance while measuring:
@@ -618,7 +827,24 @@ class AgenticGraspPolicy:
         )
         in_hand_pose = self._agent.estimate_in_hand_shoe_pose(in_hand_src, pred_shoe_yaw_rad=pred_shoe_yaw)
 
-        partner_tgt, sit_sh = self._agent.localize_shelf_partner(obs)
+        if self._pre_shelf_partner is not None:
+          partner_tgt = self._pre_shelf_partner
+          sit_sh = GateSituation(
+              gate="G5_shelf_partner_scan",
+              status="ok",
+              target_label="shelf_partner_slot",
+              perceived_state="upright_shoe",
+              center_xyz_m=[
+                  round(float(partner_tgt.slot_xy[0]), 4),
+                  round(float(partner_tgt.slot_xy[1]), 4),
+                  round(float(partner_tgt.shelf_z_m), 4),
+              ],
+              dims_m=[round(partner_tgt.partner_len_m, 3), round(partner_tgt.partner_width_m, 3), round(partner_tgt.bay_clear_h_m, 3)],
+              yaw_deg=round(math.degrees(partner_tgt.slot_yaw_rad), 1),
+              note="using_wrist_bay_partner_slot",
+          )
+        else:
+          partner_tgt, sit_sh = self._agent.localize_shelf_partner(obs)
         metrics_sh: dict[str, Any] = {"tokens": sit_sh.estimate_tokens()}
         if in_hand_pose is not None:
           metrics_sh["in_hand_yaw_deg"] = round(math.degrees(in_hand_pose.shoe_yaw_rad), 1)
@@ -637,6 +863,9 @@ class AgenticGraspPolicy:
         if partner_tgt is not None:
           self._shelf_partner = partner_tgt
           chain_sh = self._plan_shelf_placement_chain(partner_tgt, obs.yam_q, in_hand=in_hand_pose)
+          if chain_sh is None and in_hand_pose is not None:
+            # Clean rigid-body fallback if noisy overhead in-hand yaw shifted outside tight bay cone
+            chain_sh = self._plan_shelf_placement_chain(partner_tgt, obs.yam_q, in_hand=None)
           if chain_sh is not None:
             self._stage = "G5_LIFT_PLACE"
             self._skill = PlaceOnShelfSkill(
@@ -649,6 +878,8 @@ class AgenticGraspPolicy:
                 hand_pre_sliders=self._planner._s_pre,
                 head_target_pt=self._head_target_pt,
                 timeout_s=45.0,
+                q_enter_mid=chain_sh.get("enter_mid"),
+                q_backout_mid=chain_sh.get("backout_mid"),
             )
             return Action(
                 yam_q_target=chain_sh["pre_entry"],
@@ -783,6 +1014,22 @@ class AgenticGraspPolicy:
               check_cams=("wrist_cam", "head_cam", "base_cam"),
               timeout_s=4.5,
           )
+          return action, "running"
+
+      # In shelf_pair_mode on real multi-tier rack (or when overhead head_cam is occluded by Tier 3),
+      # run a quick unobstructed eye-in-hand wrist_cam horizontal peek into Layer 2 BEFORE picking up the floor shoe!
+      if self._shelf_pair_mode and self._robot_version == "v03" and self._pre_shelf_partner is None:
+        use_wrist_peek = self._env_info.get("shelf_asset") == "real"
+        if not use_wrist_peek:
+          # Auto-detect overhead occlusion from head_cam without knowing shelf_asset!
+          p_chk, _ = self._agent.localize_shelf_partner(obs)
+          if p_chk is None or p_chk.partner_len_m < 0.16:
+            use_wrist_peek = True
+        if use_wrist_peek:
+          self._stage = "G1_SHELF_PEEK"
+          self._shelf_peek_ticks = 0
+          self._shelf_peek_captured = False
+          self._skill = None
           return action, "running"
 
       # Full top-down wrist_cam scan (gives 100% hollow-collar cavity & lying-bottle neck precision!)
@@ -1041,16 +1288,22 @@ class AgenticGraspPolicy:
 
     if self._stage == "G3_DESCEND":
       self._log_event("G3_descend_close", res, t_s=obs.timestamp_s)
-      if res.status == "need_adjust" and self._g3_bump_retries < 1 and obs.timestamp_s < 20.0:
-        self._g3_bump_retries += 1
-        self._stage = "G3_BUMP_RECOVER"
-        self._skill = RecoverLocalSkill(
-            mode="open_in_place",
-            hand_pre_sliders=self._planner._s_pre,
-            head_target_pt=self._head_target_pt,
-            timeout_s=1.5,
-        )
-        return action, "running"
+      if res.status == "need_adjust":
+        if self._g3_bump_retries < 1 and obs.timestamp_s < 24.0:
+          self._g3_bump_retries += 1
+          self._stage = "G3_BUMP_RECOVER"
+          self._skill = RecoverLocalSkill(
+              mode="open_in_place",
+              hand_pre_sliders=self._planner._s_pre,
+              head_target_pt=self._head_target_pt,
+              timeout_s=1.5,
+          )
+          return action, "running"
+        # Never close fingers in mid-air if bump retries are exhausted: finish guarded descent!
+        if float(res.metrics.get("dz_rem_mm", 0.0)) > 35.0:
+          self._g3_bump_retries += 1
+          self._enter_g3_descend()
+          return action, "running"
       self._enter_g3_close()
       return action, "running"
 

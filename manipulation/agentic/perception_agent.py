@@ -306,13 +306,13 @@ def _analyze_cluster_to_perception(
   if major_len > 0.165:
     half_len = 0.5 * major_len
     for sign in (-1, +1):
-      s_in_lo = max(0.015, 0.12 * half_len)
-      s_in_hi = min(0.110, 0.78 * half_len)
-      t_in_lim = max(0.016, 0.24 * minor_len)
+      s_in_lo = max(0.026, 0.24 * half_len)
+      s_in_hi = min(0.135, 0.88 * half_len)
+      t_in_lim = max(0.018, 0.26 * minor_len)
       in_mask = (sign * s_coord > s_in_lo) & (sign * s_coord < s_in_hi) & (np.abs(t_coord) < t_in_lim)
       rim_mask = (
           (
-              (sign * s_coord > 0.08 * half_len)
+              (sign * s_coord > 0.14 * half_len)
               & (sign * s_coord < 0.96 * half_len)
               & (np.abs(t_coord) > 0.28 * minor_len)
               & (np.abs(t_coord) < 0.56 * minor_len)
@@ -324,23 +324,27 @@ def _analyze_cluster_to_perception(
           )
       )
       if np.sum(in_mask) >= 12 and np.sum(rim_mask) >= 20:
-        z_in = float(np.percentile(z_vals[in_mask], 25))
+        z_in = float(np.percentile(z_vals[in_mask], 15))
         z_rim = float(np.percentile(z_vals[rim_mask], 88))
         depth_drop = z_rim - z_in
-        if z_in < min(0.088, z_rim - 0.035) and z_rim >= 0.052 and depth_drop > best_cav_depth:
+        if z_in < min(0.088, z_rim - 0.030) and z_rim >= 0.052 and depth_drop > best_cav_depth:
           best_cav_depth = depth_drop
           best_z_rim = z_rim
           heel_sign = sign
-          cav_s = float(np.median(s_coord[in_mask]))
-          cav_t = float(np.median(t_coord[in_mask]))
+          deep_mask = in_mask & (z_vals <= z_in + 0.016)
+          use_m = deep_mask if int(np.sum(deep_mask)) >= 8 else in_mask
+          cav_s = float(np.median(s_coord[use_m]))
+          cav_t = float(np.median(t_coord[use_m]))
           cavity_xy = (center_xy + cav_s * v_major + cav_t * v_minor).astype(np.float64)
           heel_xy = (center_xy + (sign * 0.86 * half_len) * v_major).astype(np.float64)
 
-    if best_cav_depth >= 0.030 and best_z_rim >= 0.052 and cavity_xy is not None and heel_xy is not None:
+    if best_cav_depth >= 0.030 and best_z_rim >= 0.052 and cavity_xy is not None and heel_xy is not None and heel_sign != 0:
       v_hc = cavity_xy - heel_xy
-      n_hc = float(np.linalg.norm(v_hc))
+      # Use rock-solid 260-300 mm PCA shoe axis from heel -> toe (avoids 25+ deg noise from short heel_xy->cavity_xy!)
+      u_into = (-float(heel_sign)) * v_major
+      n_hc = float(np.linalg.norm(u_into))
       if n_hc > 1e-4:
-        u_into = v_hc / n_hc
+        u_into = u_into / n_hc
         u_lat = np.array([-u_into[1], u_into[0]], dtype=np.float64)
         half_w_col = max(0.024, min(0.048, 0.44 * minor_len))
         collar_walls.append({
@@ -464,6 +468,17 @@ def _analyze_cluster_to_perception(
     else:
       state = "lying_box"
 
+  side_sole_sign = 0
+  if state == "side_shoe":
+    pos_t = (np.abs(s_coord) < 0.36 * major_len) & (t_coord > 0.12 * minor_len)
+    neg_t = (np.abs(s_coord) < 0.36 * major_len) & (t_coord < -0.12 * minor_len)
+    if np.sum(pos_t) >= 15 and np.sum(neg_t) >= 15:
+      n_p = int(np.sum(t_coord > 0.28 * minor_len))
+      n_n = int(np.sum(t_coord < -0.28 * minor_len))
+      z_p = float(np.percentile(z_vals[pos_t], 80))
+      z_n = float(np.percentile(z_vals[neg_t], 80))
+      side_sole_sign = 1 if (n_p / max(n_p + n_n, 1) + 2.0 * (z_p - z_n)) >= 0.5 else -1
+
   feat = np.array(
       [
           center_xy[0] - 0.62,
@@ -498,6 +513,7 @@ def _analyze_cluster_to_perception(
       best_waist_xy=best_waist_xy,
       best_waist_width_m=float(best_waist_width),
       best_waist_z_m=float(best_waist_z),
+      side_sole_sign=int(side_sole_sign),
       num_points=int(len(pts)),
       feature_vec=feat,
   )
@@ -596,6 +612,9 @@ class ShelfPartnerTarget:
   partner_width_m: float
   partner_len_m: float
   num_points: int
+  bay_clear_h_m: float = 0.32   # measured vertical headroom between target tier and upper shelf
+  shelf_front_y_m: float = 0.36 # measured front lip Y of target shelf tier
+  source_camera: str = "head_cam"
 
 
 @dataclass
@@ -1520,8 +1539,8 @@ class PerceptionAgent:
     # - Clearly failed if ALL 4 fingers snapped shut into an empty fist (empty_fingers >= 4) while base_cam
     #   sees the object sitting flat on the floor (rgb_shift_px < 4 px, floor_cleared < 12%), regardless of
     #   noisy head_cam z_shift or fake 600-1100 mA palm-stop self-stall current!
-    base_cam_flat = visual_checked and (rgb_shift_px < 4.0) and (floor_cleared_ratio < 0.12)
-    visual_strong_fail = base_cam_flat and (z_shift_mm < 12.0)
+    base_cam_flat = visual_checked and (rgb_shift_px < 4.5) and (floor_cleared_ratio < 0.15)
+    visual_strong_fail = base_cam_flat and (z_shift_mm < 20.0)
     empty_fist_on_floor = (
         (empty_fingers >= 4 and (base_cam_flat or not lifted_visual))
         or (empty_fingers >= 3 and visual_strong_fail and not is_neck)
@@ -1588,6 +1607,167 @@ class PerceptionAgent:
         snapshot_path=snap,
     )
     return lifted_ok, sit
+
+  def localize_shelf_partner_from_wrist(
+      self,
+      obs: Observation,
+      tier_z_nominal: float = 0.3595,
+      held_shoe_len_m: float = 0.28,
+      shelf_roi_x: tuple[float, float] = (0.14, 0.78),
+      shelf_roi_y: tuple[float, float] = (0.33, 0.66),
+  ) -> tuple[Optional[ShelfPartnerTarget], GateSituation]:
+    """Eye-in-hand `wrist_cam` horizontal Layer-2 bay scan for real multi-tier racks where Tier 3 occludes `head_cam`.
+
+    Measures Layer-2 deck Z, Tier-3 rod Z (bay headroom), front-lip Y, and the unobstructed
+    partner shoe + open adjacent slot directly from calibrated D435 RGB-D (ZERO oracle info!).
+    """
+    if "wrist_cam" not in obs.cameras or obs.cameras["wrist_cam"].depth_m is None:
+      return None, GateSituation(
+          gate="G1_shelf_peek",
+          status="missing",
+          note="no_wrist_cam_depth",
+      )
+
+    cf_w = obs.cameras["wrist_cam"]
+    pts, rgb = _deproject_frame_to_base(cf_w, stride=2, min_depth_m=0.10, max_depth_m=1.40)
+    if len(pts) < 60:
+      return None, GateSituation(gate="G1_shelf_peek", status="missing", note="empty_wrist_cloud")
+
+    pts, rgb = self._filter_self_hand_points(pts, rgb, obs, radius_m=0.075)
+    in_xy = (
+        (pts[:, 0] >= shelf_roi_x[0])
+        & (pts[:, 0] <= shelf_roi_x[1])
+        & (pts[:, 1] >= shelf_roi_y[0])
+        & (pts[:, 1] <= shelf_roi_y[1])
+    )
+    if int(np.sum(in_xy)) < 40:
+      return None, GateSituation(gate="G1_shelf_peek", status="missing", note="no_shelf_in_wrist_fov")
+
+    # 1. Measure actual Layer-2 deck Z and front-rod Y directly from D435 depth!
+    t2_rod_m = in_xy & (pts[:, 2] >= tier_z_nominal - 0.025) & (pts[:, 2] <= tier_z_nominal + 0.014)
+    if int(np.sum(t2_rod_m)) >= 30:
+      shelf_z = float(np.percentile(pts[t2_rod_m, 2], 55))
+      shelf_front_y = float(np.percentile(pts[t2_rod_m, 1], 8))
+    else:
+      shelf_z = float(tier_z_nominal)
+      shelf_front_y = 0.375
+
+    # 2. Measure Tier-3 overhead rod Z -> exact bay headroom (e.g. ~0.170 m on real 4-tier rack!)
+    t3_m = in_xy & (pts[:, 2] >= shelf_z + 0.145) & (pts[:, 2] <= shelf_z + 0.240)
+    if int(np.sum(t3_m)) >= 25:
+      tier3_z = float(np.percentile(pts[t3_m, 2], 25))
+      bay_clear_h = float(np.clip(tier3_z - shelf_z - 0.008, 0.14, 0.35))
+    else:
+      bay_clear_h = 0.170
+
+    # 3. Segment partner shoe sitting ON Layer 2 strictly inside the vertical bay [shelf_z + 18 mm, shelf_z + bay - 18 mm]
+    z_lo = shelf_z + 0.018
+    z_hi = min(shelf_z + 0.135, shelf_z + bay_clear_h - 0.018)
+    shoe_m = (
+        in_xy
+        & (pts[:, 2] >= z_lo)
+        & (pts[:, 2] <= z_hi)
+        & (pts[:, 1] >= shelf_front_y - 0.035)
+        & (pts[:, 1] <= shelf_front_y + 0.270)
+    )
+    s_pts = pts[shoe_m]
+    s_rgb = rgb[shoe_m]
+    clusters = _cluster_xy_points(s_pts, s_rgb, cell_m=0.024, min_pts=40)
+    if not clusters:
+      return None, GateSituation(
+          gate="G1_shelf_peek",
+          status="missing",
+          note="no_partner_shoe_in_wrist_bay",
+      )
+
+    # Optional VLM visual partner & slot-side verification on right-side-up rotated wrist_cam photo!
+    chosen_idx = 0
+    preferred_side: Optional[str] = None
+    if self._vlm is not None and hasattr(self._vlm, "select_shelf_partner") and len(clusters) >= 1:
+      try:
+        # V0.3 wrist_cam is mounted ~178.5 deg inverted roll -> rotate 180 deg so VLM sees upright photo!
+        rgb_up = cf_w.rgb[::-1, ::-1].copy()
+        h_im, w_im = rgb_up.shape[:2]
+        p_cands = []
+        for idx_p, (cp_pts, _) in enumerate(clusters[:4]):
+          c_xyz = np.median(cp_pts, axis=0)
+          u_p, v_p, z_p = _project_points_to_uv(cf_w, np.array([[float(c_xyz[0]), float(c_xyz[1]), float(c_xyz[2])]]))
+          uv_up = [round(float(w_im - 1 - u_p[0]), 1), round(float(h_im - 1 - v_p[0]), 1)] if z_p[0] > 0.08 else None
+          p_cands.append({
+              "id": idx_p,
+              "xy": [round(float(c_xyz[0]), 3), round(float(c_xyz[1]), 3)],
+              "n_pts": int(len(cp_pts)),
+              "uv": uv_up,
+          })
+        vlm_p = self._vlm.select_shelf_partner(rgb_up, obs.task_instruction or "held shoe", p_cands)
+        if isinstance(vlm_p, dict) and 0 <= int(vlm_p.get("partner_id", -1)) < len(clusters):
+          chosen_idx = int(vlm_p["partner_id"])
+          preferred_side = str(vlm_p.get("slot_side", "")) or None
+      except Exception:
+        pass
+
+    p_pts, _ = clusters[chosen_idx]
+    px_lo = float(np.percentile(p_pts[:, 0], 5))
+    px_hi = float(np.percentile(p_pts[:, 0], 95))
+    p_wid = float(np.clip(px_hi - px_lo, 0.075, 0.130))
+    partner_x = 0.5 * (px_lo + px_hi)
+    # Front-facing camera observes the rear heel face cleanly; center lies at exact shelf deck midpoint!
+    y_front_face = float(np.percentile(p_pts[:, 1], 10))
+    shelf_mid_y = float(np.clip(shelf_front_y + 0.125, 0.46, 0.54))
+    est_center_y = y_front_face + 0.5 * float(held_shoe_len_m)
+    partner_y = float(np.clip(0.55 * shelf_mid_y + 0.45 * est_center_y, shelf_front_y + 0.095, shelf_front_y + 0.155))
+    partner_xy = np.array([partner_x, partner_y], dtype=np.float64)
+    # Shoes sit toe-in (+Y) perpendicular to the front shelf rail
+    partner_yaw = 0.5 * math.pi
+
+    spacing = float(np.clip(p_wid + 0.042, 0.138, 0.162))
+    cand_slots = [
+        np.array([partner_x + spacing, partner_y], dtype=np.float64),
+        np.array([partner_x - spacing, partner_y], dtype=np.float64),
+    ]
+    if preferred_side == "left":
+      cand_slots.reverse()
+    best_slot = cand_slots[0]
+    for sl in cand_slots:
+      if 0.22 <= sl[0] <= 0.62:
+        occ = int(np.sum(np.abs(s_pts[:, 0] - sl[0]) < 0.055))
+        if occ < 15:
+          best_slot = sl
+          break
+
+    target = ShelfPartnerTarget(
+        partner_xy=partner_xy,
+        slot_xy=best_slot,
+        shelf_z_m=shelf_z,
+        slot_yaw_rad=partner_yaw,
+        partner_width_m=p_wid,
+        partner_len_m=float(held_shoe_len_m),
+        num_points=len(p_pts),
+        bay_clear_h_m=bay_clear_h,
+        shelf_front_y_m=shelf_front_y,
+        source_camera="wrist_cam",
+    )
+    snap = self._save_annotated_snapshot(
+        obs,
+        gate="G1_shelf_peek",
+        text_lines=[
+            f"G1 wrist shelf_peek: p_xy=({partner_xy[0]:.3f},{partner_xy[1]:.3f}) w={p_wid*100:.1f}cm",
+            f"slot=({best_slot[0]:.3f},{best_slot[1]:.3f}) z={shelf_z:.3f} bay_h={bay_clear_h*100:.1f}cm",
+        ],
+        target_xyz=np.array([best_slot[0], best_slot[1], shelf_z + 0.04]),
+    )
+    sit = GateSituation(
+        gate="G1_shelf_peek",
+        status="ok",
+        target_label="shelf_partner_slot",
+        perceived_state="upright_shoe",
+        center_xyz_m=[round(float(best_slot[0]), 4), round(float(best_slot[1]), 4), round(float(shelf_z), 4)],
+        dims_m=[round(float(held_shoe_len_m), 3), round(p_wid, 3), round(bay_clear_h, 3)],
+        yaw_deg=round(math.degrees(partner_yaw), 1),
+        note="wrist_bay_partner_slot_found",
+        snapshot_path=snap,
+    )
+    return target, sit
 
   def localize_shelf_partner(
       self,

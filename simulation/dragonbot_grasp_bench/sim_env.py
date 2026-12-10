@@ -107,6 +107,9 @@ class SimDragonbotEnv:
       mid_approach_shift: Optional[dict[str, Any]] = None,
       custom_task_instruction: Optional[str] = None,
       shelf_pair_mode: bool = False,
+      shelf_asset: str = "synthetic",
+      shelf_tier: int = 2,
+      rack_pos: Optional[tuple[float, float, float]] = None,
       partner_xy: Optional[tuple[float, float]] = None,
       partner_yaw_rad: Optional[float] = None,
   ) -> None:
@@ -125,6 +128,13 @@ class SimDragonbotEnv:
     self._mid_shift_applied: bool = False
     self._custom_task_instruction = custom_task_instruction
     self.shelf_pair_mode: bool = bool(shelf_pair_mode)
+    self.shelf_asset: str = (
+        ("real" if obj_name.startswith("real_") else "synthetic")
+        if shelf_asset == "auto"
+        else str(shelf_asset)
+    )
+    self.shelf_tier: int = int(shelf_tier)
+    self._rack_pos_arg = rack_pos
     self._partner_xy_arg = partner_xy
     self._partner_yaw_arg = partner_yaw_rad
     self.shelf_meta: Optional[dict[str, Any]] = None
@@ -251,33 +261,65 @@ class SimDragonbotEnv:
         friction_slide=self.obj_mu,
     )
 
-    # Optional 3-layer wooden shoe rack + movable matching partner shoe on Layer 2
+    # Optional multi-layer shoe rack + movable matching partner shoe on Layer 2
     if self.shelf_pair_mode:
-      from simulation.dragonbot_grasp_bench.shelf_assets import (
-          DEFAULT_PARTNER_XY,
-          DEFAULT_PARTNER_YAW_RAD,
-          add_multi_layer_shoe_shelf_to_spec,
-      )
+      if self.shelf_asset == "real":
+        from simulation.dragonbot_grasp_bench.real2sim_assets import (
+            REAL_RACK_DEFAULT_PARTNER_XY,
+            REAL_RACK_DEFAULT_PARTNER_YAW_RAD,
+            REAL_RACK_DEFAULT_POS,
+            add_real_shoe_shelf_to_spec,
+            get_partner_shoe_name,
+        )
 
-      pxy = (
-          (float(self._partner_xy_arg[0]), float(self._partner_xy_arg[1]))
-          if self._partner_xy_arg is not None
-          else (
-              DEFAULT_PARTNER_XY[0] + (float(self.rng.uniform(-0.015, 0.015)) if self.sensor_noise else 0.0),
-              DEFAULT_PARTNER_XY[1] + (float(self.rng.uniform(-0.012, 0.012)) if self.sensor_noise else 0.0),
-          )
-      )
-      pyaw = (
-          float(self._partner_yaw_arg)
-          if self._partner_yaw_arg is not None
-          else DEFAULT_PARTNER_YAW_RAD + (float(self.rng.uniform(-0.10, 0.10)) if self.sensor_noise else 0.0)
-      )
-      self.shelf_meta = add_multi_layer_shoe_shelf_to_spec(
-          spec,
-          partner_shoe_name=self.obj_name,
-          partner_xy=pxy,
-          partner_yaw_rad=pyaw,
-      )
+        rpos = tuple(float(v) for v in self._rack_pos_arg) if self._rack_pos_arg is not None else REAL_RACK_DEFAULT_POS
+        pxy = (
+            (float(self._partner_xy_arg[0]), float(self._partner_xy_arg[1]))
+            if self._partner_xy_arg is not None
+            else (
+                REAL_RACK_DEFAULT_PARTNER_XY[0] + (float(self.rng.uniform(-0.015, 0.015)) if self.sensor_noise else 0.0),
+                REAL_RACK_DEFAULT_PARTNER_XY[1] + (float(self.rng.uniform(-0.008, 0.008)) if self.sensor_noise else 0.0),
+            )
+        )
+        pyaw = (
+            float(self._partner_yaw_arg)
+            if self._partner_yaw_arg is not None
+            else REAL_RACK_DEFAULT_PARTNER_YAW_RAD + (float(self.rng.uniform(-0.08, 0.08)) if self.sensor_noise else 0.0)
+        )
+        self.shelf_meta = add_real_shoe_shelf_to_spec(
+            spec,
+            partner_shoe_name=get_partner_shoe_name(self.obj_name),
+            partner_xy=pxy,
+            partner_yaw_rad=pyaw,
+            rack_pos=rpos,
+            target_tier=self.shelf_tier,
+        )
+      else:
+        from simulation.dragonbot_grasp_bench.shelf_assets import (
+            DEFAULT_PARTNER_XY,
+            DEFAULT_PARTNER_YAW_RAD,
+            add_multi_layer_shoe_shelf_to_spec,
+        )
+
+        pxy = (
+            (float(self._partner_xy_arg[0]), float(self._partner_xy_arg[1]))
+            if self._partner_xy_arg is not None
+            else (
+                DEFAULT_PARTNER_XY[0] + (float(self.rng.uniform(-0.015, 0.015)) if self.sensor_noise else 0.0),
+                DEFAULT_PARTNER_XY[1] + (float(self.rng.uniform(-0.012, 0.012)) if self.sensor_noise else 0.0),
+            )
+        )
+        pyaw = (
+            float(self._partner_yaw_arg)
+            if self._partner_yaw_arg is not None
+            else DEFAULT_PARTNER_YAW_RAD + (float(self.rng.uniform(-0.10, 0.10)) if self.sensor_noise else 0.0)
+        )
+        self.shelf_meta = add_multi_layer_shoe_shelf_to_spec(
+            spec,
+            partner_shoe_name=self.obj_name,
+            partner_xy=pxy,
+            partner_yaw_rad=pyaw,
+        )
 
     # Optional distractor clutter objects (adversarial multi-object scenes)
     for idx_c, c_cfg in enumerate(self.clutter_objects):
@@ -613,8 +655,11 @@ class SimDragonbotEnv:
         drop_xy=self.drop_xy,
     )
     if self.shelf_pair_mode:
-      from simulation.dragonbot_grasp_bench.shelf_assets import ShelfPairGrader
+      from simulation.dragonbot_grasp_bench.shelf_assets import SHELF_TIER2_Z, ShelfPairGrader
 
+      tgt_sz = float(
+          (self.shelf_meta or {}).get("target_shelf_z", (self.shelf_meta or {}).get("shelf_tier2_z", SHELF_TIER2_Z))
+      )
       self.shelf_grader = ShelfPairGrader(
           model=self.model,
           data=self.data,
@@ -624,6 +669,7 @@ class SimDragonbotEnv:
           seed=self.seed,
           policy_name=policy_name,
           head_mode=self.head_mode,
+          target_shelf_z=tgt_sz,
       )
     else:
       self.shelf_grader = None

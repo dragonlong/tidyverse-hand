@@ -148,10 +148,28 @@ def detect_charuco_corners(
       else image_bgr_or_gray
   )
   charuco_corners, charuco_ids, _, _ = detector.detectBoard(gray)
+  scale_used = 1.0
+  if charuco_ids is None or len(charuco_ids) < min_corners:
+    # Try CLAHE + 2x upscale fallback for distant/small ChArUco boards (e.g. Board B in 640x480 D455)
+    clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
+    gray_eq = clahe.apply(gray)
+    best_c, best_ids, best_s = charuco_corners, charuco_ids, 1.0
+    for g_try in (gray, gray_eq):
+      for sc in (1.0, 2.0):
+        if g_try is gray and sc == 1.0:
+          continue
+        g_in = g_try if sc == 1.0 else cv2.resize(g_try, None, fx=sc, fy=sc, interpolation=cv2.INTER_CUBIC)
+        cc, cids, _, _ = detector.detectBoard(g_in)
+        if cids is not None and (best_ids is None or len(cids) > len(best_ids)):
+          best_c, best_ids, best_s = cc, cids, sc
+    charuco_corners, charuco_ids, scale_used = best_c, best_ids, best_s
   if charuco_ids is None or len(charuco_ids) < min_corners:
     return None
 
-  # Sub-pixel corner refinement on grayscale image
+  if scale_used != 1.0:
+    charuco_corners = (charuco_corners / float(scale_used)).astype(np.float32)
+
+  # Sub-pixel corner refinement on original grayscale image
   term = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 1e-4)
   refined = cv2.cornerSubPix(gray, charuco_corners, (5, 5), (-1, -1), term)
   all_obj = board.getChessboardCorners()
@@ -882,10 +900,11 @@ def cmd_solve(args: argparse.Namespace) -> None:
   board_spec = load_board_spec(board_name)
   board, detector = build_cv_charuco(board_spec)
 
+  xml_path = Path(args.xml)
   K, D, res, fisheye = _load_camera_intrinsics(args.cameras_yaml, args.cam)
-  kin = YamKinematics(DRAGONBOT_XML)
-  T_base_yam, tby_src = load_t_base_yam(T_BASE_YAM_PATH, DRAGONBOT_XML)
-  print(f"Loaded intrinsics for '{args.cam}' ({res[0]}x{res[1]}) and T_base_yam from {tby_src}")
+  kin = YamKinematics(xml_path)
+  T_base_yam, tby_src = load_t_base_yam(T_BASE_YAM_PATH, xml_path)
+  print(f"Loaded intrinsics for '{args.cam}' ({res[0]}x{res[1]}), xml={xml_path.name}, T_base_yam from {tby_src}")
 
   observations: list[HandEyeObservation] = []
   for fr in session["frames"]:
@@ -968,9 +987,9 @@ def cmd_solve(args: argparse.Namespace) -> None:
         T_parent_cam_cv=sol.T_parent_cam_cv,
         fovy_deg=fovy,
         resolution=res,
-        xml_path=DRAGONBOT_XML,
+        xml_path=xml_path,
     )
-    print(f"  [OK] Updated {DRAGONBOT_XML}:")
+    print(f"  [OK] Updated {xml_path}:")
     print(f"       OLD: {old_tag}")
     print(f"       NEW: {new_tag}")
 
@@ -1024,9 +1043,10 @@ def cmd_bridge(args: argparse.Namespace) -> None:
   spec_data = json.loads(bridge_file.read_text(encoding="utf-8"))
   board_spec = load_board_spec(spec_data.get("board", args.board))
   board, detector = build_cv_charuco(board_spec)
+  xml_path = Path(args.xml)
   cfg = load_yaml_config(args.cameras_yaml)
-  kin = YamKinematics(DRAGONBOT_XML)
-  T_base_yam, _ = load_t_base_yam(T_BASE_YAM_PATH, DRAGONBOT_XML)
+  kin = YamKinematics(xml_path)
+  T_base_yam, _ = load_t_base_yam(T_BASE_YAM_PATH, xml_path)
 
   def get_T_base_cam(cam_name: str, q_yam: list[float] | None) -> np.ndarray:
     cam = cfg["cameras"][cam_name]
@@ -1119,8 +1139,8 @@ def cmd_bridge(args: argparse.Namespace) -> None:
       },
   )
   if args.apply_xml:
-    update_camera_in_xml(target_cam, "base_link", T_opt, fovy, res_tgt, DRAGONBOT_XML)
-    print(f"  [OK] Updated <camera name=\"{target_cam}\"> in {DRAGONBOT_XML}")
+    update_camera_in_xml(target_cam, "base_link", T_opt, fovy, res_tgt, xml_path)
+    print(f"  [OK] Updated <camera name=\"{target_cam}\"> in {xml_path}")
 
 
 # ---------------------------------------------------------------------------
@@ -1379,7 +1399,8 @@ def main() -> None:
   p_sol.add_argument("--min-corners", type=int, default=6)
   p_sol.add_argument("--max-pnp-rms", type=float, default=3.5)
   p_sol.add_argument("--cameras-yaml", type=Path, default=CAMERAS_YAML_PATH)
-  p_sol.add_argument("--apply-xml", action="store_true", help="Update <camera> in dragonbot.xml")
+  p_sol.add_argument("--xml", type=Path, default=DRAGONBOT_XML, help="Robot MJCF XML (e.g. simulation/dragonbot/dragonbot_v03.xml)")
+  p_sol.add_argument("--apply-xml", action="store_true", help="Update <camera> in target XML")
   p_sol.set_defaults(func=cmd_solve)
 
   # bridge
@@ -1390,6 +1411,7 @@ def main() -> None:
   p_br.add_argument("--target-cam", type=str, default="base_cam")
   p_br.add_argument("--verify-only", action="store_true")
   p_br.add_argument("--cameras-yaml", type=Path, default=CAMERAS_YAML_PATH)
+  p_br.add_argument("--xml", type=Path, default=DRAGONBOT_XML, help="Robot MJCF XML")
   p_br.add_argument("--apply-xml", action="store_true")
   p_br.set_defaults(func=cmd_bridge)
 

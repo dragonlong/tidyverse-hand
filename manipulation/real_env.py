@@ -15,6 +15,8 @@ Enforces every hardware safety invariant identically to `SimDragonbotEnv`:
 
 from __future__ import annotations
 
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import math
@@ -34,6 +36,7 @@ from manipulation.api import (
     ARM_POSES,
     Action,
     CameraFrame,
+    EmptyCurrentModel,
     HAND_OPEN_16,
     HAND_OPEN_SLIDERS,
     HEAD_FIXED_DOWN_RAD,
@@ -47,6 +50,7 @@ from manipulation.api import (
     clamp_head_pan_tilt,
     get_dragonbot_xml,
     hand_q16_real_to_mj,
+    load_aero_hand_calib,
     load_empty_current_model,
     plan_unfold_waypoints,
     sliders_to_hand_q16,
@@ -55,6 +59,60 @@ from simulation.dragonbot_digital_twin.collision_guard import DragonbotCollision
 from simulation.dragonbot_digital_twin.twin_client import TwinBridgeClient
 
 MAGIC_FRAME = b"DBRG"
+
+
+def _load_real_empty_current_model(robot_version: RobotVersion) -> EmptyCurrentModel:
+  """Loads empirical empty-hand current model, overlaying V0.3 calibrated close curves if present."""
+  base = load_empty_current_model()
+  if robot_version != "v03":
+    return base
+  hand_cal = load_aero_hand_calib()
+  if not hand_cal or not isinstance(hand_cal.get("empty_close_curves_v03"), dict):
+    return base
+
+  curves = hand_cal["empty_close_curves_v03"]
+  knots_x = [arr.copy() for arr in base.act_knots_deg]
+  knots_y = [arr.copy() for arr in base.ma_knots]
+  hyst = base.open_to_close_ratio.copy()
+
+  for idx, key in (
+      (2, "thumb_mcp_ip"),
+      (3, "index"),
+      (4, "middle"),
+      (5, "ring"),
+      (6, "pinky"),
+  ):
+    pts = curves.get(key)
+    if not isinstance(pts, list) or not pts:
+      continue
+    pairs = sorted(
+        ((float(p["act_deg"]), float(p["ma"])) for p in pts if "act_deg" in p and "ma" in p),
+        key=lambda xy: xy[0],
+    )
+    if not pairs:
+      continue
+    gx: list[float] = [0.0]
+    gy: list[float] = [float(base.ma_knots[idx][0]) if len(base.ma_knots[idx]) > 0 else 15.0]
+    for xv, yv in pairs:
+      if xv - gx[-1] < 4.0:
+        gy[-1] = max(gy[-1], yv)
+      else:
+        gx.append(xv)
+        gy.append(max(gy[-1], yv))
+    if len(gx) >= 2 and gx[-1] < 280.0:
+      slope = max(2.5, (gy[-1] - gy[-2]) / max(gx[-1] - gx[-2], 5.0))
+      gx.append(280.0)
+      gy.append(gy[-1] + slope * (280.0 - gx[-1]))
+    knots_x[idx] = np.asarray(gx, dtype=np.float64)
+    knots_y[idx] = np.asarray(gy, dtype=np.float64)
+
+  if isinstance(hand_cal.get("hysteresis_open_vs_close"), dict):
+    hm = hand_cal["hysteresis_open_vs_close"]
+    for idx_h, key_h in ((2, "thumb_mcp_ip"), (3, "index"), (4, "middle"), (5, "ring"), (6, "pinky")):
+      if key_h in hm and "open_to_close_ratio" in hm[key_h]:
+        hyst[idx_h] = max(0.05, float(hm[key_h]["open_to_close_ratio"]))
+
+  return EmptyCurrentModel(act_knots_deg=knots_x, ma_knots=knots_y, open_to_close_ratio=hyst)
 
 
 def _fetch_camera_frame_http(
@@ -157,7 +215,7 @@ class RealDragonbotEnv:
         self_margin_m=self_margin_m,
         floor_clearance_m=floor_clearance_m,
     )
-    self.empty_model = load_empty_current_model()
+    self.empty_model = _load_real_empty_current_model(robot_version)
     self._hb_head_pt: Optional[np.ndarray] = (
         HEAD_FIXED_DOWN_RAD.copy() if robot_version == "v03" else None
     )
@@ -171,6 +229,11 @@ class RealDragonbotEnv:
     self._hb_hand_q = HAND_OPEN_16.copy()
     self._hb_torque_limit_ma: Optional[list[float]] = None
 
+    self._episode_t0: float = time.monotonic()
+    self._last_step_dt: float = 0.05
+    self._last_step_end_t: Optional[float] = None
+    self._cam_pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="real_cam")
+    self._hand_ma_hist: deque[np.ndarray] = deque(maxlen=3)
     self._prev_yam_q: Optional[np.ndarray] = None
     self._prev_obs_t: float = 0.0
     self._task_instruction: str = ""
@@ -310,6 +373,10 @@ class RealDragonbotEnv:
 
   def reset(self, *, task_instruction: str = "") -> Observation:
     self._task_instruction = task_instruction
+    self._stop_requested = False
+    self._prev_yam_q = None
+    self._prev_obs_t = 0.0
+    self._hand_ma_hist.clear()
     self._connect_and_arm()
     with self._lock:
       self._hb_hand_q = HAND_OPEN_16.copy()
@@ -318,9 +385,20 @@ class RealDragonbotEnv:
     blocked, _, msg = self._smooth_move_arm(ARM_POSES["unfold"])
     if blocked:
       raise RuntimeError(f"RealDragonbotEnv.reset failed: {msg}")
+    self._episode_t0 = time.monotonic()
+    self._last_step_dt = 0.05
+    self._last_step_end_t = time.monotonic()
     return self.get_observation()
 
   def step(self, action: Action, duration_s: float = 0.05) -> tuple[Observation, StepInfo]:
+    t_step_start = time.monotonic()
+    # Exclude stationary policy think pauses (e.g., VLM gate calls > 0.5 s) from episode clock
+    # so Gate-2/3/4 retry windows reflect actual physical execution time like SimDragonbotEnv.
+    if not self.dry_run and self._last_step_end_t is not None:
+      idle_gap = t_step_start - self._last_step_end_t
+      if idle_gap > 0.5:
+        self._episode_t0 += idle_gap
+
     info = StepInfo()
     if action.base_vel_local is not None and not self.allow_base:
       info.safety_event = "base_vel_local rejected (Base OFF stationary mode)"
@@ -340,13 +418,18 @@ class RealDragonbotEnv:
       with self._lock:
         self._hb_torque_limit_ma = tlim.tolist()
 
+    # Scale per-step velocity budget by actual step loop period (clamped <= 0.18 s for normal
+    # 20 Hz steps, while honoring larger explicit duration_s) so HTTP camera fetches do not
+    # throttle the arm to 0.04 rad/s and cause skill timeouts mid-descent.
+    dt_eff = max(float(duration_s), min(self._last_step_dt, 0.18), 0.02)
+
     # 1b. V0.3 Head Pan-Tilt (rate-limited when active; locked at HEAD_FIXED_DOWN_RAD in fixed_down)
     if self._hb_head_pt is not None:
       if self.head_mode == "fixed_down":
         self._hb_head_pt = HEAD_FIXED_DOWN_RAD.copy()
       elif action.head_pan_tilt_target is not None:
         pt_tgt = clamp_head_pan_tilt(action.head_pan_tilt_target)
-        max_h_step = HEAD_MAX_VEL_RAD_S * max(duration_s, 0.02)
+        max_h_step = HEAD_MAX_VEL_RAD_S * dt_eff
         dh = pt_tgt - self._hb_head_pt
         max_dh = float(np.max(np.abs(dh)))
         self._hb_head_pt = (
@@ -359,7 +442,7 @@ class RealDragonbotEnv:
         q_cur = self._hb_q.copy()
         hq_cur = self._hb_hand_q.copy()
       q_tgt = np.asarray(action.yam_q_target, dtype=np.float64).reshape(6)
-      max_step = self.max_yam_vel * max(duration_s, 0.02)
+      max_step = self.max_yam_vel * dt_eff
       delta = q_tgt - q_cur
       max_d = float(np.max(np.abs(delta)))
       if max_d > max_step:
@@ -376,10 +459,16 @@ class RealDragonbotEnv:
         with self._lock:
           self._hb_q = q_next.copy()
 
-    if not self.dry_run:
-      time.sleep(max(0.01, float(duration_s)))
-
+    # Fetch requested cameras while heartbeat streams q_next, then sleep only remaining dt.
     obs = self.get_observation(cameras=action.request_cameras)
+    if not self.dry_run:
+      rem = float(duration_s) - (time.monotonic() - t_step_start)
+      if rem > 0.002:
+        time.sleep(rem)
+      t_step_end = time.monotonic()
+      self._last_step_dt = max(float(duration_s), t_step_end - t_step_start)
+      self._last_step_end_t = t_step_end
+
     info.hand_net_contact_ma = self.empty_model.net_contact_ma(obs.hand_currents_ma, obs.hand_actuations_deg)
     if obs.hand_latched:
       info.safety_event = "hand_overcurrent_latched"
@@ -387,6 +476,7 @@ class RealDragonbotEnv:
 
   def get_observation(self, cameras: tuple[str, ...] = ("head_cam", "wrist_cam", "base_cam")) -> Observation:
     now = time.monotonic()
+    elapsed_s = max(0.0, now - self._episode_t0)
     if self.dry_run or self.bridge is None:
       with self._lock:
         yam_q = self._hb_q.copy()
@@ -397,7 +487,7 @@ class RealDragonbotEnv:
       latched = False
       cam_dict: dict[str, CameraFrame] = {}
       return Observation(
-          timestamp_s=time.time(),
+          timestamp_s=elapsed_s,
           yam_q=yam_q,
           yam_dq=yam_dq,
           hand_actuations_deg=hand_act,
@@ -420,7 +510,14 @@ class RealDragonbotEnv:
     self._prev_obs_t = now
 
     hand_act = np.asarray(tel.hand_actuations[:7], dtype=np.float64) if tel.hand_actuations else np.zeros(7)
-    hand_ma = np.asarray(tel.hand_currents_ma[:7], dtype=np.float64) if tel.hand_currents_ma else np.zeros(7)
+    hand_ma_raw = np.asarray(tel.hand_currents_ma[:7], dtype=np.float64) if tel.hand_currents_ma else np.zeros(7)
+    # 3-sample median rejects single-frame 20-40 ms Feetech acceleration inrush spikes so
+    # admittance does not snap fingers open mid-grasp (Robot-PC bridge still enforces raw HW latch).
+    self._hand_ma_hist.append(hand_ma_raw)
+    if len(self._hand_ma_hist) >= 3:
+      hand_ma = np.median(np.stack(list(self._hand_ma_hist), axis=0), axis=0)
+    else:
+      hand_ma = hand_ma_raw
     hand_tmp = np.asarray(tel.hand_temps_c[:7], dtype=np.float64) if tel.hand_temps_c else np.full(7, 28.0)
     latched = bool(
         tel.hand_latched
@@ -428,7 +525,8 @@ class RealDragonbotEnv:
     )
 
     cam_dict = {}
-    for cam in cameras:
+    if len(cameras) == 1:
+      cam = cameras[0]
       cam_dict[cam] = _fetch_camera_frame_http(
           cam=cam,
           model=self.model,
@@ -437,9 +535,24 @@ class RealDragonbotEnv:
           port=self.camera_port,
           head_pan_tilt_rad=self._hb_head_pt,
       )
+    elif len(cameras) > 1:
+      futs = {
+          cam: self._cam_pool.submit(
+              _fetch_camera_frame_http,
+              cam=cam,
+              model=self.model,
+              yam_q=yam_q,
+              host=self.camera_host,
+              port=self.camera_port,
+              head_pan_tilt_rad=self._hb_head_pt,
+          )
+          for cam in cameras
+      }
+      for cam, fut in futs.items():
+        cam_dict[cam] = fut.result()
 
     return Observation(
-        timestamp_s=time.time(),
+        timestamp_s=elapsed_s,
         yam_q=yam_q,
         yam_dq=yam_dq,
         hand_actuations_deg=hand_act,
@@ -462,7 +575,9 @@ class RealDragonbotEnv:
     return {
         "regime": "real_2300" if i_latch >= 2000.0 else "real_1500",
         "i_latch_ma": i_latch,
-        "allow_torque_limit": i_latch >= 2000.0,
+        # Stock aero_hand_node does not enforce /right/torque_limit in firmware yet; keep
+        # software anti-windup proportional admittance active to prevent sustained >2300 mA latches.
+        "allow_torque_limit": False,
         "max_yam_vel": self.max_yam_vel,
         "robot_version": self.robot_version,
         "head_mode": self.head_mode,
@@ -491,3 +606,4 @@ class RealDragonbotEnv:
       time.sleep(0.1)
       self.bridge.close()
       self.bridge = None
+    self._cam_pool.shutdown(wait=False)

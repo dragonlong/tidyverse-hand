@@ -266,67 +266,109 @@ class DexterousShoePolicy(StrategyGraspPolicy):
     # sneakers, and 460 g 145 mm tall boots even on unmodified bare_1500 hardware!
     # ------------------------------------------------------------------
     if p.collar_walls:
+      is_real_shelf = (
+          self._env_info.get("task_mode") == "shelf_pair"
+          and self._env_info.get("shelf_asset") == "real"
+      )
       wall_opts: list[tuple[float, float, dict]] = []
       for winfo in p.collar_walls:
-        out_yd = float(winfo["into_yaw_deg"]) + 180.0
-        while out_yd > 180.0:
-          out_yd -= 360.0
-        while out_yd < -180.0:
-          out_yd += 360.0
-        # Side walls hang balanced near CoM; rear wall is backup or preferred on tall boots
-        rear_bias = 14.0 if float(winfo["z_rim"]) < 0.125 else -6.0
-        prio = abs(out_yd) + (rear_bias if winfo["wall"] == "rear" else 0.0)
+        wname_i = str(winfo["wall"])
+        into_yd = float(winfo["into_yaw_deg"])
+        out_yd = ((into_yd + 180.0 + 180.0) % 360.0) - 180.0
+        # Side walls hang balanced near CoM; on tight-bay real shelf, axial rear & front-vamp grips
+        # map straight into Layer-2's +33 mm collision-free insertion yaw cone (+45..+115 deg)!
+        rear_bias = -25.0 if is_real_shelf else (14.0 if float(winfo["z_rim"]) < 0.125 else -6.0)
+        prio = abs(out_yd) + (rear_bias if wname_i == "rear" else 0.0)
         wall_opts.append((prio, out_yd, winfo))
+        if wname_i == "rear":
+          # Add Axial Front-Vamp collar grasp (`thumb_in_cav_front`): thumb inside cavity, 4 fingers
+          # over vamp/tongue along `into_yaw` -> balanced CoM lift (20-23 cm on bare_1500) AND exact TOE-IN!
+          front_info = dict(winfo)
+          front_info["wall"] = "front"
+          front_prio = abs(into_yd) + (-32.0 if is_real_shelf else 4.0)
+          wall_opts.append((front_prio, into_yd, front_info))
       wall_opts.sort(key=lambda x: x[0])
 
       for _, out_yd, winfo in wall_opts:
-        if abs(out_yd) > 98.0:
+        if abs(out_yd) > 165.0:
           continue
         wname = str(winfo["wall"])
         z_rim = float(winfo["z_rim"])
         cav = np.asarray(winfo["cav_xy"], dtype=np.float64)
-        # Exact MuJoCo-measured thumb_open = (-88.7 fwd, +56.7 left) -> dead-center cavity bullseye!
-        f_off = 0.084 if p.minor_len_m >= 0.077 else 0.079
-        l_off = -0.050
+        # Exact MuJoCo-measured V0.3 pregrasp FK: th_tip - grasp_site = (-93.8 fwd, +60.5 left).
+        # Rear heel wall is thinner (~28 mm) -> closer f_off=0.072 wraps 4 fingers solidly behind heel counter!
+        if wname == "rear":
+          f_off = 0.072
+          l_off = -0.056
+        elif wname == "front":
+          f_off = 0.092
+          l_off = -0.064
+        else:
+          f_off = 0.094 if p.minor_len_m >= 0.077 else 0.088
+          l_off = -0.060 if p.minor_len_m >= 0.077 else -0.055
         if z_rim < 0.078:
           # Low-profile leather loafer (66-76 mm): z >= 0.062 keeps > 6 mm floor clearance (0 collisions!)
           p_list = ((36.0, 0.062), (40.0, 0.064), (44.0, 0.066))
+        elif wname == "rear":
+          p_list = (
+              (42.0, float(np.clip(z_rim - 0.026, 0.062, 0.118))),
+              (38.0, float(np.clip(z_rim - 0.024, 0.062, 0.118))),
+              (46.0, float(np.clip(z_rim - 0.032, 0.064, 0.120))),
+          )
         else:
           p_list = (
-              (44.0, float(np.clip(z_rim - 0.036, 0.065, 0.118))),
-              (40.0, float(np.clip(z_rim - 0.032, 0.063, 0.120))),
-              (48.0, float(np.clip(z_rim - 0.042, 0.068, 0.116))),
+              (38.0, float(np.clip(z_rim - 0.026, 0.062, 0.118))),
+              (36.0, float(np.clip(z_rim - 0.022, 0.062, 0.118))),
+              (42.0, float(np.clip(z_rim - 0.032, 0.064, 0.120))),
           )
-        for yd_off in (0.0, 12.0, -12.0):
-          yd = float(np.clip(out_yd + yd_off, -98.0, 98.0))
+        if wname == "front":
+          # +30/+22 deg bias keeps thumb dead-center inside cavity while wrapping ALL 4 fingers solidly
+          # across the vamp & exterior collar wall (avoiding -25 deg where middle/ring/pinky hung wide).
+          yd_offs = (30.0, 22.0, 38.0, 12.0, 0.0, -15.0, -25.0)
+        elif wname == "rear":
+          yd_offs = (0.0, -22.0, 22.0, -38.0, 38.0, -52.0, 52.0)
+        else:
+          yd_offs = (0.0, 12.0, -12.0, -28.0, 28.0)
+        seen_yd: set[int] = set()
+        for yd_off in yd_offs:
+          yd_raw = ((out_yd + yd_off + 180.0) % 360.0) - 180.0
+          if abs(yd_raw) > 122.0:
+            continue
+          yd = float(yd_raw)
+          if int(round(yd)) in seen_yd:
+            continue
+          seen_yd.add(int(round(yd)))
           yr = math.radians(yd)
           fwd = np.array([math.cos(yr), math.sin(yr), 0.0])
           left = np.array([-math.sin(yr), math.cos(yr), 0.0])
           for pitch_d, z_g in p_list:
             r_g = hand_target_rot("top_down", yaw_deg=yd, pitch_deg=pitch_d, roll_deg=0.0)
-            r_s = hand_target_rot("top_down", yaw_deg=yd, pitch_deg=max(20.0, pitch_d - 16.0), roll_deg=0.0)
-            r_l = hand_target_rot("top_down", yaw_deg=yd, pitch_deg=max(18.0, pitch_d - 18.0), roll_deg=0.0)
+            r_s = hand_target_rot("top_down", yaw_deg=yd, pitch_deg=max(16.0, pitch_d - 18.0), roll_deg=0.0)
+            r_l = hand_target_rot("top_down", yaw_deg=yd, pitch_deg=6.0 if is_real_shelf else max(12.0, pitch_d - 22.0), roll_deg=0.0)
             g_pt = np.array([float(cav[0]), float(cav[1]), z_g]) + f_off * fwd + l_off * left
             app_z = min(0.45, max(z_g + 0.115, z_rim + 0.080))
             a_pt = np.array([g_pt[0], g_pt[1], app_z])
-            s_pt = g_pt + np.array([0.0, 0.0, 0.050])
-            lift_z = min(0.50, max(z_g + 0.285, z_rim + 0.255))
-            l_pt = np.array([min(g_pt[0], 0.63), g_pt[1], lift_z])
-            # Verified setdown compensation:
-            # - rear-wall grip pulls shoe (-7.5 cm fwd, -3.5 cm left) during wrap/tilt -> add (+6.2f, +3.4l)
-            # - side-wall grip pulls ~(-1.4 cm fwd) -> add (+1.4f)
-            plc_f = 0.062 if wname == "rear" else 0.014
-            plc_l = 0.034 if wname == "rear" else 0.0
+            s_pt = g_pt + np.array([0.0, 0.0, 0.055])
+            is_shelf = self._env_info.get("task_mode") == "shelf_pair"
+            lift_z = min(0.50, max(z_g + (0.375 if is_shelf else 0.345), z_rim + (0.355 if is_shelf else 0.315)))
+            l_pt = np.array([min(g_pt[0], 0.62), g_pt[1], lift_z])
+            # Calibrated setdown compensation (cancels compliant 5-finger pull during wrap/lift):
+            if wname == "rear":
+              plc_f, plc_l = 0.016, 0.004
+            elif wname == "front":
+              plc_f, plc_l = 0.012, 0.002
+            else:
+              plc_f, plc_l = 0.016, 0.004
             p_pt = g_pt + plc_f * fwd + plc_l * left + np.array([0.0, 0.0, 0.008])
             p_pt[0] = min(p_pt[0], 0.730)
-            ret_pt = np.array([p_pt[0], p_pt[1], min(0.45, max(p_pt[2] + 0.115, z_rim + 0.085))])
+            ret_pt = np.array([p_pt[0], p_pt[1], min(0.45, max(p_pt[2] + 0.120, z_rim + 0.095))])
             cands.append({
                 "family": "thumb_in_cav",
                 "strategy": f"thumb_in_cav_{wname}",
                 "synergy": "power_wrap",
-                "require_place_ik": (wname == "rear"),
+                "require_place_ik": (wname == "rear" and not is_real_shelf),
                 "yaw_deg": yd,
-                "yaw_off_abs": abs(yd_off),
+                "yaw_off_abs": abs(yd_off) if wname not in ("front", "rear") else (0.0 if yd_off in (0.0, -25.0, 20.0, 25.0) else 10.0),
                 "z_opt_idx": 0 if pitch_d == p_list[0][0] else 1,
                 "is_diag": False,
                 "is_neg_diag": False,
@@ -345,12 +387,12 @@ class DexterousShoePolicy(StrategyGraspPolicy):
     # ------------------------------------------------------------------
     wx, wy = (float(p.best_waist_xy[0]), float(p.best_waist_xy[1])) if p.best_waist_xy is not None else (cx, cy)
     wz = float(p.best_waist_z_m) if p.best_waist_z_m > 0.02 else float(p.height_m)
-    base_yaws = _ortho_yaw_candidates(p.major_yaw_rad, max_abs_deg=102.0)
+    base_yaws = _ortho_yaw_candidates(p.major_yaw_rad, max_abs_deg=118.0)
 
     ordered_yaws: list[tuple[float, float, bool, bool]] = []
     for off in (0.0, 10.0, -10.0, 18.0, -18.0):
       for by in base_yaws:
-        ordered_yaws.append((float(np.clip(by + off, -104.0, 104.0)), abs(off), False, False))
+        ordered_yaws.append((float(np.clip(by + off, -118.0, 118.0)), abs(off), False, False))
     for diag_y in (-52.0, -60.0, -44.0, 52.0):
       ordered_yaws.append((float(diag_y), 45.0, True, diag_y <= -40.0))
 
@@ -361,10 +403,10 @@ class DexterousShoePolicy(StrategyGraspPolicy):
       if h_loc < 0.076:
         # Low-profile loafer / flat shoe on side
         return ((44.0, 0.064), (48.0, 0.067), (40.0, 0.063), (52.0, 0.070)), "power_wrap", 30.0
-      if h_loc < 0.106:
-        # Standard sneaker / running shoe on side or upside down (matches baseline's 100% upside_down!)
+      if h_loc < 0.128:
+        # Standard sneaker / chunky running shoe on side or upside down (real sand shoe = 109-119 mm!)
         return ((46.0, 0.066), (44.0, 0.065), (50.0, 0.068), (42.0, 0.064), (54.0, 0.071)), "power_wrap", 30.0
-      # Tall ankle boot on-side or upside-down (106-180 mm)
+      # Tall ankle boot on-side or upside-down (128-180 mm)
       z_nom = float(np.clip(h_loc - 0.024, 0.074, 0.096))
       return ((46.0, z_nom), (50.0, z_nom + 0.006), (42.0, max(0.066, z_nom - 0.006))), "power_wrap", 30.0
 
@@ -388,7 +430,8 @@ class DexterousShoePolicy(StrategyGraspPolicy):
           app_z = min(0.45, max(z_g + 0.115, float(p.height_m) + 0.070))
           a_pt = np.array([g_pt[0], g_pt[1], app_z])
           s_pt = g_pt + np.array([0.0, 0.0, 0.045])
-          lift_z = min(0.50, max(z_g + 0.275, float(p.height_m) + 0.205))
+          is_shelf = self._env_info.get("task_mode") == "shelf_pair"
+          lift_z = min(0.50, max(z_g + (0.375 if is_shelf else 0.305), float(p.height_m) + (0.320 if is_shelf else 0.235)))
           l_pt = np.array([min(g_pt[0], 0.64), g_pt[1], lift_z])
           plc_f = 0.050 if is_nd else (0.034 if p.state == "side_shoe" else 0.024)
           plc_l = -0.044 if is_nd else (0.010 if p.state == "side_shoe" else 0.0)
@@ -432,12 +475,50 @@ class DexterousShoePolicy(StrategyGraspPolicy):
     # True hollow collar -> Thumb-in-Cavity + 4-Finger Exterior Wrap is mechanical form closure!
     has_deep_collar = p.collar_walls is not None and p.cavity_depth_m >= 0.036
     is_compact_slim = (p.minor_len_m < 0.075 and p.height_m < 0.088 and p.height_m > 0.072)
+    is_real_shelf = (
+        self._env_info.get("task_mode") == "shelf_pair"
+        and self._env_info.get("shelf_asset") == "real"
+    )
+    # On tight-bay real 4-tier rack, Layer 2 insertion requires des_hand_yaw in [+52, +116] deg
+    # (sweet spot +84 deg = +15..+33 mm true clearance from Tier 2 & Tier 3!). Score exact Layer-2 cone fit!
+    if is_real_shelf:
+      shoe_yd = math.degrees(p.major_yaw_rad)
+      yaw_rel = ((shoe_yd - yd + 180.0) % 360.0) - 180.0
+      best_cone_dist = 180.0
+      in_cone = False
+      for tgt_sy in (90.0, -90.0):
+        dh = ((tgt_sy - yaw_rel + 180.0) % 360.0) - 180.0
+        # Allow +-24 deg yaw nudge inside Layer-2 bay (well inside 35 deg pair alignment gate!)
+        if 32.0 <= dh <= 136.0:
+          dist = max(0.0, 56.0 - dh, dh - 112.0) + 0.02 * abs(dh - 84.0)
+          if dist < best_cone_dist:
+            best_cone_dist = dist
+            if 36.0 <= dh <= 132.0:
+              in_cone = True
+      if in_cone:
+        score += 2.8 - 0.04 * best_cone_dist
+      else:
+        score -= 3.5
+
     if fam == "thumb_in_cav":
       if has_deep_collar and not is_compact_slim:
         score += 4.2
-        if cand["strategy"] == "thumb_in_cav_rear":
-          score += 0.25 if p.height_m >= 0.120 else -0.25
-        score -= 0.9 * (abs(yd) / 90.0) + 0.02 * off_abs + 0.08 * z_idx
+        if cand["strategy"] == "thumb_in_cav_front":
+          # On tight-bay real 4-tier rack, axial front-vamp grip gives dead-level CoM balance AND exact TOE-IN Layer-2 entry!
+          if is_real_shelf:
+            score += 1.45
+          else:
+            score += 0.15
+        elif cand["strategy"] == "thumb_in_cav_rear":
+          # Rear-heel grip maps cleanly into Layer-2's +33 mm clearance cone (heel-in parallel)!
+          if is_real_shelf:
+            score += 1.25
+          else:
+            score += 0.25 if p.height_m >= 0.120 else -0.25
+        elif is_real_shelf:
+          # Side-wall grips generally require 0/180 deg shelf insertion (unless strongly angled into cone)
+          score -= 0.80
+        score -= 0.70 * (abs(yd) / 90.0) + 0.015 * off_abs + 0.08 * z_idx
       elif has_deep_collar:
         score += 1.6 - 0.9 * (abs(yd) / 90.0)
       else:

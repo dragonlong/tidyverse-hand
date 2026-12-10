@@ -1,0 +1,9 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mujoco model="Shoe rack, fixed">
+  <include file="rack_assets.xml" />
+  <worldbody>
+    <body name="shoe_rack">
+      <include file="rack_parts.xml" />
+    </body>
+  </worldbody>
+</mujoco>

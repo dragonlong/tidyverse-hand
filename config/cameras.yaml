@@ -15,7 +15,7 @@ cameras:
     parent_body: base_link
     has_depth: true
     depth_scale: 0.0010000000474974513
-    mount_note: "Mounted on rear-right vertical mast on TidyBot2 deck, upright, looking forward/down over YAM arm and workspace. Currently on USB 2.1 port (supports 640x480@30; move to USB 3.x port/cable for 1280x720@30)."
+    mount_note: "DragonBot V0.3 DragonCrane v2.1 rear 2020 H-frame forward overhead boom tip, currently on fixed/unactuated tilt bracket (~53.4 deg downward pitch, -4.4 deg yaw) looking over YAM arm, floor sweet spot, and 3-tier shoe rack. On USB 2.1 port (640x480@15)."
     stream:
       width: 640
       height: 480
@@ -48,26 +48,29 @@ cameras:
       cy: 240.6143
     mode: eye_to_hand
     extrinsics_opencv:
-      pos: [-0.225863, 0.148563, 1.258204]
-      quat_wxyz: [0.386654, -0.566368, 0.599701, -0.412413]
+      pos: [0.215077, -0.043796, 1.258719]
+      quat_wxyz: [0.212177, -0.647782, 0.694218, -0.23113]
       T_parent_cam:
-        - [-0.05945184043135152, -0.36038163939580314, 0.9309084555721465, -0.22586307905474426]
-        - [-0.9982253820665111, 0.01828615292618645, -0.0566718908218927, 0.1485633543067204]
-        - [0.0034007745431811026, -0.9326256969425376, -0.3608292451215022, 1.2582044375639905]
+        - [-0.07071907040516716, -0.8013225676288999, 0.5940378402843172, 0.2150773899489136]
+        - [-0.9974844797278477, 0.053914587948319326, -0.046020972484596794, -0.04379625735044942]
+        - [0.004850338451497616, -0.5957980864479089, -0.803119614006479, 1.2587185787830732]
         - [0.0, 0.0, 0.0, 1.0]
     extrinsics_mujoco:
-      pos: [-0.225863, 0.148563, 1.258204]
-      quat_wxyz: [0.566368, 0.386654, -0.412413, -0.599701]
+      pos: [0.215077, -0.043796, 1.258719]
+      quat_wxyz: [0.647782, 0.212177, -0.23113, -0.694218]
       fovy_deg: 64.0344
       resolution: [640, 480]
     calibration_metrics:
+      hardware_version: v03
       detector: ecc_homography_board_B
       init_method: DANIILIDIS
-      init_reproj_rms_px: 2.8399
-      final_reproj_rms_px: 0.2573
-      loocv_reproj_rms_px: 0.3276
-      num_frames: 15
-      num_corners: 225
+      init_reproj_rms_px: 1.4327
+      final_reproj_rms_px: 0.2639
+      loocv_reproj_rms_px: 0.328
+      num_frames: 20
+      num_corners: 300
+      pitch_down_deg: 53.429
+      yaw_deg: -4.43
     depth_calibration_note:
       status: occ_and_tare_flashed_to_eeprom_2026_12_06
       occ_health: -0.0323
@@ -88,7 +91,7 @@ cameras:
     parent_body: link_6
     has_depth: true
     depth_scale: 0.0010000000474974513
-    mount_note: "Eye-in-hand in white 3D-printed bracket beneath Aero Hand palm on YAM link_6, mounted inverted+rolled (~155 deg); fingers visible along bottom edge of native frame. Keep raw frames unrotated for exact intrinsics & hand-eye calibration."
+    mount_note: "DragonBot V0.3 compact split-clamp (08a+08b) beneath Aero Hand palm on YAM link_6, mounted inverted (~178.5 deg roll, +11.4 deg inward yaw, -0.7 deg pitch) so USB-C cable exits cleanly on pinky side with zero thumb occlusion; 4 fingers along bottom edge. Keep raw frames unrotated for exact intrinsics & hand-eye calibration."
     stream:
       width: 640
       height: 480
@@ -120,26 +123,28 @@ cameras:
       cy: 242.7168
     mode: eye_in_hand
     extrinsics_opencv:
-      pos: [0.085119, 0.088565, -0.018322]
-      quat_wxyz: [0.224086, -0.019177, -0.058939, 0.972596]
+      pos: [0.046614, 0.080806, 0.015964]
+      quat_wxyz: [0.012097, -0.099325, -0.004424, 0.994972]
       T_parent_cam:
-        - [-0.8988350902610706, -0.43363051293467575, -0.06371859043782374, 0.08511921019698165]
-        - [0.43815169207162663, -0.8926231176660847, -0.10605217839747458, 0.08856482004879031]
-        - [-0.010889226333561992, -0.12324182755902867, 0.9923169235127289, -0.01832201993077821]
+        - [-0.9799763159355084, -0.023192972519168034, -0.19775870709325163, 0.046613822421422875]
+        - [0.024950461226186035, -0.9996682045233041, -0.006399636689259476, 0.08080577538431158]
+        - [-0.19754466505089413, -0.01120566333953706, 0.9802298395881708, 0.015964352541757907]
         - [0.0, 0.0, 0.0, 1.0]
     extrinsics_mujoco:
-      pos: [0.085119, 0.088565, -0.018322]
-      quat_wxyz: [0.019177, 0.224086, 0.972596, 0.058939]
+      pos: [0.046614, 0.080806, 0.015964]
+      quat_wxyz: [0.099325, 0.012097, 0.994972, 0.004424]
       fovy_deg: 42.9786
       resolution: [640, 480]
     calibration_metrics:
+      hardware_version: v03
+      frames_used: 000..015 (all 16)
       init_method: DANIILIDIS
-      init_reproj_rms_px: 3.2544
-      final_reproj_rms_px: 1.4066
-      loocv_reproj_rms_px: 2.0222
-      num_frames: 10
-      num_corners: 217
-      d435_depth_vs_pnp_mm: 0.3
+      init_reproj_rms_px: 4.8952
+      final_reproj_rms_px: 2.8584
+      loocv_reproj_rms_px: 3.8169
+      num_frames: 16
+      num_corners: 372
+      d435_depth_vs_pnp_mm: 4.31
   base_cam:
     role: mobile_base_front
     type: logitech_rgb

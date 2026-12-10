@@ -30,6 +30,12 @@ ObjectName = Literal[
     "cad_sandal_slide",
     "cad_boot_high",
     "cad_sneaker_slim",
+    "real_sand_shoe",
+    "real_sand_shoe_left",
+    "real_sand_shoe_right",
+    "real_olive_shoe",
+    "real_olive_shoe_left",
+    "real_olive_shoe_right",
 ]
 ObjectState = Literal["upright", "lying", "on_side_left", "on_side_right", "upside_down"]
 
@@ -145,7 +151,67 @@ OBJECT_SPECS: dict[str, ObjectSpec] = {
         supported_states=("upright", "on_side_left", "on_side_right", "upside_down"),
         instruction="Pick up the slim canvas sneaker, lift it cleanly, and place it back down.",
     ),
+    # Real2Sim photo-reconstructed shoe assets (sand_shoes & shoe_assets)
+    "real_sand_shoe": ObjectSpec(
+        name="real_sand_shoe",
+        family="shoe",
+        mass_kg=0.310,
+        friction_range=(0.58, 0.72),
+        nominal_size_m=(0.266, 0.1116, 0.086),
+        supported_states=("upright", "on_side_left", "on_side_right", "upside_down"),
+        instruction="Pick up the beige sand trainer shoe, lift it cleanly, and place it back down.",
+    ),
+    "real_sand_shoe_right": ObjectSpec(
+        name="real_sand_shoe_right",
+        family="shoe",
+        mass_kg=0.310,
+        friction_range=(0.58, 0.72),
+        nominal_size_m=(0.266, 0.1116, 0.086),
+        supported_states=("upright", "on_side_left", "on_side_right", "upside_down"),
+        instruction="Pick up the right beige sand trainer shoe, lift it cleanly, and place it back down.",
+    ),
+    "real_sand_shoe_left": ObjectSpec(
+        name="real_sand_shoe_left",
+        family="shoe",
+        mass_kg=0.310,
+        friction_range=(0.58, 0.72),
+        nominal_size_m=(0.266, 0.1116, 0.086),
+        supported_states=("upright", "on_side_left", "on_side_right", "upside_down"),
+        instruction="Pick up the left beige sand trainer shoe, lift it cleanly, and place it back down.",
+    ),
+    "real_olive_shoe": ObjectSpec(
+        name="real_olive_shoe",
+        family="shoe",
+        mass_kg=0.300,
+        friction_range=(0.58, 0.72),
+        nominal_size_m=(0.300, 0.1128, 0.090),
+        supported_states=("upright", "on_side_left", "on_side_right", "upside_down"),
+        instruction="Pick up the olive ASICS running shoe, lift it cleanly, and place it back down.",
+    ),
+    "real_olive_shoe_right": ObjectSpec(
+        name="real_olive_shoe_right",
+        family="shoe",
+        mass_kg=0.300,
+        friction_range=(0.58, 0.72),
+        nominal_size_m=(0.300, 0.1128, 0.090),
+        supported_states=("upright", "on_side_left", "on_side_right", "upside_down"),
+        instruction="Pick up the right olive ASICS running shoe, lift it cleanly, and place it back down.",
+    ),
+    "real_olive_shoe_left": ObjectSpec(
+        name="real_olive_shoe_left",
+        family="shoe",
+        mass_kg=0.300,
+        friction_range=(0.58, 0.72),
+        nominal_size_m=(0.300, 0.1128, 0.090),
+        supported_states=("upright", "on_side_left", "on_side_right", "upside_down"),
+        instruction="Pick up the left olive ASICS running shoe, lift it cleanly, and place it back down.",
+    ),
 }
+
+REAL2SIM_SHOE_NAMES: tuple[ObjectName, ...] = (
+    "real_sand_shoe",
+    "real_olive_shoe",
+)
 
 # Diverse 6-shoe sculpted CAD evaluation suite (6 models x 4 states = 24 cells!)
 CAD_SHOE_NAMES: tuple[ObjectName, ...] = (
@@ -307,6 +373,22 @@ def add_benchmark_object_to_spec(
   pfx = str(name_prefix)
 
   pos, quat = compute_spawn_pose(obj_name, state, xy, yaw_rad)
+
+  # Real2Sim photo-reconstructed shoe assets attach their full XML sub-spec directly
+  if obj_name.startswith("real_"):
+    from simulation.dragonbot_grasp_bench.real2sim_assets import add_real2sim_shoe_to_spec
+
+    return add_real2sim_shoe_to_spec(
+        scene_spec=scene_spec,
+        obj_name=obj_name,
+        pos=pos,
+        quat=quat,
+        friction_slide=friction_slide,
+        mass_scale=mass_scale,
+        body_name=body_name,
+        name_prefix=name_prefix,
+    )
+
   body = scene_spec.worldbody.add_body()
   body.name = body_name
   body.pos = pos.tolist()

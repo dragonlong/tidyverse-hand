@@ -932,7 +932,7 @@ class StrategyGraspPolicy:
     # Early-exit once active fingers settle inside safe contact band (saves ~0.6-1.0s per episode!)
     ma = np.abs(obs.hand_currents_ma[2:7])
     min_ticks = 22 if allow_tl else 26
-    max_ticks = 34 if allow_tl else 38
+    max_ticks = 48 if allow_tl else 54
     band_lo = 1580.0 if allow_tl else 1180.0
     if self._phase_ticks >= min_ticks and int(np.sum(ma >= band_lo)) >= 3 and float(np.max(ma)) < (2150.0 if allow_tl else 1450.0):
       self._close_settled_ticks += 1

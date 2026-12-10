@@ -22,41 +22,60 @@ from manipulation.api import (
     THUMB_ABD_MIN_SLIDER,
     clamp_hand_sliders,
     find_hand_actuator_ids,
+    load_aero_hand_calib,
     load_empty_current_model,
 )
 
-# MuJoCo right_hand_wrist.xml actuator order (indices 9..15 of dragonbot.xml):
-#   9: index tendon, 10: middle tendon, 11: ring tendon, 12: pinky tendon,
-#   13: thumb_cmc_abd (joint), 14: th1_cmc tendon, 15: th2_mcp_ip tendon
-HAND_OPEN_CTRL_MJ = np.array([0.107446, 0.108143, 0.107442, 0.109290, 0.00, 0.038356, 0.109869], dtype=np.float64)
-HAND_CLOSED_CTRL_MJ = np.array([0.056, 0.056, 0.056, 0.056, 1.7453, 0.0245, 0.076], dtype=np.float64)
+# MuJoCo right_hand_wrist.xml actuator order (V0.2: 9..15, V0.3: 11..17):
+#   [0:index, 1:middle, 2:ring, 3:pinky, 4:thumb_cmc_abd, 5:th1_cmc, 6:th2_mcp_ip]
+# Calibrated 2026-12-10 via multi-view Option A render-and-compare on physical DragonBot V0.3
+# (`config/aero_hand_calib.json`, `logs/aero_hand_calib/session_v03/`):
+#   - 4-finger RMS dropped 21-24 deg -> 2.25-3.30 deg (distal_spring ~9.5 kN/m, mcp_spring ~5-14 N/m)
+#   - thumb_flex RMS dropped 20.6 deg -> 6.8 deg (pixel-locked 45/65/85% side-profile)
+_DEFAULT_HAND_OPEN_CTRL_MJ = np.array(
+    [0.107470, 0.112386, 0.110820, 0.113282, 0.000000, 0.038356, 0.111858], dtype=np.float64
+)
+_DEFAULT_HAND_CLOSED_CTRL_MJ = np.array(
+    [0.066636, 0.067067, 0.064546, 0.065556, 1.745300, 0.024500, 0.086062], dtype=np.float64
+)
+
+
+def _load_ctrl_bounds_mj() -> tuple[np.ndarray, np.ndarray]:
+  cfg = load_aero_hand_calib()
+  if cfg and len(cfg.get("hand_open_ctrl_mj", [])) == 7 and len(cfg.get("hand_closed_ctrl_mj", [])) == 7:
+    return (
+        np.asarray(cfg["hand_open_ctrl_mj"], dtype=np.float64),
+        np.asarray(cfg["hand_closed_ctrl_mj"], dtype=np.float64),
+    )
+  return _DEFAULT_HAND_OPEN_CTRL_MJ.copy(), _DEFAULT_HAND_CLOSED_CTRL_MJ.copy()
+
+
+HAND_OPEN_CTRL_MJ, HAND_CLOSED_CTRL_MJ = _load_ctrl_bounds_mj()
 
 # Conversion from physical actuator index [0:th_abd, 1:th_cmc, 2:th_mcp_ip, 3:idx, 4:mid, 5:rng, 6:pnk]
-# to MuJoCo actuator index offset within [9..15]:
+# to MuJoCo actuator index offset within hand actuator array:
 PHYS7_TO_MJ7 = [4, 5, 6, 0, 1, 2, 3]
 MJ7_TO_PHYS7 = [3, 4, 5, 6, 0, 1, 2]
 
-# Empirical MuJoCo empty-air tendon pull force (N) vs physical actuation angle (deg),
-# measured directly on dragonbot.xml (see 2026-12-07 probe):
-#   idx/mid/rng/pnk: ~0.3 N at 0 deg -> 5.1 N at 80 deg -> 8.5 N at 148 deg -> 10.5 N at 202 deg -> 13.6 N at 235 deg
-#   thumb_mcp_ip:    ~0.2 N at 0 deg -> 16.0 N at 76..150 deg -> 17.6 N at 185 deg
+# Empirical MuJoCo empty-air unilateral tendon pull force (N) vs physical actuation angle (deg),
+# probed 2026-12-10 on calibrated `right_hand_wrist.xml` springs (`forcelimited="true" forcerange="-115 0"`):
 _MJ_EMPTY_FORCE_KNOTS_X = [
-    np.array([0.0, 100.0]),                                  # thumb_abd (Nm)
-    np.array([0.0, 35.0]),                                   # thumb_cmc (N)
-    np.array([0.0, 20.0, 76.0, 148.0, 185.0, 240.0]),        # thumb_mcp_ip (N)
-    np.array([0.0, 80.0, 148.0, 202.0, 235.0, 270.0]),       # index (N)
-    np.array([0.0, 80.0, 148.0, 202.0, 235.0, 270.0]),       # middle (N)
-    np.array([0.0, 80.0, 148.0, 202.0, 235.0, 270.0]),       # ring (N)
-    np.array([0.0, 76.0, 140.0, 192.0, 223.0, 270.0]),       # pinky (N)
+    np.array([0.0, 100.0]),                                    # thumb_abd (Nm)
+    np.array([0.0, 35.0]),                                     # thumb_cmc (N)
+    np.array([0.0, 19.7, 40.8, 75.0, 108.8, 140.5, 162.4, 240.0]),  # thumb_mcp_ip (N)
+    np.array([0.0, 40.4, 69.0, 97.9, 156.7, 196.3, 270.0]),    # index (N)
+    np.array([0.0, 28.5, 60.8, 81.5, 152.2, 196.4, 270.0]),    # middle (N)
+    np.array([0.0, 33.1, 65.9, 101.5, 165.8, 210.3, 270.0]),   # ring (N)
+    np.array([0.0, 33.3, 67.4, 106.8, 171.2, 216.8, 270.0]),   # pinky (N)
 ]
 _MJ_EMPTY_FORCE_KNOTS_Y = [
     np.array([0.05, 0.05]),
-    np.array([0.5, 8.0]),
-    np.array([0.3, 4.0, 16.0, 16.5, 17.6, 20.0]),
-    np.array([0.3, 5.1, 8.5, 10.5, 13.5, 16.5]),
-    np.array([0.3, 5.1, 8.5, 10.5, 13.6, 16.5]),
-    np.array([0.3, 5.1, 8.5, 10.5, 13.5, 16.5]),
-    np.array([0.3, 5.0, 8.2, 10.4, 13.5, 16.5]),
+    np.array([0.0, 8.0]),
+    np.array([0.0, 0.0, 16.2, 15.8, 14.1, 14.9, 16.4, 19.0]),
+    np.array([0.0, 0.7, 0.6, 29.5, 27.2, 27.5, 31.0]),
+    np.array([0.0, 0.8, 0.5, 34.2, 28.8, 28.8, 32.0]),
+    np.array([0.0, 0.7, 0.6, 26.8, 26.0, 25.6, 29.0]),
+    np.array([0.0, 0.9, 0.7, 26.6, 27.3, 26.6, 30.0]),
 ]
 
 # Feetech HLS3606M contact force -> current gain (mA per N of net tendon tension; Nm for thumb_abd)
@@ -186,8 +205,8 @@ def configure_hand_contacts(
       # thumb_abd joint actuator (Nm)
       model.actuator_forcerange[int(mj_idx)] = [-1.5, 1.5]
     else:
-      # Tendon actuators pull negatively to shorten tendon (flex); release gently positively
-      model.actuator_forcerange[int(mj_idx)] = [-115.0, 25.0]
+      # Unilateral tendon pull only (strings pull negatively to flex; slack = 0 N, never push)
+      model.actuator_forcerange[int(mj_idx)] = [-115.0, 0.0]
 
 
 class AeroHandSimModel:

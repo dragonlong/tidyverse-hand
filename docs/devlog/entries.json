@@ -1,6 +1,6 @@
 {
   "project": "Dragonbot V0.2 / V0.3 \u2014 TidyVerse",
-  "last_updated": "2026-12-09",
+  "last_updated": "2026-12-10",
   "robot_host": "dragonx@dragonx-MINI-S.local",
   "ros_domain_id": 15,
   "roadmap": [
@@ -123,6 +123,30 @@
       "status": "done",
       "date": "2026-12-09",
       "notes": "DragonCrane v2.1 rear 2020 H-frame (fixed tilt bracket for head_cam D455) + split-clamp 08a+08b wrist D435 physically built & calibrated: head_cam 0.264 px BA / 0.328 px LOOCV (20/20 ECC, 53.43 deg pitch-down), wrist_cam 2.86 px BA / 1-3 px fingertip lock / 2.79 mm D435 depth / 3.10 mm stationarity / 2.24 px J6 flex / 7.5 mm base_cam loop closure; T0.1 0.00 mm parity with dragonbot_v03.xml (preserving 2-DOF pan-tilt); touch-demo +50 mm hover PASS."
+    },
+    {
+      "id": "task7b_aero_hand_calib",
+      "phase": "Calibration",
+      "title": "Task 7B: Zero-Marker 5-Digit Aero Hand Tendon/Spring & Hysteresis Calibration",
+      "status": "done",
+      "date": "2026-12-10",
+      "notes": "71 multi-view frames across 4 poses (zero markers/tape). Cut 4-finger RMS 21-24 -> 2.25-3.30 deg and thumb_flex 20.6 -> 6.8 deg (pixel-locked 45/65/85%); switched right_hand_wrist.xml to unilateral pull-only tendons [-115, 0], re-probed _MJ_EMPTY_FORCE_KNOTS, added directional hysteresis to EmptyCurrentModel; all sim2real contracts PASS."
+    },
+    {
+      "id": "task8_v03_real2sim_bench",
+      "phase": "DragonBot V0.3",
+      "title": "Task 8: Real2Sim Benchmark (sand/olive shoes + 4-tier rack) & Closed-Loop Agentic Iteration",
+      "status": "done",
+      "date": "2026-12-10",
+      "notes": "Vendored user real2sim MuJoCo assets (sand_shoes, shoe_assets, 17 cm bay shoe_shelf_mujoco), added real robot-to-rack collision grading & parallel runner (run_real2sim_benchmark.py), added eye-in-hand G1_SHELF_PEEK (1.5 mm Z / 2.0 mm bay-h err), delta bump baseline, PCA cavity axis, 12.8 cm sneaker cutoff, and proportional mid-bay shelf cursor. Floor: 39.6%->45.8% PASS / 54.2%->66.7% LIFT (bare_1500 29.2%->45.8%, upside_down 50%->75%, on_side_right 91.7% LIFT, 0 col / 0 latch). Real Shelf L2: floor pick 4.2%->91.7% (100% silicone_2300), shelf lift 4.2%->29.2%, 0 guard viols; documented 17.0 cm vertical stack limit (9.0 cm shoe + 10.5 cm thumb-in-cav hand > 17 cm) & proved ext_heel_55 flat Layer-2 landing (finZ=35.9 cm, tilt=1.5 deg). Live --vlm subagent (flash): Floor PASS (1.19 cm) & Shelf G3=1 (0.96-0.98 conf)."
+    },
+    {
+      "id": "task9_v03_first_real_shoe",
+      "phase": "DragonBot V0.3",
+      "title": "Task 9: First Physical V0.3 Closed-Loop Shoe Grasp Bring-Up (9 Base-OFF Trials)",
+      "status": "in_progress",
+      "date": "2026-12-10",
+      "notes": "Ran 9 live Base-OFF trials on DragonBot V0.3 (--policy agentic --vlm subagent flash, --max-vel 0.16) against the olive-green ASICS sneaker (0 collisions). Fixed 5 real-hardware gaps: RealDragonbotEnv relative monotonic clock + V0.3 empty curves + parallel cam fetch pacing + 3-sample inrush median filter + honest allow_torque_limit=False; yam_safe_controller V0.3 robot_xml + 8.0 mm floor margin + bounded i_trim (5.6x tighter tracking: 0.041->0.0073 rad, dz 12.1->3.9 mm); thumb_in_cav_front +30 deg / l_off=-0.064 + 54-tick settle. Trial 5 lifted forefoot 6-8 cm & triggered live Gate-4 recovery; Trial 9 achieved 1.7 mm align, descended_clean (2.76 s), deep thumb-in-collar entry, live g4_lift_retries=1, 0 latches (28-33 C). Next: enforce full 5-finger exterior contact (shoe inside x=[0.56,0.66]m or side-wall wrap) + silicone pads + Robot-PC aero_hand_open rebuild."
     }
   ],
   "calibration_params": [
@@ -221,9 +245,37 @@
       "value": "head_cam (D455 fixed boom): [+0.2151, -0.0438, +1.2587] m, pitch_down=53.43 deg, yaw=-4.43 deg, 0.264 px BA / 0.328 px LOOCV (20/20 ECC); wrist_cam (D435 08a+08b): [+0.0466, +0.0808, +0.0160] m, 178.5 deg roll / +11.4 deg yaw, 2.86 px BA / 1-3 px overlay lock / 2.79 mm depth / 3.10 mm stationarity / 2.24 px J6 flex / 7.5 mm base_cam closure; T0.1 0.00 mm XML parity; touch-demo +50 mm PASS (0.1 mm IK)",
       "status": "verified",
       "updated": "2026-12-09"
+    },
+    {
+      "name": "Aero Hand 5-Digit Tendon/Spring & Hysteresis Calibration",
+      "value": "4-finger RMS 2.25-3.30 deg (mcp 5.3-14.0 N/m, distal 8975-10148 N/m), thumb_flex 6.77 deg (45/65/85% pixel-locked), unilateral tendons [-115, 0], 3.5-6.8x opening hysteresis (config/aero_hand_calib.json)",
+      "status": "verified",
+      "updated": "2026-12-10"
     }
   ],
   "devlog": [
+    {
+      "id": "2026-12-10-dragonbot-v03-first-physical-shoe-grasp",
+      "date": "2026-12-10",
+      "title": "DragonBot V0.3 First Physical Closed-Loop Shoe Grasp Bring-Up (9 Base-OFF Trials)",
+      "doc": "docs/devlog/2026-12-10_dragonbot_v03_first_physical_shoe_grasp.md",
+      "summary": "Executed 9 live Base-OFF closed-loop trials on physical DragonBot V0.3 with live flash VLM subagent (0 collisions). Isolated & fixed 5 real-hardware sim2real gaps (RealDragonbotEnv epoch clock, 4x HTTP cam slowdown, 25->8 mm Robot-PC floor guard, YAM J2 DM4340 PD lag via bounded i_trim cutting error 5.6x, and Feetech inrush spikes). Trial 5 lifted forefoot 6-8 cm; Trial 9 achieved 1.7 mm align, descended_clean (2.76 s), deep collar entry, and live Gate-4 retry with 0 latches. Identified need for full 5-finger exterior contact + silicone pads to complete full 300 g lift."
+    },
+    {
+      "id": "2026-12-10-aero-hand-zero-marker-calibration",
+      "date": "2026-12-10",
+      "title": "Zero-Marker Multi-View Aero Hand Tendon/Spring & Hysteresis Calibration",
+      "file": "docs/devlog/2026-12-10_aero_hand_zero_marker_calibration.md",
+      "tags": [
+        "aero-hand",
+        "calibration",
+        "mujoco",
+        "sim2real",
+        "tendon",
+        "v03"
+      ],
+      "summary": "Built scripts/calibration/calibrate_aero_hand.py (Option A render-and-compare) and captured 71 multi-view frames across 4 poses (incl. open-air side-profile thumb pose_4_thumb_profile). Cut 4-finger RMS 21-24 deg -> 2.25-3.30 deg and thumb_flex 20.6 deg -> 6.8 deg (pixel-locked 45/65/85%), switched right_hand_wrist.xml to unilateral pull-only tendons [-115, 0], re-probed _MJ_EMPTY_FORCE_KNOTS in hand_physics.py, and added 3.5-6.8x directional opening hysteresis to EmptyCurrentModel."
+    },
     {
       "id": "2026-12-09-v03-agentic-gemini-subagent-gate4",
       "date": "2026-12-09",
@@ -464,9 +516,34 @@
         "Added active/inactive opacity + color highlights and click flash to Studio controller panel.",
         "Built one-click start/preflight/drop-proof stop scripts and verified knowledge base."
       ]
+    },
+    {
+      "date": "2026-12-10",
+      "title": "DragonBot V0.3 Real2Sim Benchmark (Real Shoes + 4-Tier Rack) & Agentic Gap Analysis",
+      "file": "2026-12-10_dragonbot_v03_real2sim_benchmark.md",
+      "tags": [
+        "v03",
+        "real2sim",
+        "agentic",
+        "benchmark",
+        "shelf"
+      ],
+      "highlights": [
+        "Vendored photo-reconstructed sand_shoes (310g, 82 hulls), shoe_assets (300g, 61 hulls), and real 4-tier shoe_shelf_mujoco (17.0 cm Layer-2 bay) with physical MuJoCo rack-collision grading & reusable parallel runner.",
+        "Fixed 5 real2sim gaps: G1_SHELF_PEEK eye-in-hand bay scan (1.5 mm Z err), DescendContactWatchSkill 1167 mA hover baseline, PCA cavity axis u_into, 12.8 cm sneaker height cutoff, and proportional mid-bay PlaceOnShelfSkill cursor.",
+        "Floor 48-ep: 39.6%->45.8% PASS & 54.2%->66.7% LIFT (0 col / 0 latch; bare_1500 +16.6 pp, upside_down 75% PASS); Real Shelf L2 24-ep: floor pick 4.2%->91.7% (100% silicone_2300), shelf lift 4.2%->29.2%.",
+        "Proved exact 17.0 cm bay geometric limit for thumb-in-cavity (9.0+10.5=19.5 cm > 17 cm) vs exterior heel pinch ext_heel_55 (flat L2 landing finZ=35.9 cm, tilt=1.5 deg); verified live --vlm subagent (flash) on both shelf & floor."
+      ]
     }
   ],
   "lessons": [
+    {
+      "date": "2026-12-10",
+      "subsystem": "V0.3 Physical Shoe Grasp",
+      "symptom": "First live V0.3 trials stopped 20-28 mm high, skipped Gate-4 retry, snapped open on servo inrush spikes, and only engaged thumb+index at x>0.72 m",
+      "root_cause": "RealDragonbotEnv epoch clock & 4x HTTP fetch slowdown; Robot-PC 25 mm floor guard; YAM J2 -0.041 rad PD lag under 550 g hand+D435; 1-frame 3-4 A Feetech inrush pulses; IK fallback to 0 deg yaw at far X leaving middle/ring/pinky wide",
+      "fix": "Fixed real_env.py (pause-adjusted monotonic clock, parallel cam fetch + dt_eff, 3-sample median filter, allow_torque_limit=False), added V0.3 XML + 8 mm floor guard + bounded i_trim to yam_safe_controller.py (5.6x tracking gain), and prioritized +30 deg full 4-finger wrap; next ensure full 5-finger exterior contact + silicone pads"
+    },
     {
       "date": "2026-12-03",
       "subsystem": "Aero Hand",
@@ -634,9 +711,71 @@
       "symptom": "Empty closed fist (empty_fingers=4, 885 mA palm-stop current) passed Gate 4 on cad_loafer_low because forearm noise inflated head_cam z_shift_mm to 17.2 mm.",
       "root_cause": "Self-hand filter radius (65 mm) leaked raised forearm depth points while Gate 4 required z_shift_mm < 12 mm even when base_cam showed 0 px lift and all 4 fingers were shut.",
       "fix": "Widened self-hand filter to 88 mm and rejected empty_fingers >= 4 whenever base_cam is flat or not lifted_visual -> cad_loafer_low flipped FAIL->PASS and shelf lift jumped 57.1%->85.7%; wired zero-key --vlm subagent/antigravity transports."
+    },
+    {
+      "date": "2026-12-10",
+      "subsystem": "Aero Hand Zero-Marker Tendon/Spring Calibration",
+      "symptom": "Default MuJoCo over-curled PIP/DIP by 25-40 deg & thumb_flex by ~18 deg; pose_2_thumb (J6=-0.75) failed silhouette matching; calibrated L_open caused bilateral actuators to push +41 N at open; opening currents dropped 3.5-6.8x",
+      "cause": "Real distal/MCP spring ratio is ~100x stiffer than XML default and tendon strokes are ~9-11 mm shorter; J6=-0.75 pointed thumb end-on against palm; bilateral MuJoCo tendon actuators push when ctrl > length; capstan friction creates directional hysteresis",
+      "fix": "Added side-profile pose_4_thumb_profile (J6=+0.75, zero tape) + local thumb alignment -> 2.25-3.30 deg 4-finger & pixel-locked thumb_flex; set unilateral forcelimited='true' forcerange='-115 0' in right_hand_wrist.xml + hand_physics.py; re-probed _MJ_EMPTY_FORCE_KNOTS; added directional hysteresis to EmptyCurrentModel"
+    },
+    {
+      "date": "2026-12-10",
+      "subsystem": "Real2Sim Shoes & Bump Watch",
+      "symptom": "DescendContactWatchSkill false-triggered in empty air (dz=113.5 mm), wasting 7 s on floor runs and closing mid-air on shelf runs; real shoe tongues/short vectors skewed cavity yaw 26 deg; 10.9-11.9 cm upside-down sand shoes tripped 10.6 cm tall-boot cutoff.",
+      "cause": "Open pregrasp fingers sit at ~1167 mA baseline in hand_physics.py (>850/1150 mA fixed threshold); heel_xy->cav_xy is ~10 mm long so depth noise causes 26 deg error; chunky real shoe rockers measure 10.9-11.9 cm.",
+      "fix": "Detect bumps by delta (>320 mA) above initial open-air hover baseline and block mid-air close; use deepest-footbed cavity median + PCA axis u_into=-heel_sign*v_major in perception.py & perception_agent.py; raise sneaker cutoff to 12.8 cm."
+    },
+    {
+      "date": "2026-12-10",
+      "subsystem": "Real 4-Tier Rack 17 cm Bay",
+      "symptom": "Overhead V0.3 head_cam was 100% occluded from Layer 2 by Tier 3; single-step q_pre->q_abv bowed wrist +2.8 cm upward into tier_3_front_hem; thumb_in_cav_rear drooped 16-20 cm & thumb_in_cav_front stayed hooked on 72 deg thumb on backout.",
+      "cause": "Real 4-tier rack has 17.0 cm clear bay; independent per-joint velocity clamping moves J2 faster than J1/J3; extracting an abducted 72 deg thumb (10.5 cm hand height) above a 9.0 cm collar needs 19.5 cm > 17.0 cm.",
+      "fix": "Added eye-in-hand G1_SHELF_PEEK (un-rotated 178.5 deg V0.3 wrist_cam, 1.5 mm Z err), proportional _step_cursor + front_y mid-bay waypoints in PlaceOnShelfSkill, and physical rack collision grading in ShelfPairGrader; use ext_heel exterior pinch / push-in / Tier 4 / Mobile Base for >80% Layer-2."
     }
   ],
   "daily_reviews": [
+    {
+      "date": "2026-12-10",
+      "headline": "Zero-Marker 5-Digit Aero Hand Tendon/Spring & Hysteresis Calibration (Sim + Controller Synced)",
+      "read_time": "~1 min",
+      "version": "V0.3",
+      "highlights": [
+        "Built zero-marker multi-view Render-and-Compare calibration pipeline (scripts/calibration/calibrate_aero_hand.py) and captured 71 synchronized RGB-D + 7-actuator frames across 4 poses (Base OFF, 34-36 C, 0 latches).",
+        "Solved 4-finger curl RMS from 21-24 deg down to 2.25-3.30 deg (real MCP hits 90 deg before PIP/DIP curls to ~38-50 deg) and solved thumb_flex from 20.6 deg down to 6.8 deg (pixel-locked 45/65/85%) via pure open-air side-profile pose_4_thumb_profile (J6=+0.75, zero tape!).",
+        "Applied calibrated per-finger springs & unilateral pull-only tendons (forcerange='-115 0', ctrlrange upper 0.116 m) to right_hand_wrist.xml, re-probed _MJ_EMPTY_FORCE_KNOTS in hand_physics.py, added 3.5-6.8x directional hysteresis to EmptyCurrentModel, and verified ALL sim2real contract tests PASS.",
+        "Built reusable V0.3 Real2Sim benchmark (sand_shoes, shoe_assets, 17 cm bay shoe_shelf_mujoco): Floor 48-ep 39.6%->45.8% PASS / 54.2%->66.7% LIFT (0 col / 0 latch), Real Shelf floor pick 4.2%->91.7% (100% silicone_2300), live --vlm subagent (flash) verified, and 17.0 cm bay geometric bottleneck characterized."
+      ],
+      "new_modules": [
+        "scripts/calibration/calibrate_aero_hand.py \u2014 Zero-marker multi-view Aero Hand dry-run, safe capture & Option A render-and-compare sysid",
+        "config/aero_hand_calib.json \u2014 Verified 5-digit tendon stroke, per-finger spring stiffnesses & closing-vs-opening hysteresis ratios",
+        "simulation/assets/aero_hand/right_hand_wrist.xml + hand_physics.py + manipulation/api.py \u2014 Calibrated unilateral tendon/spring physics & directional EmptyCurrentModel",
+        "simulation/dragonbot_grasp_bench/real2sim_assets.py",
+        "scripts/manipulation/run_real2sim_benchmark.py"
+      ],
+      "metrics": [
+        {
+          "label": "4-Finger RMS",
+          "value": "2.25-3.30\u00b0",
+          "sub": "Down from 21-24\u00b0 (8-10x)"
+        },
+        {
+          "label": "Thumb Flex",
+          "value": "Pixel-Locked",
+          "sub": "45/65/85% zero-tape"
+        },
+        {
+          "label": "Tendon Physics",
+          "value": "Unilateral",
+          "sub": "forcerange [-115, 0] N"
+        },
+        {
+          "label": "Hysteresis Ratio",
+          "value": "3.5-6.8x",
+          "sub": "Open vs close current"
+        }
+      ]
+    },
     {
       "date": "2026-12-09",
       "headline": "DragonBot V0.3 Physical Build, BOM/Floor Blueprint & End-to-End Hand-Eye Calibration VERIFIED",
@@ -1030,6 +1169,14 @@
       "impact": "Quest 3 hand-tracking-streamer sleeps when headset is removed (IR prox sensor). Vive Base Station LHB-A3C1D160 has cracked IR glass (keep unplugged).",
       "action": "Enable Quest 3 Dev Mode + Guardian OFF and verify ADB prox_close script when doing headless ego/teleop capture.",
       "cmd": "adb shell am broadcast -a com.oculus.vrpowermanager.prox_close && adb shell svc power stayon true"
+    },
+    {
+      "id": "blk_real_rack_17cm_bay",
+      "prio": "P1",
+      "title": "Real 4-Tier Rack 17.0 cm Layer-2 Bay Vertical Stack (9.0 cm Shoe + 10.5 cm Thumb-in-Cav Hand)",
+      "impact": "Top-down thumb-in-cavity extraction needs 19.5 cm > 17.0 cm clear bay height and Base OFF restricts reach/yaw cone (+55..+112 deg), capping Base-OFF Layer-2 PASS at 0/24 despite 91.7% floor pick.",
+      "action": "Productize exterior narrow-heel pinch (ext_heel_55, 0 fingers inside collar, already landed flat at finZ=35.9 cm) with silicone pads + in-hand yaw comp, add slide-and-push primitive or open Tier-4 option, and enable Mobile Base repositioning.",
+      "cmd": "python scripts/manipulation/run_real2sim_benchmark.py --suite all --tag v03_check"
     }
   ],
   "infra_audit": [
@@ -1183,8 +1330,15 @@
       "grp": "07",
       "date": "Dec 9",
       "id": "08a53c45",
-      "title": "07_Hardware_V0.3 Hand-Eye Recalibration & BIST",
-      "outcome": "Recalibrated physical V0.3 head_cam (0.264 px BA / 0.328 px LOOCV) & wrist_cam (1-3 px overlay, 2.79 mm depth, 3.10 mm stationarity, 2.24 px J6 flex), backed up V0.2 configs, updated dragonbot_v03.xml (0.00 mm parity), passed Tier 0/1/2 + touch-demo +50 mm hover."
+      "title": "07_Hardware_V0.3 Hand-Eye & Zero-Marker Aero Hand Calibration",
+      "outcome": "Recalibrated physical V0.3 head_cam (0.264 px BA) & wrist_cam (2.86 px BA, 1-3 px lock, touch-demo PASS), then ran zero-marker 5-digit Aero Hand calibration (4-finger 2.25-3.30 deg, thumb_flex pixel-locked, unilateral tendons & hysteresis applied to sim+controller)."
+    },
+    {
+      "grp": "07",
+      "date": "Dec 10",
+      "id": "451edf34",
+      "title": "07_Sim2Real_V0.3 Real2Sim Benchmark & Agentic Iteration",
+      "outcome": "Vendored sand_shoes, shoe_assets & shoe_shelf_mujoco; built reusable Real2Sim benchmark; fixed 5 sim2real gaps (Floor 66.7% LIFT, Shelf pick 91.7%, live flash subagent verified); proved 17.0 cm Layer-2 vertical stack limit & ext_heel_55 flat landing."
     }
   ]
 }

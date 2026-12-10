@@ -1,0 +1,12 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mujocoinclude>
+  <asset>
+    <texture name="rack_weave" type="2d" file="assets/weave.png" />
+    <material name="rack_cloth" texture="rack_weave" texrepeat="21 6.7" rgba="0.78 0.77 0.76 1" specular="0.1" shininess="0.1" />
+    <material name="rack_steel" rgba="0.085 0.082 0.081 1" specular="0.57" shininess="0.52" />
+    <material name="rack_fastener" rgba="0.32 0.32 0.31 1" specular="0.58" shininess="0.6" />
+    <material name="rack_hem" rgba="0.47 0.46 0.45 1" specular="0.2" shininess="0.17" />
+    <material name="rack_rubber" rgba="0.095 0.09 0.085 1" specular="0.08" shininess="0.12" />
+    <mesh name="rack_fabric_mesh" file="assets/fabric_panel.obj" />
+  </asset>
+</mujocoinclude>

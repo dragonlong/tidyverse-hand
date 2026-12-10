@@ -48,6 +48,7 @@ if str(REPO_ROOT) not in sys.path:
   sys.path.insert(0, str(REPO_ROOT))
 
 DRAGONBOT_XML = REPO_ROOT / "simulation" / "dragonbot" / "dragonbot.xml"
+UNFOLD_Q = [0.0, 0.80, 0.85, 0.0, 0.0, 0.0]
 HAND_OPEN_16 = [0.18] + [0.0] * 15
 MAGIC_FRAME = b"DBRG"
 
@@ -55,30 +56,31 @@ MAGIC_FRAME = b"DBRG"
 # Curated 3D Diverse Waypoints (J1..J6 in radians)
 # ---------------------------------------------------------------------------
 
-# 20 diverse poses for `head_cam` eye-to-hand (Board B on dorsal Aero Hand facing rear-right mast).
-# Keeps J2 - J3 - J4 roughly in [-0.8, +0.2] so Board B faces head_cam within ~10-42 deg
-# across near/far (0.65-1.05 m, inside D455 depth range) and strong J1/J4/J5/J6 3D rotation diversity.
+# 20 diverse poses for `head_cam` eye-to-hand (Board B on dorsal Aero Hand facing the
+# V0.3 DragonCrane v2.1 forward overhead boom at ~[+0.15..+0.30, -0.05..0.0, +1.25..+1.40] m).
+# Keeps Board B centered inside 640x480 head_cam FOV across near/far (0.50-0.85 m),
+# left/right, high/low, and strong J1/J4/J5/J6 3D rotation diversity (|J6| <= 0.60 rad).
 HEAD_CAM_WAYPOINTS: list[list[float]] = [
-    [ 0.00, 1.00, 0.55, +1.05,  0.00,  0.00],  # 01: center-mid, straight at head_cam
-    [ 0.25, 1.00, 0.55, +1.05, -0.35, +0.35],  # 02: left-mid, tilted
-    [-0.25, 1.00, 0.55, +1.05, +0.35, -0.35],  # 03: right-mid, tilted
-    [ 0.00, 1.45, 0.95, +1.15,  0.00, +0.65],  # 04: mid-forward, roll +37 deg
-    [ 0.00, 1.45, 0.95, +1.15,  0.00, -0.65],  # 05: mid-forward, roll -37 deg
-    [ 0.38, 1.45, 0.95, +1.10, -0.50, +0.45],  # 06: far-left-mid, yaw+roll
-    [-0.35, 1.45, 0.95, +1.10, +0.50, -0.45],  # 07: far-right-mid, yaw+roll
-    [ 0.15, 1.95, 1.50, +1.15, +0.35, +0.55],  # 08: far-forward-left, high roll
-    [-0.15, 1.95, 1.50, +1.15, -0.35, -0.55],  # 09: far-forward-right, high roll
-    [ 0.00, 0.65, 0.55, +0.70, +0.60, +0.40],  # 10: near-high, strong J5 +
-    [ 0.00, 0.65, 0.55, +0.70, -0.60, -0.40],  # 11: near-high, strong J5 -
-    [ 0.30, 1.20, 1.00, +0.85, +0.55, -0.55],  # 12: high-left, cross yaw/roll
-    [-0.30, 1.20, 1.00, +0.85, -0.55, +0.55],  # 13: high-right, cross yaw/roll
-    [ 0.22, 1.85, 1.05, +1.25, -0.40, +0.65],  # 14: low-forward-left, steep pitch+roll
-    [-0.22, 1.85, 1.05, +1.25, +0.40, -0.65],  # 15: low-forward-right, steep pitch+roll
-    [ 0.48, 1.65, 1.25, +1.05, -0.25, -0.50],  # 16: wide-left-forward
-    [-0.45, 1.65, 1.25, +1.05, +0.25, +0.50],  # 17: wide-right-forward
-    [ 0.12, 1.55, 1.45, +0.75, -0.65, +0.35],  # 18: high-forward-left, strong J5 -
-    [-0.12, 1.55, 1.45, +0.75, +0.65, -0.35],  # 19: high-forward-right, strong J5 +
-    [ 0.00, 2.25, 1.85, +1.15,  0.00,  0.00],  # 20: extended far-forward center
+    [ 0.00, 1.50, 1.05, +0.90,  0.00,  0.00],  # 01: center-mid facing forward boom
+    [ 0.25, 1.50, 1.05, +0.90, -0.35, +0.35],  # 02: left-mid, yaw+roll
+    [-0.25, 1.50, 1.05, +0.90, +0.35, -0.35],  # 03: right-mid, yaw+roll
+    [ 0.00, 1.65, 1.15, +0.85,  0.00, +0.55],  # 04: mid-forward, roll +32 deg
+    [ 0.00, 1.65, 1.15, +0.85,  0.00, -0.55],  # 05: mid-forward, roll -32 deg
+    [ 0.36, 1.55, 1.10, +0.90, -0.45, +0.45],  # 06: far-left-mid, yaw+roll
+    [-0.36, 1.55, 1.10, +0.90, +0.45, -0.45],  # 07: far-right-mid, yaw+roll
+    [ 0.16, 1.95, 1.50, +0.95, +0.35, +0.50],  # 08: far-forward-left, roll+
+    [-0.16, 1.95, 1.50, +0.95, -0.35, -0.50],  # 09: far-forward-right, roll-
+    [ 0.00, 1.35, 1.20, +0.65, +0.50, +0.40],  # 10: near-high, strong J5 +
+    [ 0.00, 1.35, 1.20, +0.65, -0.50, -0.40],  # 11: near-high, strong J5 -
+    [ 0.28, 1.35, 1.15, +0.70, +0.45, -0.45],  # 12: high-left, cross yaw/roll
+    [-0.28, 1.35, 1.15, +0.70, -0.45, +0.45],  # 13: high-right, cross yaw/roll
+    [ 0.20, 1.85, 1.10, +1.20, -0.30, +0.55],  # 14: low-forward-left, pitch+roll
+    [-0.20, 1.85, 1.10, +1.20, +0.30, -0.55],  # 15: low-forward-right, pitch+roll
+    [ 0.44, 1.70, 1.30, +0.90, -0.25, -0.45],  # 16: wide-left-forward
+    [-0.44, 1.70, 1.30, +0.90, +0.25, +0.45],  # 17: wide-right-forward
+    [ 0.14, 1.55, 1.45, +0.60, -0.55, +0.35],  # 18: high-forward-left, strong J5 -
+    [-0.14, 1.55, 1.45, +0.60, +0.55, -0.35],  # 19: high-forward-right, strong J5 +
+    [ 0.00, 2.25, 1.80, +0.95,  0.00,  0.00],  # 20: extended far-forward center
 ]
 
 # 20 diverse poses for `wrist_cam` eye-in-hand looking down/forward at Board A flat on the floor
@@ -122,8 +124,8 @@ WRIST_CAM_V2_WAYPOINTS: list[list[float]] = [
     [ 0.00, 2.05, 1.65, -0.85,  0.00,  0.00],  # 10: over-board straight down (13 deg)
     [ 0.22, 2.00, 1.65, -0.90, +0.35, +0.40],  # 11: over-board left-tilted
     [-0.22, 2.00, 1.65, -0.90, -0.35, -0.40],  # 12: over-board right-tilted
-    [ 0.00, 2.30, 1.85, -1.10,  0.00, +0.30],  # 13: far-over near-vertical (4 deg)
-    [ 0.00, 2.30, 1.85, -1.10,  0.00, -0.30],  # 14: far-over near-vertical -
+    [ 0.00, 2.20, 1.80, -0.85,  0.00, +0.30],  # 13: far-over near-vertical +
+    [ 0.00, 2.20, 1.80, -0.85,  0.00, -0.30],  # 14: far-over near-vertical -
     [ 0.14, 1.25, 0.85, -0.60, +0.20, -0.30],  # 15: low-near oblique left (29 deg)
     [-0.14, 1.25, 0.85, -0.60, -0.20, +0.30],  # 16: low-near oblique right (29 deg)
 ]
@@ -224,18 +226,40 @@ class BridgeHeartbeat:
 # ---------------------------------------------------------------------------
 
 
-def run_dry_run(mode: str, floor_board_pos: np.ndarray) -> None:
+def run_dry_run(
+    mode: str,
+    floor_board_pos: np.ndarray,
+    xml_path: Path = DRAGONBOT_XML,
+    head_cam_pos: np.ndarray | None = None,
+) -> None:
   from simulation.dragonbot_digital_twin.collision_guard import DragonbotCollisionGuard
 
-  m = mujoco.MjModel.from_xml_path(str(DRAGONBOT_XML))
+  m = mujoco.MjModel.from_xml_path(str(xml_path))
   d = mujoco.MjData(m)
-  guard = DragonbotCollisionGuard(xml_path=DRAGONBOT_XML, self_margin_m=0.015, floor_clearance_m=0.06)
+  guard = DragonbotCollisionGuard(xml_path=xml_path, self_margin_m=0.015, floor_clearance_m=0.06)
   palm_id = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "hand_palm")
+  hcam_id = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_CAMERA, "head_cam")
+  wcam_id = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_CAMERA, "wrist_cam")
 
-  wps = HEAD_CAM_WAYPOINTS if mode == "head_cam" else WRIST_CAM_WAYPOINTS
-  p_head_approx = np.array([-0.15, -0.05, 1.30], dtype=np.float64)
+  if mode == "head_cam":
+    wps = HEAD_CAM_WAYPOINTS
+  elif mode == "wrist_cam":
+    wps = WRIST_CAM_WAYPOINTS
+  elif mode == "wrist_cam_v2":
+    wps = WRIST_CAM_V2_WAYPOINTS
+  else:
+    wps = BASE_CAM_WAYPOINTS
 
-  print(f"=== Dry-Run Validation: {mode} ({len(wps)} waypoints) ===")
+  d.qpos[:] = 0.0
+  mujoco.mj_forward(m, d)
+  if head_cam_pos is not None:
+    p_head_approx = head_cam_pos
+  elif hcam_id >= 0:
+    p_head_approx = d.cam_xpos[hcam_id].copy()
+  else:
+    p_head_approx = np.array([0.15, -0.05, 1.25], dtype=np.float64)
+
+  print(f"=== Dry-Run Validation: {mode} ({len(wps)} waypoints, xml={xml_path.name}) ===")
   q_prev = np.zeros(6, dtype=np.float64)
   all_safe = True
   for i, wp in enumerate(wps, 1):
@@ -248,34 +272,44 @@ def run_dry_run(mode: str, floor_board_pos: np.ndarray) -> None:
     R = d.xmat[palm_id].reshape(3, 3)
     if mode == "head_cam":
       dorsal = R[:, 1]
-      vec = p_head_approx - p
+      p_brd = p + R @ np.array([0.0, 0.025, 0.055])
+      vec = p_head_approx - p_brd
       dist = float(np.linalg.norm(vec))
       ang = math.degrees(math.acos(np.clip(float(np.dot(dorsal, vec / max(dist, 1e-6))), -1.0, 1.0)))
       geom_str = f"dist_head={dist:.2f}m ang={ang:4.1f}deg"
+    elif mode == "base_cam":
+      dorsal = R[:, 1]
+      vec = np.array([0.218, -0.036, 0.313]) - p
+      dist = float(np.linalg.norm(vec))
+      ang = math.degrees(math.acos(np.clip(float(np.dot(dorsal, vec / max(dist, 1e-6))), -1.0, 1.0)))
+      geom_str = f"dist_base={dist:.2f}m ang={ang:4.1f}deg"
     else:
-      # Approximate wrist_cam optical axis (+Z_flange = +Z_palm fingers, canted slightly toward palm -Y_palm)
-      look = R[:, 2] - 0.15 * R[:, 1]
+      if wcam_id >= 0:
+        p_cam = d.cam_xpos[wcam_id]
+        look = -d.cam_xmat[wcam_id].reshape(3, 3)[:, 2]
+      else:
+        p_cam = p
+        look = R[:, 2] - 0.15 * R[:, 1]
       look = look / np.linalg.norm(look)
-      vec = floor_board_pos - p
+      vec = floor_board_pos - p_cam
       dist = float(np.linalg.norm(vec))
       ang = math.degrees(math.acos(np.clip(float(np.dot(look, vec / max(dist, 1e-6))), -1.0, 1.0)))
-      # Ray intersection with z = floor_board_pos[2]
       if look[2] < -0.1:
-        t_hit = (floor_board_pos[2] - p[2]) / look[2]
-        hit = p + t_hit * look
+        t_hit = (floor_board_pos[2] - p_cam[2]) / look[2]
+        hit = p_cam + t_hit * look
         hit_str = f"hit=[{hit[0]:+.2f},{hit[1]:+.2f}]"
       else:
         hit_str = "hit=UP!"
       geom_str = f"dist_brd={dist:.2f}m ang={ang:4.1f}deg {hit_str}"
     viol = chk.violation or ""
-    print(f"  WP{i:02d}: safe={str(chk.safe):5s} palm=[{p[0]:+.2f},{p[1]:+.2f},{p[2]:+.2f}] {geom_str} {viol}")
+    print(f"  WP{i:02d}: safe={str(chk.safe):5s} clr={chk.min_clearance_m*1000:4.1f}mm palm=[{p[0]:+.2f},{p[1]:+.2f},{p[2]:+.2f}] {geom_str} {viol}")
     if chk.safe:
       q_prev = q
     else:
       all_safe = False
 
   chk_park = guard.check_path(q_prev, np.zeros(6))
-  print(f"  PARK: safe={chk_park.safe} {chk_park.violation or ''}")
+  print(f"  PARK: safe={chk_park.safe} clr={chk_park.min_clearance_m*1000:.1f}mm {chk_park.violation or ''}")
   print(f"=== ALL SAFE: {all_safe and chk_park.safe} ===")
   if not (all_safe and chk_park.safe):
     sys.exit(1)
@@ -320,7 +354,7 @@ def run_live_sweep(args: argparse.Namespace) -> None:
     ed.mkdir(parents=True, exist_ok=True)
     extra_dirs[ec] = ed
 
-  guard = DragonbotCollisionGuard(xml_path=DRAGONBOT_XML, self_margin_m=0.015, floor_clearance_m=0.06)
+  guard = DragonbotCollisionGuard(xml_path=args.xml, self_margin_m=0.015, floor_clearance_m=0.06)
 
   bridge = TwinBridgeClient(port=args.bridge_port)
   bridge.request_connect()
@@ -336,8 +370,12 @@ def run_live_sweep(args: argparse.Namespace) -> None:
     raise RuntimeError("Robot-PC bridge not connected on :18765 (start launch_all.sh without --with-base + SSH -L 18765).")
   print(f"[OK] Bridge connected: q={[round(x, 3) for x in tel.yam_q]} armed={tel.armed} estop={tel.estop}", flush=True)
 
-  # Pre-validate ALL waypoints & transitions before arming!
+  # Pre-validate ALL waypoints & transitions (via mandatory unfold transit) before arming!
   q_cur = np.array(tel.yam_q[:6], dtype=np.float64)
+  chk_unfold = guard.check_path(q_cur, np.array(UNFOLD_Q, dtype=np.float64))
+  if not chk_unfold.safe:
+    raise RuntimeError(f"Unfold transit failed CollisionGuard: {chk_unfold.violation}")
+  q_cur = np.array(UNFOLD_Q, dtype=np.float64)
   valid_wps: list[list[float]] = []
   for wp in wps:
     chk = guard.check_path(q_cur, np.array(wp, dtype=np.float64))
@@ -346,10 +384,11 @@ def run_live_sweep(args: argparse.Namespace) -> None:
       q_cur = np.array(wp, dtype=np.float64)
     else:
       print(f"  [SKIP WP] CollisionGuard rejected {wp}: {chk.violation}", flush=True)
-  chk_home = guard.check_path(q_cur, np.zeros(6))
-  if not chk_home.safe:
-    raise RuntimeError(f"Return-to-park path failed CollisionGuard: {chk_home.violation}")
-  print(f"[OK] CollisionGuard validated {len(valid_wps)} waypoints + safe park path.", flush=True)
+  chk_unfold_back = guard.check_path(q_cur, np.array(UNFOLD_Q, dtype=np.float64))
+  chk_home = guard.check_path(np.array(UNFOLD_Q, dtype=np.float64), np.zeros(6))
+  if not (chk_unfold_back.safe and chk_home.safe):
+    raise RuntimeError(f"Return-to-park path failed CollisionGuard: {chk_unfold_back.violation or chk_home.violation}")
+  print(f"[OK] CollisionGuard validated unfold + {len(valid_wps)} waypoints + safe park path.", flush=True)
 
   stop_requested = False
 
@@ -448,6 +487,12 @@ def run_live_sweep(args: argparse.Namespace) -> None:
       hb.set_target(q_cur_arm, active=True)
 
     ensure_armed("startup")
+    print(f"[00/{len(valid_wps):02d}] Unfolding via {UNFOLD_Q}...", flush=True)
+    smooth_move(UNFOLD_Q, max_vel=min(args.max_vel, 0.22))
+    q_unf, _ = wait_settle_and_avg_q(settle_s=0.4, sample_s=0.15)
+    unf_err = float(np.max(np.abs(np.array(q_unf) - np.array(UNFOLD_Q))))
+    if unf_err > 0.15:
+      raise RuntimeError(f"Robot-PC clamped unfold move (max |q - unfold| = {unf_err:.3f} rad, q={[round(x, 3) for x in q_unf]})")
 
     for idx, wp in enumerate(valid_wps):
       if stop_requested:
@@ -471,6 +516,11 @@ def run_live_sweep(args: argparse.Namespace) -> None:
         break
 
       q_before, q_std = wait_settle_and_avg_q()
+      track_err = float(np.max(np.abs(np.array(q_before) - np.array(wp))))
+      if track_err > 0.18:
+        print(f"       [WARN] Tracking error {track_err:.3f} rad > 0.18 rad (q={[round(x, 3) for x in q_before]}) — Robot-PC guard may have clamped!", flush=True)
+        if idx == 0:
+          raise RuntimeError("First waypoint did not track target; aborting sweep to avoid duplicate frames.")
       # Fetch lossless PNG + exact16 depth while background heartbeat keeps YAM rock-steady!
       t_cap = time.time()
       png_bytes, depth_u16, hdr = fetch_raw_rgbd(
@@ -528,6 +578,7 @@ def run_live_sweep(args: argparse.Namespace) -> None:
     session = {
         "camera": primary_cam,
         "board": board_name,
+        "xml": str(args.xml),
         "created_unix": time.time(),
         "frames": frames_primary,
     }
@@ -562,12 +613,8 @@ def run_live_sweep(args: argparse.Namespace) -> None:
               if bridge.get_telemetry().armed:
                 break
           if bridge.get_telemetry().armed:
-            print("Parking YAM smoothly to [0..0]...", flush=True)
-            q_now = np.array(bridge.get_telemetry().yam_q[:6], dtype=np.float64)
-            chk_direct = guard.check_path(q_now, np.zeros(6))
-            if not chk_direct.safe:
-              q_mid = [0.0, 0.75, 0.85, 0.0, 0.0, 0.0]
-              smooth_move(q_mid, max_vel=0.18)
+            print("Parking YAM smoothly to [0..0] via unfold...", flush=True)
+            smooth_move(UNFOLD_Q, max_vel=0.18)
             smooth_move([0.0] * 6, max_vel=0.18)
             time.sleep(0.5)
       hb.pause()
@@ -586,6 +633,7 @@ def run_live_sweep(args: argparse.Namespace) -> None:
 def main() -> None:
   p = argparse.ArgumentParser(description="Collision-guarded automated RGB-D hand-eye sweep.")
   p.add_argument("--mode", choices=("head_cam", "wrist_cam", "wrist_cam_v2", "base_cam"), required=True)
+  p.add_argument("--xml", type=Path, default=DRAGONBOT_XML, help="Robot MJCF XML for CollisionGuard & dry-run")
   p.add_argument("--out-dir", type=Path, default=None)
   p.add_argument("--dry-run", action="store_true")
   p.add_argument("--max-vel", type=float, default=0.20)
@@ -593,10 +641,12 @@ def main() -> None:
   p.add_argument("--camera-port", type=int, default=18775)
   p.add_argument("--also-base-cam", action="store_true", help="Also capture base_cam during head_cam sweep")
   p.add_argument("--board-a-pos", type=float, nargs=3, default=[0.65, 0.0, 0.016])
+  p.add_argument("--head-cam-pos", type=float, nargs=3, default=None, help="Optional approximate head_cam pos for dry-run geometry")
   args = p.parse_args()
 
   if args.dry_run:
-    run_dry_run(args.mode, np.array(args.board_a_pos, dtype=np.float64))
+    hpos = np.array(args.head_cam_pos, dtype=np.float64) if args.head_cam_pos is not None else None
+    run_dry_run(args.mode, np.array(args.board_a_pos, dtype=np.float64), xml_path=args.xml, head_cam_pos=hpos)
     return
 
   if args.out_dir is None:

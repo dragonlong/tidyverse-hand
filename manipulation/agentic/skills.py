@@ -513,6 +513,7 @@ class DescendContactWatchSkill(AtomicSkill):
     self._target_pos, _ = _fk_grasp_site(planner._guard.model, q_grasp)
     self._bump_streak = 0
     self._peak_bump_ma = 0.0
+    self._base_net_ma: Optional[np.ndarray] = None
 
   def step(self, obs: Observation) -> tuple[Action, Optional[SkillResult]]:
     elapsed = self._elapsed(obs)
@@ -523,10 +524,14 @@ class DescendContactWatchSkill(AtomicSkill):
     cur_pos, _ = _fk_grasp_site(self.planner._guard.model, obs.yam_q)
     dz_rem = float(cur_pos[2] - self._target_pos[2])
     net_ma = self.planner._empty_model.net_contact_ma(obs.hand_currents_ma, obs.hand_actuations_deg)
+    # Capture open-air pregrasp current baseline on initial hover ticks so 0-deg hard-stop bias never false-triggers!
+    if self._ticks <= 2:
+      self._base_net_ma = net_ma.copy() if self._base_net_ma is None else np.maximum(self._base_net_ma, net_ma)
+    delta_ma = float(np.max(net_ma - self._base_net_ma)) if self._base_net_ma is not None else float(np.max(net_ma))
     max_net = float(np.max(net_ma))
-    self._peak_bump_ma = max(self._peak_bump_ma, max_net)
+    self._peak_bump_ma = max(self._peak_bump_ma, delta_ma)
 
-    if self.watch_bumps and dz_rem > 0.036 and max_net > self.max_bump_ma:
+    if self.watch_bumps and self._ticks > 2 and dz_rem > 0.036 and delta_ma > 320.0 and max_net > self.max_bump_ma:
       self._bump_streak += 1
       if self._bump_streak >= 3:
         return Action(
@@ -539,7 +544,7 @@ class DescendContactWatchSkill(AtomicSkill):
             status="need_adjust",
             reason="premature_finger_bump",
             duration_s=elapsed,
-            metrics={"peak_bump_ma": round(max_net, 1), "dz_rem_mm": round(dz_rem * 1000.0, 1)},
+            metrics={"peak_bump_ma": round(delta_ma, 1), "dz_rem_mm": round(dz_rem * 1000.0, 1)},
         )
     else:
       self._bump_streak = 0
@@ -795,7 +800,7 @@ class LiftHoldPlaceSkill(AtomicSkill):
 
     if self._sub == "PLACE_PRE":
       self.planner._slip_keeper_update(obs)
-      if _arrived(obs.yam_q, self.q_place_pre, tol=0.052) or self._sub_ticks > 85:
+      if _arrived(obs.yam_q, self.q_place_pre, tol=0.068) or self._sub_ticks > 75:
         self._sub = "PLACE_DESCEND"
         self._sub_ticks = 0
       return Action(
@@ -808,11 +813,11 @@ class LiftHoldPlaceSkill(AtomicSkill):
 
     if self._sub == "PLACE_DESCEND":
       self.planner._slip_keeper_update(obs)
-      step_rad = 0.0075 if self.strategy_name in ("lying_bottle_neck_wrap", "bottle_side_wrap") else 0.0082
+      step_rad = 0.0085 if self.strategy_name in ("lying_bottle_neck_wrap", "bottle_side_wrap") else 0.0112
       delta = self.q_place - obs.yam_q
       max_d = float(np.max(np.abs(delta)))
       q_slow = obs.yam_q + delta * (step_rad / max_d) if max_d > step_rad else self.q_place
-      if _arrived(obs.yam_q, self.q_place, tol=0.022) or self._sub_ticks > 68:
+      if _arrived(obs.yam_q, self.q_place, tol=0.025) or self._sub_ticks > 58:
         self._sub = "RELEASE"
         self._sub_ticks = 0
       return Action(
@@ -838,7 +843,7 @@ class LiftHoldPlaceSkill(AtomicSkill):
       ), None
 
     if self._sub == "RETREAT_UP":
-      if _arrived(obs.yam_q, self.q_retreat_up, tol=0.12) or self._sub_ticks > 28:
+      if _arrived(obs.yam_q, self.q_retreat_up, tol=0.14) or self._sub_ticks > 25:
         self._sub = "RETREAT_UNFOLD"
         self._sub_ticks = 0
       return Action(
@@ -888,18 +893,35 @@ class PlaceOnShelfSkill(AtomicSkill):
       hand_pre_sliders: np.ndarray,
       head_target_pt: Optional[np.ndarray] = None,
       timeout_s: float = 28.0,
+      q_enter_mid: Optional[np.ndarray] = None,
+      q_backout_mid: Optional[np.ndarray] = None,
   ) -> None:
     super().__init__(timeout_s=timeout_s)
     self.planner = planner
     self.q_pre_entry = q_pre_entry.copy()
+    self.q_enter_mid = q_enter_mid.copy() if q_enter_mid is not None else None
     self.q_enter_above = q_enter_above.copy()
     self.q_place = q_place.copy()
     self.q_lift_clear = q_lift_clear.copy()
+    self.q_backout_mid = q_backout_mid.copy() if q_backout_mid is not None else None
     self.q_backout = q_backout.copy()
     self.hand_pre = hand_pre_sliders.copy()
     self.head_target_pt = clamp_head_pan_tilt(head_target_pt) if head_target_pt is not None else None
     self._sub = "PRE_ENTRY"
     self._sub_ticks = 0
+    self._q_ref: Optional[np.ndarray] = None
+
+  def _step_cursor(self, obs: Observation, q_tgt: np.ndarray, step_rad: float = 0.0110) -> np.ndarray:
+    """Proportional max-norm command cursor: prevents per-joint velocity clamp upward bow!"""
+    if self._q_ref is None:
+      self._q_ref = obs.yam_q.copy()
+    delta = q_tgt - self._q_ref
+    max_d = float(np.max(np.abs(delta)))
+    if max_d > step_rad:
+      self._q_ref = self._q_ref + delta * (step_rad / max_d)
+    else:
+      self._q_ref = q_tgt.copy()
+    return self._q_ref.copy()
 
   def step(self, obs: Observation) -> tuple[Action, Optional[SkillResult]]:
     elapsed = self._elapsed(obs)
@@ -908,11 +930,28 @@ class PlaceOnShelfSkill(AtomicSkill):
 
     if self._sub == "PRE_ENTRY":
       self.planner._slip_keeper_update(obs)
-      if _arrived(obs.yam_q, self.q_pre_entry, tol=0.085) or self._sub_ticks > 125:
+      q_cmd = self._step_cursor(obs, self.q_pre_entry, step_rad=0.0110)
+      if _arrived(obs.yam_q, self.q_pre_entry, tol=0.045) or self._sub_ticks > 165:
+        self._sub = "ENTER_MID" if self.q_enter_mid is not None else "ENTER_ABOVE"
+        self._sub_ticks = 0
+        self._q_ref = obs.yam_q.copy()
+      return Action(
+          yam_q_target=q_cmd,
+          hand_sliders=self.planner._s_cur.copy(),
+          hand_torque_limit_ma=self.planner._tlim_ma,
+          head_pan_tilt_target=self.head_target_pt,
+          request_cameras=(),
+      ), None
+
+    if self._sub == "ENTER_MID" and self.q_enter_mid is not None:
+      self.planner._slip_keeper_update(obs)
+      q_cmd = self._step_cursor(obs, self.q_enter_mid, step_rad=0.0105)
+      if _arrived(obs.yam_q, self.q_enter_mid, tol=0.032) or self._sub_ticks > 120:
         self._sub = "ENTER_ABOVE"
         self._sub_ticks = 0
+        self._q_ref = obs.yam_q.copy()
       return Action(
-          yam_q_target=self.q_pre_entry,
+          yam_q_target=q_cmd,
           hand_sliders=self.planner._s_cur.copy(),
           hand_torque_limit_ma=self.planner._tlim_ma,
           head_pan_tilt_target=self.head_target_pt,
@@ -921,11 +960,13 @@ class PlaceOnShelfSkill(AtomicSkill):
 
     if self._sub == "ENTER_ABOVE":
       self.planner._slip_keeper_update(obs)
-      if _arrived(obs.yam_q, self.q_enter_above, tol=0.032) or self._sub_ticks > 165:
+      q_cmd = self._step_cursor(obs, self.q_enter_above, step_rad=0.0105)
+      if _arrived(obs.yam_q, self.q_enter_above, tol=0.030) or self._sub_ticks > 165:
         self._sub = "DESCEND_PLACE"
         self._sub_ticks = 0
+        self._q_ref = obs.yam_q.copy()
       return Action(
-          yam_q_target=self.q_enter_above,
+          yam_q_target=q_cmd,
           hand_sliders=self.planner._s_cur.copy(),
           hand_torque_limit_ma=self.planner._tlim_ma,
           head_pan_tilt_target=self.head_target_pt,
@@ -934,13 +975,11 @@ class PlaceOnShelfSkill(AtomicSkill):
 
     if self._sub == "DESCEND_PLACE":
       self.planner._slip_keeper_update(obs)
-      step_rad = 0.0110
-      delta = self.q_place - obs.yam_q
-      max_d = float(np.max(np.abs(delta)))
-      q_slow = obs.yam_q + delta * (step_rad / max_d) if max_d > step_rad else self.q_place
+      q_slow = self._step_cursor(obs, self.q_place, step_rad=0.0105)
       if _arrived(obs.yam_q, self.q_place, tol=0.028) or self._sub_ticks > 115:
         self._sub = "RELEASE"
         self._sub_ticks = 0
+        self._q_ref = obs.yam_q.copy()
       return Action(
           yam_q_target=q_slow,
           hand_sliders=self.planner._s_cur.copy(),
@@ -950,14 +989,15 @@ class PlaceOnShelfSkill(AtomicSkill):
       ), None
 
     if self._sub == "RELEASE":
-      # Open smoothly to wide pregrasp (self.hand_pre keeps thumb abducted so it NEVER sweeps
-      # sideways into the collar wall or trips overcurrent!); tuck thumb only in RETREAT_UNFOLD.
+      # Open fingers wide to pregrasp (keeping thumb_abd=0.72 so thumb never sweeps sideways
+      # into the collar wall and wedges!). Wait 8 ticks for shoe weight to settle on Layer 2.
       open_ticks = 11.0
       u = min(1.0, self._sub_ticks / open_ticks)
       s_rel = (1.0 - u) * self.planner._s_cur + u * self.hand_pre
-      if self._sub_ticks >= int(open_ticks) + 5:
+      if self._sub_ticks >= int(open_ticks) + 8:
         self._sub = "LIFT_CLEAR"
         self._sub_ticks = 0
+        self._q_ref = obs.yam_q.copy()
       return Action(
           yam_q_target=self.q_place,
           hand_sliders=s_rel,
@@ -966,22 +1006,39 @@ class PlaceOnShelfSkill(AtomicSkill):
       ), None
 
     if self._sub == "LIFT_CLEAR":
-      if _arrived(obs.yam_q, self.q_lift_clear, tol=0.042) or self._sub_ticks > 42:
+      q_cmd = self._step_cursor(obs, self.q_lift_clear, step_rad=0.0105)
+      if _arrived(obs.yam_q, self.q_lift_clear, tol=0.036) or self._sub_ticks > 55:
+        self._sub = "BACKOUT_MID" if self.q_backout_mid is not None else "BACKOUT"
+        self._sub_ticks = 0
+        self._q_ref = obs.yam_q.copy()
+      return Action(
+          yam_q_target=q_cmd,
+          hand_sliders=self.hand_pre,
+          head_pan_tilt_target=self.head_target_pt,
+          request_cameras=(),
+      ), None
+
+    if self._sub == "BACKOUT_MID" and self.q_backout_mid is not None:
+      q_cmd = self._step_cursor(obs, self.q_backout_mid, step_rad=0.0105)
+      if _arrived(obs.yam_q, self.q_backout_mid, tol=0.045) or self._sub_ticks > 90:
         self._sub = "BACKOUT"
         self._sub_ticks = 0
+        self._q_ref = obs.yam_q.copy()
       return Action(
-          yam_q_target=self.q_lift_clear,
+          yam_q_target=q_cmd,
           hand_sliders=self.hand_pre,
           head_pan_tilt_target=self.head_target_pt,
           request_cameras=(),
       ), None
 
     if self._sub == "BACKOUT":
-      if _arrived(obs.yam_q, self.q_backout, tol=0.14) or self._sub_ticks > 45:
+      q_cmd = self._step_cursor(obs, self.q_backout, step_rad=0.0110)
+      if _arrived(obs.yam_q, self.q_backout, tol=0.090) or self._sub_ticks > 85:
         self._sub = "RETREAT_UNFOLD"
         self._sub_ticks = 0
+        self._q_ref = obs.yam_q.copy()
       return Action(
-          yam_q_target=self.q_backout,
+          yam_q_target=q_cmd,
           hand_sliders=self.hand_pre,
           head_pan_tilt_target=self.head_target_pt,
           request_cameras=(),

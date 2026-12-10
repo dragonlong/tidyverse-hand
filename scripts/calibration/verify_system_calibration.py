@@ -61,12 +61,14 @@ from calib_common import (  # noqa: E402
     R_CV_TO_MJ,
     T_BASE_YAM_PATH,
     YamKinematics,
+    get_camera_pose_in_parent_xml,
     load_t_base_yam,
     make_se3,
     quat_wxyz_to_rot,
     rot_to_euler_zyx_deg,
     se3_from_pos_quat,
     se3_inv,
+    se3_to_pos_quat,
     so3_log,
 )
 
@@ -172,17 +174,23 @@ def get_cam_K_dist_T(cam_cfg: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, n
 
 
 def parse_xml_cameras_and_mounts(xml_path: Path = DRAGONBOT_XML) -> dict[str, dict[str, Any]]:
-  """Parses camera, yam_mount, link_4, and aero_hand_mount poses directly from dragonbot.xml."""
+  """Parses camera (composed into parent_body at zero joint angles), yam_mount, link_4, and aero_hand_mount."""
   root = ET.parse(xml_path).getroot()
   out: dict[str, dict[str, Any]] = {"cameras": {}, "bodies": {}, "frames": {}}
   for cam in root.iter("camera"):
     cname = cam.attrib.get("name", "")
     if cname:
-      out["cameras"][cname] = {
-          "pos": np.fromstring(cam.attrib["pos"], sep=" ", dtype=np.float64),
-          "quat": np.fromstring(cam.attrib["quat"], sep=" ", dtype=np.float64),
-          "fovy": float(cam.attrib.get("fovy", "0")),
-      }
+      composed = get_camera_pose_in_parent_xml(xml_path, cname)
+      if composed is not None:
+        T_mj, fovy, _ = composed
+        pos, quat = se3_to_pos_quat(T_mj)
+        out["cameras"][cname] = {"pos": pos, "quat": quat, "fovy": fovy}
+      else:
+        out["cameras"][cname] = {
+            "pos": np.fromstring(cam.attrib["pos"], sep=" ", dtype=np.float64),
+            "quat": np.fromstring(cam.attrib["quat"], sep=" ", dtype=np.float64),
+            "fovy": float(cam.attrib.get("fovy", "0")),
+        }
   for body in root.iter("body"):
     bname = body.attrib.get("name", "")
     if bname in ("yam_mount", "link_4"):
@@ -205,9 +213,9 @@ def parse_xml_cameras_and_mounts(xml_path: Path = DRAGONBOT_XML) -> dict[str, di
 # ---------------------------------------------------------------------------
 
 
-def run_tier0_config_checks() -> list[CheckResult]:
+def run_tier0_config_checks(xml_path: Path = DRAGONBOT_XML) -> list[CheckResult]:
   results: list[CheckResult] = []
-  xml_info = parse_xml_cameras_and_mounts(DRAGONBOT_XML)
+  xml_info = parse_xml_cameras_and_mounts(xml_path)
   cam_cfgs = load_camera_configs()
 
   # T0.1a: Camera extrinsics XML <-> cameras.json parity
@@ -232,7 +240,7 @@ def run_tier0_config_checks() -> list[CheckResult]:
       mismatches.append(f"{cname}({dp:.2f}mm/{dr:.2f}deg/fovy {df:.2f})")
 
   # Also check T_base_yam XML <-> config/t_base_yam.json
-  T_by_json, _ = load_t_base_yam(T_BASE_YAM_PATH, DRAGONBOT_XML)
+  T_by_json, _ = load_t_base_yam(T_BASE_YAM_PATH, xml_path)
   yb = xml_info["bodies"].get("yam_mount")
   if yb is not None:
     T_by_xml = se3_from_pos_quat(yb["pos"], yb["quat"])
@@ -249,13 +257,13 @@ def run_tier0_config_checks() -> list[CheckResult]:
   results.append(
       CheckResult(
           check_id="T0.1",
-          name="Config <-> XML Parity",
+          name=f"Config <-> XML Parity ({xml_path.name})",
           status=st,
           metric=f"max Δ={max_pos_mm:.2f}mm / {max_rot_deg:.3f}° / fovy {max_fovy_deg:.2f}°",
           threshold="<= 0.2 mm & <= 0.05°",
           detail=f"aero_hand_mount={ah_str}" + (f"; diffs: {', '.join(mismatches)}" if mismatches else "; all 4 transforms synced"),
           suspect_module="config_sync" if st != "PASS" else "",
-          remediation="Re-apply config via calibrate_hand_eye.py --apply-xml / calibrate_t_base_yam.py --apply" if st != "PASS" else "",
+          remediation=f"Re-apply config via calibrate_hand_eye.py --xml {xml_path} --apply-xml" if st != "PASS" else "",
       )
   )
 
@@ -265,7 +273,7 @@ def run_tier0_config_checks() -> list[CheckResult]:
       sys.path.insert(0, str(REPO_ROOT / "simulation" / "dragonbot_digital_twin"))
       from collision_guard import DragonbotCollisionGuard  # type: ignore
 
-      guard = DragonbotCollisionGuard()
+      guard = DragonbotCollisionGuard(xml_path=xml_path)
       seq = [YAM_HOME_Q, TIER2_UNFOLD_Q] + [q for _, q in TIER2_POSES] + [TIER2_UNFOLD_Q, YAM_HOME_Q]
       min_clr_mm = 999.0
       bad_seg = ""
@@ -279,13 +287,13 @@ def run_tier0_config_checks() -> list[CheckResult]:
       results.append(
           CheckResult(
               check_id="T0.2",
-              name="MuJoCo CollisionGuard BIST Path",
+              name=f"MuJoCo CollisionGuard BIST Path ({xml_path.name})",
               status=st_cg,
               metric=f"min clearance={min_clr_mm:.1f}mm",
               threshold="all BIST poses/paths SAFE",
               detail=bad_seg or "home->unfold->3 BIST poses->home verified safe",
               suspect_module="dragonbot_xml" if st_cg != "PASS" else "",
-              remediation="Inspect collision geoms in simulation/dragonbot/dragonbot.xml" if st_cg != "PASS" else "",
+              remediation=f"Inspect collision geoms in {xml_path}" if st_cg != "PASS" else "",
           )
       )
     except Exception as exc:
@@ -778,16 +786,16 @@ class SafeBridgeSession:
 # ---------------------------------------------------------------------------
 
 
-def run_replay_checks() -> list[CheckResult]:
-  results = run_tier0_config_checks()
+def run_replay_checks(xml_path: Path = DRAGONBOT_XML) -> list[CheckResult]:
+  results = run_tier0_config_checks(xml_path=xml_path)
   if not HAS_CV2:
     results.append(CheckResult("REPLAY", "OpenCV Replay", "FAIL", "no cv2", "cv2 required",
                                detail="Run with /opt/homebrew/bin/python3.12"))
     return results
 
   cam_cfgs = load_camera_configs()
-  kin = YamKinematics(DRAGONBOT_XML)
-  T_base_yam, _ = load_t_base_yam(T_BASE_YAM_PATH, DRAGONBOT_XML)
+  kin = YamKinematics(xml_path)
+  T_base_yam, _ = load_t_base_yam(T_BASE_YAM_PATH, xml_path)
   board, detector, _ = _build_board_A()
 
   K_head, dist_head, T_base_head = get_cam_K_dist_T(cam_cfgs["head_cam"])
@@ -991,15 +999,16 @@ def run_live_quick_checks(
     bridge_host: str = "127.0.0.1",
     bridge_port: int = 18765,
     bridge: SafeBridgeSession | None = None,
+    xml_path: Path = DRAGONBOT_XML,
 ) -> list[CheckResult]:
-  results = run_tier0_config_checks()
+  results = run_tier0_config_checks(xml_path=xml_path)
   if not HAS_CV2:
     results.append(CheckResult("LIVE", "OpenCV Check", "FAIL", "no cv2", "Run with /opt/homebrew/bin/python3.12"))
     return results
 
   cam_cfgs = load_camera_configs()
-  kin = YamKinematics(DRAGONBOT_XML)
-  T_base_yam, _ = load_t_base_yam(T_BASE_YAM_PATH, DRAGONBOT_XML)
+  kin = YamKinematics(xml_path)
+  T_base_yam, _ = load_t_base_yam(T_BASE_YAM_PATH, xml_path)
   board, detector, bcfg = _build_board_A()
 
   K_head, dist_head, T_base_head = get_cam_K_dist_T(cam_cfgs["head_cam"])
@@ -1230,6 +1239,7 @@ def run_live_arm_checks(
     cam_port: int = 18775,
     bridge_host: str = "127.0.0.1",
     bridge_port: int = 18765,
+    xml_path: Path = DRAGONBOT_XML,
 ) -> list[CheckResult]:
   if not HAS_CV2:
     return [CheckResult("T2", "Arm BIST", "FAIL", "no cv2", "Run with /opt/homebrew/bin/python3.12")]
@@ -1256,10 +1266,10 @@ def run_live_arm_checks(
   prev_sig = signal.signal(signal.SIGINT, _sig_handler)
   results: list[CheckResult] = []
   try:
-    results.extend(run_live_quick_checks(cam_host, cam_port, bridge_host, bridge_port, bridge=bridge))
+    results.extend(run_live_quick_checks(cam_host, cam_port, bridge_host, bridge_port, bridge=bridge, xml_path=xml_path))
     cam_cfgs = load_camera_configs()
-    kin = YamKinematics(DRAGONBOT_XML)
-    T_base_yam, _ = load_t_base_yam(T_BASE_YAM_PATH, DRAGONBOT_XML)
+    kin = YamKinematics(xml_path)
+    T_base_yam, _ = load_t_base_yam(T_BASE_YAM_PATH, xml_path)
     board, detector, bcfg = _build_board_A()
     K_head, dist_head, T_base_head = get_cam_K_dist_T(cam_cfgs["head_cam"])
     K_wrist, dist_wrist, T_link6_wrist = get_cam_K_dist_T(cam_cfgs["wrist_cam"])
@@ -1486,19 +1496,22 @@ def run_touch_hover_demo(
     cam_port: int = 18775,
     bridge_host: str = "127.0.0.1",
     bridge_port: int = 18765,
+    xml_path: Path = DRAGONBOT_XML,
+    auto_yes: bool = False,
+    hold_s: float | None = None,
 ) -> list[CheckResult]:
   if not HAS_CV2:
     return [CheckResult("DEMO", "Touch Hover Demo", "FAIL", "no cv2", "Run with /opt/homebrew/bin/python3.12")]
 
   cam_cfgs = load_camera_configs()
-  kin = YamKinematics(DRAGONBOT_XML)
-  T_base_yam, _ = load_t_base_yam(T_BASE_YAM_PATH, DRAGONBOT_XML)
-  xml_info = parse_xml_cameras_and_mounts(DRAGONBOT_XML)
-  board, detector, _ = _build_board_A()
+  kin = YamKinematics(xml_path)
+  T_base_yam, _ = load_t_base_yam(T_BASE_YAM_PATH, xml_path)
+  xml_info = parse_xml_cameras_and_mounts(xml_path)
+  board, detector, bcfg = _build_board_A()
   K_head, dist_head, T_base_head = get_cam_K_dist_T(cam_cfgs["head_cam"])
 
   rgb_h, dep_h = fetch_camera_frame("head_cam", cam_host, cam_port, with_depth=True)
-  det_h = detect_board_A_pnp(rgb_h, K_head, dist_head, board, detector)
+  det_h = detect_board_A_pnp(rgb_h, K_head, dist_head, board, detector, T_base_cam=T_base_head, bcfg=bcfg)
   if det_h is None:
     return [CheckResult("DEMO", "Hover-Above-Target Demo", "FAIL", "Board A not detected in head_cam", "Place Board A flat 0.45-0.65 m in front of base")]
 
@@ -1506,16 +1519,16 @@ def run_touch_hover_demo(
   target_xy_z = T_base_board[:3, :3] @ det_h["center_board"] + T_base_board[:3, 3]
   hover_pos = target_xy_z + np.array([0.0, 0.0, hover_mm / 1000.0], dtype=np.float64)
 
-  # Reachability sanity bound in base_link
-  if not (0.28 <= hover_pos[0] <= 0.68 and -0.35 <= hover_pos[1] <= 0.35 and 0.05 <= hover_pos[2] <= 0.45):
+  # Reachability sanity bound in base_link (YAM verified floor sweet spot up to x = 0.74 m)
+  if not (0.28 <= hover_pos[0] <= 0.74 and -0.35 <= hover_pos[1] <= 0.35 and 0.05 <= hover_pos[2] <= 0.45):
     return [
         CheckResult(
             check_id="DEMO",
             name="Hover-Above-Target Demo",
             status="FAIL",
             metric=f"target={np.round(hover_pos, 3).tolist()}m out of safe reach",
-            threshold="x∈[0.28,0.68], y∈[-0.35,0.35], z∈[0.05,0.45]",
-            detail="Slide Board A closer (~0.45-0.60 m in front of base_link) and re-run",
+            threshold="x∈[0.28,0.74], y∈[-0.35,0.35], z∈[0.05,0.45]",
+            detail="Slide Board A closer (~0.45-0.68 m in front of base_link) and re-run",
         )
     ]
 
@@ -1550,14 +1563,16 @@ def run_touch_hover_demo(
   print(f"\n[DEMO] Board A center (from head_cam): {np.round(target_xy_z, 4).tolist()} m")
   print(f"[DEMO] Planned index-tip hover (+{hover_mm:.0f} mm Z): {np.round(hover_pos, 4).tolist()} m (IK err={ik_err_mm:.1f} mm)")
   print(f"[DEMO] Planned YAM q (rad): {np.round(q, 3).tolist()}")
-  ans = input("Proceed to move YAM arm to 50 mm hover above Board A? [y/N]: ").strip().lower()
-  if ans != "y":
-    return [CheckResult("DEMO", "Hover-Above-Target Demo", "SKIP", "cancelled by user", "interactive")]
+  if not auto_yes:
+    ans = input("Proceed to move YAM arm to 50 mm hover above Board A? [y/N]: ").strip().lower()
+    if ans != "y":
+      return [CheckResult("DEMO", "Hover-Above-Target Demo", "SKIP", "cancelled by user", "interactive")]
 
   bridge = SafeBridgeSession(bridge_host, bridge_port)
   if not bridge.connect(timeout=2.5):
     return [CheckResult("DEMO", "Hover-Above-Target Demo", "FAIL", "bridge unreachable", "connected")]
 
+  snap_paths: list[str] = []
   try:
     bridge.arm_current()
     bridge.move_smooth(TIER2_UNFOLD_Q, max_speed=0.22, settle_s=0.5)
@@ -1565,7 +1580,23 @@ def run_touch_hover_demo(
     q_above[1] = max(0.5, q[1] - 0.25)  # Approach from above!
     bridge.move_smooth(q_above, max_speed=0.20, settle_s=0.6)
     bridge.move_smooth(q, max_speed=0.14, settle_s=1.0)
-    input(f"\n>>> Holding {hover_mm:.0f} mm above Board A center! Measure with ruler, then press Enter to park... ")
+    # Save visual proof snapshots at hover point
+    out_dir = REPO_ROOT / "logs" / "calib_bist"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    for cname in ("head_cam", "base_cam"):
+      try:
+        rgb_s, _ = fetch_camera_frame(cname, cam_host, cam_port, with_depth=False)
+        sp = out_dir / f"touch_demo_{cname}_{ts}.png"
+        cv2.imwrite(str(sp), cv2.cvtColor(rgb_s, cv2.COLOR_RGB2BGR))
+        snap_paths.append(str(sp))
+      except Exception:
+        pass
+    if hold_s is not None:
+      print(f"\n>>> Holding {hover_mm:.0f} mm above Board A center for {hold_s:.1f} s (snapshots: {snap_paths})...", flush=True)
+      time.sleep(max(0.0, float(hold_s)))
+    else:
+      input(f"\n>>> Holding {hover_mm:.0f} mm above Board A center! Measure with ruler, then press Enter to park... ")
     bridge.move_smooth(q_above, max_speed=0.18, settle_s=0.4)
   finally:
     bridge.safe_park_and_close()
@@ -1577,6 +1608,7 @@ def run_touch_hover_demo(
           status="PASS" if ik_err_mm < 5.0 else "WARN",
           metric=f"IK err={ik_err_mm:.1f}mm at target={np.round(hover_pos, 3).tolist()}m",
           threshold="<= 5 mm IK & visual ruler check",
+          detail=(f"Hover snapshots: {', '.join(snap_paths)}" if snap_paths else ""),
       )
   ]
 
@@ -1665,24 +1697,30 @@ def main() -> int:
       default="config",
       help="BIST tier: config (Tier 0), replay (offline logs), quick (Tier 1 live zero-motion), arm (Tier 2 live 3-pose), touch-demo (50mm hover proof)",
   )
+  parser.add_argument("--xml", type=Path, default=DRAGONBOT_XML, help="Robot MJCF XML (e.g. simulation/dragonbot/dragonbot_v03.xml)")
   parser.add_argument("--cam-host", default="127.0.0.1")
   parser.add_argument("--cam-port", type=int, default=18775)
   parser.add_argument("--bridge-host", default="127.0.0.1")
   parser.add_argument("--bridge-port", type=int, default=18765)
   parser.add_argument("--hover-mm", type=float, default=50.0, help="Hover height above Board A for --mode touch-demo")
+  parser.add_argument("--yes", action="store_true", help="Skip interactive confirmation prompt for --mode touch-demo")
+  parser.add_argument("--hold-s", type=float, default=None, help="Timed hold duration (s) at hover point instead of waiting for Enter")
   parser.add_argument("--no-save", action="store_true", help="Do not save JSON report under logs/calib_bist/")
   args = parser.parse_args()
 
   if args.mode == "config":
-    res = run_tier0_config_checks()
+    res = run_tier0_config_checks(xml_path=args.xml)
   elif args.mode == "replay":
-    res = run_replay_checks()
+    res = run_replay_checks(xml_path=args.xml)
   elif args.mode == "quick":
-    res = run_live_quick_checks(args.cam_host, args.cam_port, args.bridge_host, args.bridge_port)
+    res = run_live_quick_checks(args.cam_host, args.cam_port, args.bridge_host, args.bridge_port, xml_path=args.xml)
   elif args.mode == "arm":
-    res = run_live_arm_checks(args.cam_host, args.cam_port, args.bridge_host, args.bridge_port)
+    res = run_live_arm_checks(args.cam_host, args.cam_port, args.bridge_host, args.bridge_port, xml_path=args.xml)
   elif args.mode == "touch-demo":
-    res = run_touch_hover_demo(args.hover_mm, args.cam_host, args.cam_port, args.bridge_host, args.bridge_port)
+    res = run_touch_hover_demo(
+        args.hover_mm, args.cam_host, args.cam_port, args.bridge_host, args.bridge_port,
+        xml_path=args.xml, auto_yes=args.yes, hold_s=args.hold_s,
+    )
   else:
     raise ValueError(args.mode)
 

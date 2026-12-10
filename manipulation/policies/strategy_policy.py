@@ -796,7 +796,7 @@ class StrategyGraspPolicy:
             cur_ma = float(ma[a_i])
             if cur_ma > ceil_s:
               self._s_cur[s_i] = max(0.0, self._s_cur[s_i] - 0.018)
-            elif cur_ma < 920.0 and self._s_cur[s_i] < s_tgt[s_i]:
+            elif (cur_ma < 920.0 or (float(net_ma[a_i]) < 220.0 and cur_ma < tgt_s - 240.0)) and self._s_cur[s_i] < s_tgt[s_i]:
               self._s_cur[s_i] = min(s_tgt[s_i], self._s_cur[s_i] + 0.036)
             elif cur_ma < tgt_s and self._s_cur[s_i] < s_tgt[s_i]:
               self._s_cur[s_i] = min(s_tgt[s_i], self._s_cur[s_i] + min(0.014, max(0.0035, 0.000028 * (tgt_s - cur_ma))))
@@ -824,11 +824,18 @@ class StrategyGraspPolicy:
             self._s_cur[s_i] = min(cap_s, self._s_cur[s_i] + gain)
       return
 
-    # Stiff position-servo regime (`allow_torque_limit=False`, e.g. 1500 mA bridge):
-    # Higher safe setpoint (1345 mA) with rapid proportional relief above 1415 mA -> 0 latches + +25% net grip!
-    target_lo = min(1345.0, i_latch - 155.0)
-    ceil_hi = min(1415.0, i_latch - 85.0)
-    danger_hi = min(1465.0, i_latch - 35.0)
+    # Stiff position-servo regime (`allow_torque_limit=False`):
+    # - 1500 mA bridge: safe setpoint 1345 mA with rapid relief above 1415 mA -> 0 latches!
+    # - 2300 mA bridge (without HW torque_limit): higher firm setpoint 1520 mA with relief above
+    #   1660 mA and emergency snap-back above 1820 mA (480 mA headroom below 2300 mA latch!).
+    if i_latch >= 2000.0:
+      target_lo = min(1520.0, i_latch - 760.0)
+      ceil_hi = min(1660.0, i_latch - 620.0)
+      danger_hi = min(1820.0, i_latch - 460.0)
+    else:
+      target_lo = min(1345.0, i_latch - 155.0)
+      ceil_hi = min(1415.0, i_latch - 85.0)
+      danger_hi = min(1465.0, i_latch - 35.0)
 
     # Also regulate act[0] (thumb_abd) so rigid thumb side-load never trips the 1500 mA latch!
     if ma[0] > danger_hi:
@@ -859,12 +866,14 @@ class StrategyGraspPolicy:
         relief = min(0.055, 0.014 + 0.00014 * (cur_ma - ceil_hi))
         self._s_cur[s_i] = max(0.0, self._s_cur[s_i] - relief)
       elif closing:
-        if cur_ma < 920.0 and self._s_cur[s_i] < s_tgt[s_i]:
-          # Empty-air approach: brisk smooth advance until contact
+        if (
+            cur_ma < 920.0 or (float(net_ma[a_i]) < 220.0 and cur_ma < target_lo - 180.0)
+        ) and self._s_cur[s_i] < s_tgt[s_i]:
+          # Empty-air / light-touch approach: brisk smooth advance until real net contact builds!
           self._s_cur[s_i] = min(s_tgt[s_i], self._s_cur[s_i] + 0.024)
         elif cur_ma < target_lo and self._s_cur[s_i] < s_tgt[s_i]:
-          # In-contact fine compliant ramp: tiny proportional step prevents stiff spikes!
-          step = min(0.0075, max(0.002, 0.000024 * (target_lo - cur_ma)))
+          # In-contact fine compliant ramp: builds firm grip without stiff spikes!
+          step = min(0.011, max(0.003, 0.000030 * (target_lo - cur_ma)))
           self._s_cur[s_i] = min(s_tgt[s_i], self._s_cur[s_i] + step)
       else:
         # Holding / lifting / placing: gently recover slip ONLY when well below ceiling
@@ -929,12 +938,14 @@ class StrategyGraspPolicy:
     if is_neck_wrap:
       return self._phase_ticks >= (32 if self._neck_sgn > 0.0 else 28)
 
-    # Early-exit once active fingers settle inside safe contact band (saves ~0.6-1.0s per episode!)
+    # Early-exit once active fingers settle inside firm contact band (saves ~0.6-1.0s per episode!)
     ma = np.abs(obs.hand_currents_ma[2:7])
-    min_ticks = 22 if allow_tl else 26
-    max_ticks = 48 if allow_tl else 54
-    band_lo = 1580.0 if allow_tl else 1180.0
-    if self._phase_ticks >= min_ticks and int(np.sum(ma >= band_lo)) >= 3 and float(np.max(ma)) < (2150.0 if allow_tl else 1450.0):
+    i_latch = float(self._env_info.get("i_latch_ma", 1500.0))
+    min_ticks = 22 if allow_tl else 28
+    max_ticks = 48 if allow_tl else 64
+    band_lo = 1580.0 if allow_tl else (1320.0 if i_latch >= 2000.0 else 1180.0)
+    band_hi = 2150.0 if allow_tl else (1760.0 if i_latch >= 2000.0 else 1450.0)
+    if self._phase_ticks >= min_ticks and int(np.sum(ma >= band_lo)) >= 3 and float(np.max(ma)) < band_hi:
       self._close_settled_ticks += 1
     else:
       self._close_settled_ticks = 0

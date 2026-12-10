@@ -666,15 +666,22 @@ class TestLiftCheckSkill(AtomicSkill):
     self.verify_cams = verify_cams
     self._before_obs: Optional[Observation] = None
     self._requested_verify = False
+    self._z_start_m: Optional[float] = None
+    self._z_target_m: float = float(_fk_grasp_site(planner._guard.model, self.q_test_lift)[0][2])
 
   def step(self, obs: Observation) -> tuple[Action, Optional[SkillResult]]:
     elapsed = self._elapsed(obs)
     self._ticks += 1
     if self._before_obs is None:
       self._before_obs = obs
+      self._z_start_m = float(_fk_grasp_site(self.planner._guard.model, obs.yam_q)[0][2])
 
     # Continuously run 20 Hz slip-keeper & anti-windup relief during micro-lift!
     self.planner._slip_keeper_update(obs)
+
+    fk_z_now = float(_fk_grasp_site(self.planner._guard.model, obs.yam_q)[0][2])
+    dz_fk = fk_z_now - (self._z_start_m if self._z_start_m is not None else fk_z_now)
+    q_err = float(np.max(np.abs(obs.yam_q - self.q_test_lift)))
 
     if self._requested_verify:
       lifted_ok, sit = self.agent.verify_test_lift(
@@ -691,19 +698,27 @@ class TestLiftCheckSkill(AtomicSkill):
           head_pan_tilt_target=self.head_target_pt,
           request_cameras=(),
       )
+      metrics = dict(sit.lift_check or {})
+      metrics["fk_dz_mm"] = round(dz_fk * 1000.0, 1)
+      metrics["q_err_rad"] = round(q_err, 4)
       return act, SkillResult(
           skill=self.skill_name,
           status="done" if lifted_ok else "need_adjust",
           reason="test_lift_verified" if lifted_ok else "test_lift_slip_detected",
           duration_s=elapsed,
-          metrics=dict(sit.lift_check or {}),
+          metrics=metrics,
           snapshot_paths=snaps,
           situation=sit,
       )
 
-    # Wait until arm reaches 4-5 cm test-lift pose (minimum 12 ticks = 0.6s so slip shows up!)
-    ready_to_check = (self._ticks >= 12 and _arrived(obs.yam_q, self.q_test_lift, tol=0.038)) or (
-        elapsed >= max(0.8, self.timeout_s - 0.15)
+    # Wait until arm actually rises (>= 3.5 cm FK Z gain) or fully arrives at q_test_lift
+    # (minimum 12 ticks = 0.6s so slip shows up!), never timing out before lifting!
+    expected_dz = max(0.0, self._z_target_m - (self._z_start_m if self._z_start_m is not None else self._z_target_m))
+    req_dz = min(0.035, max(0.020, 0.72 * expected_dz))
+    arrived_lift = _arrived(obs.yam_q, self.q_test_lift, tol=0.038)
+    lifted_fk = (dz_fk >= req_dz) and _arrived(obs.yam_q, self.q_test_lift, tol=0.075)
+    ready_to_check = (self._ticks >= 12 and (arrived_lift or lifted_fk)) or (
+        elapsed >= max(1.2, self.timeout_s - 0.15)
     )
     if ready_to_check:
       self._requested_verify = True
@@ -746,6 +761,9 @@ class LiftHoldPlaceSkill(AtomicSkill):
       hold_s: float = 1.90,
       head_target_pt: Optional[np.ndarray] = None,
       timeout_s: float = 22.0,
+      perception_agent: Optional[PerceptionAgent] = None,
+      capture_g5_cams: tuple[str, ...] = (),
+      is_real: bool = False,
   ) -> None:
     super().__init__(timeout_s=timeout_s)
     self.planner = planner
@@ -757,11 +775,19 @@ class LiftHoldPlaceSkill(AtomicSkill):
     self.strategy_name = strategy_name
     self.hold_s = float(hold_s)
     self.head_target_pt = clamp_head_pan_tilt(head_target_pt) if head_target_pt is not None else None
+    self._agent = perception_agent
+    self._capture_g5_cams = tuple(capture_g5_cams)
+    self._is_real = bool(is_real)
 
     self._sub = "LIFT"
     self._sub_ticks = 0
     self._hold_elapsed = 0.0
     self._last_t: Optional[float] = None
+    self._hold_snap_req = False
+    self._hold_snap_saved = False
+    self._placed_snap_req = False
+    self._placed_snap_saved = False
+    self._snaps: list[str] = []
 
   def step(self, obs: Observation) -> tuple[Action, Optional[SkillResult]]:
     elapsed = self._elapsed(obs)
@@ -772,7 +798,8 @@ class LiftHoldPlaceSkill(AtomicSkill):
 
     if self._sub == "LIFT":
       self.planner._slip_keeper_update(obs)
-      if _arrived(obs.yam_q, self.q_lift, tol=0.025) or self._sub_ticks > 115:
+      lift_max_ticks = 165 if self._is_real else 115
+      if _arrived(obs.yam_q, self.q_lift, tol=0.025) or self._sub_ticks > lift_max_ticks:
         self._sub = "HOLD"
         self._sub_ticks = 0
         self._hold_elapsed = 0.0
@@ -787,7 +814,30 @@ class LiftHoldPlaceSkill(AtomicSkill):
     if self._sub == "HOLD":
       self._hold_elapsed += dt
       self.planner._slip_keeper_update(obs)
-      if self._hold_elapsed >= self.hold_s:
+      if self._hold_snap_req and not self._hold_snap_saved and self._agent is not None and obs.cameras:
+        self._hold_snap_saved = True
+        fk_z_cm = float(_fk_grasp_site(self.planner._guard.model, obs.yam_q)[0][2]) * 100.0
+        peak_ma = float(np.max(np.abs(obs.hand_currents_ma)))
+        sp = self._agent._save_annotated_snapshot(
+            obs,
+            gate="G5_hold",
+            text_lines=[
+                f"G5 HOLD t={self._hold_elapsed:.2f}/{self.hold_s:.2f}s | fk_z={fk_z_cm:.1f}cm | peak_ma={peak_ma:.0f}mA",
+                f"strat={self.strategy_name} | empty_f={int(np.sum(obs.hand_actuations_deg[3:7] > 196.0))}",
+            ],
+        )
+        if sp:
+          self._snaps.append(sp)
+      req_cams: tuple[str, ...] = ()
+      if (
+          self._capture_g5_cams
+          and self._agent is not None
+          and not self._hold_snap_req
+          and self._hold_elapsed >= min(1.5, 0.5 * self.hold_s)
+      ):
+        self._hold_snap_req = True
+        req_cams = self._capture_g5_cams
+      if self._hold_elapsed >= self.hold_s and (not self._hold_snap_req or self._hold_snap_saved):
         self._sub = "PLACE_PRE"
         self._sub_ticks = 0
       return Action(
@@ -795,12 +845,13 @@ class LiftHoldPlaceSkill(AtomicSkill):
           hand_sliders=self.planner._s_cur.copy(),
           hand_torque_limit_ma=self.planner._tlim_ma,
           head_pan_tilt_target=self.head_target_pt,
-          request_cameras=(),
+          request_cameras=req_cams,
       ), None
 
     if self._sub == "PLACE_PRE":
       self.planner._slip_keeper_update(obs)
-      if _arrived(obs.yam_q, self.q_place_pre, tol=0.068) or self._sub_ticks > 75:
+      pre_max_ticks = 115 if self._is_real else 75
+      if _arrived(obs.yam_q, self.q_place_pre, tol=0.068) or self._sub_ticks > pre_max_ticks:
         self._sub = "PLACE_DESCEND"
         self._sub_ticks = 0
       return Action(
@@ -817,7 +868,8 @@ class LiftHoldPlaceSkill(AtomicSkill):
       delta = self.q_place - obs.yam_q
       max_d = float(np.max(np.abs(delta)))
       q_slow = obs.yam_q + delta * (step_rad / max_d) if max_d > step_rad else self.q_place
-      if _arrived(obs.yam_q, self.q_place, tol=0.025) or self._sub_ticks > 58:
+      plc_max_ticks = 135 if self._is_real else 58
+      if _arrived(obs.yam_q, self.q_place, tol=0.025) or self._sub_ticks > plc_max_ticks:
         self._sub = "RELEASE"
         self._sub_ticks = 0
       return Action(
@@ -843,9 +895,19 @@ class LiftHoldPlaceSkill(AtomicSkill):
       ), None
 
     if self._sub == "RETREAT_UP":
-      if _arrived(obs.yam_q, self.q_retreat_up, tol=0.14) or self._sub_ticks > 25:
+      ret_max_ticks = 75 if self._is_real else 25
+      if _arrived(obs.yam_q, self.q_retreat_up, tol=0.14) or self._sub_ticks > ret_max_ticks:
         self._sub = "RETREAT_UNFOLD"
         self._sub_ticks = 0
+        req_plc = self._capture_g5_cams if (self._capture_g5_cams and self._agent is not None) else ()
+        if req_plc:
+          self._placed_snap_req = True
+        return Action(
+            yam_q_target=self.q_retreat_up,
+            hand_sliders=self.hand_pre,
+            head_pan_tilt_target=self.head_target_pt,
+            request_cameras=req_plc,
+        ), None
       return Action(
           yam_q_target=self.q_retreat_up,
           hand_sliders=self.hand_pre,
@@ -854,6 +916,18 @@ class LiftHoldPlaceSkill(AtomicSkill):
       ), None
 
     # RETREAT_UNFOLD
+    if self._placed_snap_req and not self._placed_snap_saved and self._agent is not None and obs.cameras:
+      self._placed_snap_saved = True
+      sp = self._agent._save_annotated_snapshot(
+          obs,
+          gate="G5_placed",
+          text_lines=[
+              f"G5 PLACED & RETREATED | hold_s={self._hold_elapsed:.2f}s | dur={elapsed:.1f}s",
+              f"strat={self.strategy_name}",
+          ],
+      )
+      if sp:
+        self._snaps.append(sp)
     q_unfold = ARM_POSES["unfold"]
     act = Action(
         yam_q_target=q_unfold,
@@ -868,6 +942,7 @@ class LiftHoldPlaceSkill(AtomicSkill):
           reason="placed_and_retreated",
           duration_s=elapsed,
           metrics={"hold_s": round(self._hold_elapsed, 2)},
+          snapshot_paths=list(self._snaps),
       )
     return act, None
 
@@ -1152,7 +1227,14 @@ class RecoverLocalSkill(AtomicSkill):
           request_cameras=(),
       ), None
 
-    # safe_park -> open and smoothly return to unfold
+    # safe_park -> open cleanly in place first, then smoothly return to unfold
+    if self._ticks <= 8:
+      return Action(
+          yam_q_target=self._q_open_hold,
+          hand_sliders=HAND_OPEN_SLIDERS,
+          head_pan_tilt_target=self.head_target_pt,
+          request_cameras=(),
+      ), None
     q_unfold = ARM_POSES["unfold"]
     act = Action(
         yam_q_target=q_unfold,

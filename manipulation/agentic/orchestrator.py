@@ -384,6 +384,9 @@ class AgenticGraspPolicy:
         timeout_s=7.5,
     )
 
+  def _is_real_env(self) -> bool:
+    return str(self._env_info.get("regime", "")).startswith("real")
+
   def _enter_g3_close(self) -> None:
     assert self._planner._q_grasp is not None
     self._stage = "G3_CLOSE"
@@ -395,11 +398,21 @@ class AgenticGraspPolicy:
         torque_limit_ma=self._planner._tlim_ma,
         head_target_pt=self._head_target_pt,
         capture_before_lift_cams=("head_cam", "base_cam"),
-        timeout_s=3.5,
+        timeout_s=4.2,
     )
 
-  def _enter_g4_test_lift(self) -> None:
+  def _enter_g4_test_lift(self, q_cur: Optional[np.ndarray] = None) -> None:
     assert self._planner._q_scoop is not None and self._perc is not None
+    q_ref = q_cur if q_cur is not None else self._planner._q_grasp
+    max_dq = (
+        float(np.max(np.abs(self._planner._q_scoop - q_ref)))
+        if q_ref is not None
+        else 0.45
+    )
+    max_vel = max(0.05, float(self._env_info.get("max_yam_vel", 0.20)))
+    is_real = self._is_real_env()
+    # Scale timeout with max_yam_vel so slow real-hardware lifts reach q_scoop before verifying!
+    lift_timeout_s = max(4.5 if is_real else 2.8, (max_dq / max_vel) + 1.8)
     self._stage = "G4_TEST_LIFT"
     self._skill = TestLiftCheckSkill(
         planner=self._planner,
@@ -409,7 +422,7 @@ class AgenticGraspPolicy:
         strategy_name=str(self._planner.last_plan_meta.get("strategy", "")),
         head_target_pt=self._head_target_pt,
         verify_cams=("head_cam", "base_cam"),
-        timeout_s=2.4,
+        timeout_s=lift_timeout_s,
     )
 
   def _check_shelf_bay_clearance(
@@ -715,6 +728,7 @@ class AgenticGraspPolicy:
         and self._planner._q_place is not None
         and self._planner._q_retreat_up is not None
     )
+    is_real = self._is_real_env()
     self._stage = "G5_LIFT_PLACE"
     self._skill = LiftHoldPlaceSkill(
         planner=self._planner,
@@ -724,9 +738,12 @@ class AgenticGraspPolicy:
         q_retreat_up=self._planner._q_retreat_up,
         hand_pre_sliders=self._planner._s_pre,
         strategy_name=str(self._planner.last_plan_meta.get("strategy", "")),
-        hold_s=0.65,
+        hold_s=3.5 if is_real else 0.65,
         head_target_pt=self._head_target_pt,
-        timeout_s=28.0,
+        timeout_s=48.0 if is_real else 28.0,
+        perception_agent=self._agent if (is_real and self._save_snapshots) else None,
+        capture_g5_cams=("head_cam", "base_cam") if (is_real and self._save_snapshots) else (),
+        is_real=is_real,
     )
 
   def _enter_safe_park(self) -> None:
@@ -735,7 +752,7 @@ class AgenticGraspPolicy:
         mode="safe_park",
         hand_pre_sliders=HAND_OPEN_SLIDERS,
         head_target_pt=self._head_target_pt,
-        timeout_s=6.0,
+        timeout_s=12.0 if self._is_real_env() else 6.0,
     )
 
   def act(self, obs: Observation) -> tuple[Action, Literal["running", "succeeded", "failed"]]:
@@ -1289,7 +1306,8 @@ class AgenticGraspPolicy:
     if self._stage == "G3_DESCEND":
       self._log_event("G3_descend_close", res, t_s=obs.timestamp_s)
       if res.status == "need_adjust":
-        if self._g3_bump_retries < 1 and obs.timestamp_s < 24.0:
+        bump_t_lim = 40.0 if self._is_real_env() else 24.0
+        if self._g3_bump_retries < 1 and obs.timestamp_s < bump_t_lim:
           self._g3_bump_retries += 1
           self._stage = "G3_BUMP_RECOVER"
           self._skill = RecoverLocalSkill(
@@ -1325,12 +1343,13 @@ class AgenticGraspPolicy:
 
     if self._stage == "G3_CLOSE":
       self._log_event("G3_descend_close", res, t_s=obs.timestamp_s)
-      self._enter_g4_test_lift()
+      self._enter_g4_test_lift(q_cur=obs.yam_q)
       return action, "running"
 
     if self._stage == "G4_TEST_LIFT":
       self._log_event("G4_test_lift", res, t_s=obs.timestamp_s)
-      retry_t_lim = 30.0 if self._shelf_pair_mode else 23.0
+      is_real = self._is_real_env()
+      retry_t_lim = (55.0 if self._shelf_pair_mode else 45.0) if is_real else (30.0 if self._shelf_pair_mode else 23.0)
       if res.status == "need_adjust" and self._g4_retries < 1 and obs.timestamp_s < retry_t_lim:
         self._g4_retries += 1
         self._attempt = 1
@@ -1349,8 +1368,12 @@ class AgenticGraspPolicy:
             hand_pre_sliders=self._planner._s_pre,
             head_target_pt=self._head_target_pt,
             rescan_cams=("wrist_cam", "head_cam", "base_cam"),
-            timeout_s=5.0,
+            timeout_s=9.0 if is_real else 5.0,
         )
+        return action, "running"
+      if res.status != "done":
+        # Never enter G5_lift_hold_place on an empty/slipped hand when Gate 4 fails!
+        self._enter_safe_park()
         return action, "running"
       self._enter_g5_lift_place()
       return action, "running"

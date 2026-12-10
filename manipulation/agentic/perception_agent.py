@@ -1464,10 +1464,15 @@ class PerceptionAgent:
     # 1. Tactile verification (exact empty_v2/v03 spring subtraction + calibrated 222 deg empty-fist detection)
     # Note: V0.3 Aero Hand empty closed fingers reach 229-245 deg (`config/aero_hand_calib.json`), whereas
     # compressing a soft sneaker collar reaches 196-218 deg under 600-1500 mA net load!
+    before_net_ma = self._empty_model.net_contact_ma(
+        before_obs.hand_currents_ma, before_obs.hand_actuations_deg
+    )
+    before_max_net_ma = float(np.max(before_net_ma[2:]))
     net_ma = self._empty_model.net_contact_ma(after_obs.hand_currents_ma, after_obs.hand_actuations_deg)
     f_acts = after_obs.hand_actuations_deg[3:7]
     empty_fingers = int(np.sum((f_acts > 222.0) | ((f_acts > 205.0) & (net_ma[3:7] < 160.0))))
     max_net_ma = float(np.max(net_ma[2:]))
+    delta_max_net_ma = max_net_ma - before_max_net_ma
     is_neck = strategy_name == "lying_bottle_neck_wrap"
     is_tic = strategy_name.startswith("thumb_in_cav")
 
@@ -1533,37 +1538,64 @@ class PerceptionAgent:
               z_shift_mm = 35.0
 
     if visual_checked:
-      # Object lifted visually if bottom edge rose >= 8 px OR >= 28% floor footprint cleared OR depth Z rose >= 18 mm
-      lifted_visual = (rgb_shift_px >= 8.0) or (floor_cleared_ratio >= 0.28) or (z_shift_mm >= 18.0)
+      # Object lifted visually if bottom edge rose >= 8 px OR >= 28% floor footprint cleared
+      # OR head_cam depth Z rose >= 18 mm (only when base_cam is not dead-flat on the floor!)
+      base_dead_flat = (rgb_shift_px < 3.0) and (floor_cleared_ratio < 0.05)
+      lifted_visual = (
+          (rgb_shift_px >= 8.0)
+          or (floor_cleared_ratio >= 0.28)
+          or (z_shift_mm >= 18.0 and not base_dead_flat)
+      )
 
     # Combined decision:
     # - Clearly failed if tactile says empty/dropped (high curl AND low net load < 140 mA, or very low load < 55 mA)
     # - Clearly failed if ALL 4 fingers snapped shut into an empty fist (empty_fingers >= 4) while base_cam
     #   sees the object sitting flat on the floor (rgb_shift_px < 4 px, floor_cleared < 12%), regardless of
     #   noisy head_cam z_shift or fake 600-1100 mA palm-stop self-stall current!
-    base_cam_flat = visual_checked and (rgb_shift_px < 4.5) and (floor_cleared_ratio < 0.15)
-    visual_strong_fail = base_cam_flat and (z_shift_mm < 20.0)
+    # - Round 3 Honest G4 Corroboration: require deterministic lift corroboration alongside VLM lifted=True
+    #   (`floor_cleared >= 0.14` or `z_shift_mm <= -25` [hand-sphere floor clearance] + `Δmax_net_ma >= +200 mA`
+    #   vs G3 end, OR strong `lifted_visual and lifted_tactile` with retained load `>= 200 mA` and `Δ > -300 mA`),
+    #   eliminating false passes like round2_shoe_01 AND open-hand drop spikes like ar_r3_t1 attempt 1!
+    base_cam_flat = visual_checked and (rgb_shift_px < 4.5) and (floor_cleared_ratio < 0.14)
+    visual_strong_fail = base_cam_flat and (z_shift_mm < 20.0) and (z_shift_mm > -25.0)
     empty_fist_on_floor = (
         (empty_fingers >= 4 and (base_cam_flat or not lifted_visual))
         or (empty_fingers >= 3 and visual_strong_fail and not is_neck)
     )
+    retained_load_ok = (max_net_ma >= 200.0) and (delta_max_net_ma > -300.0)
+    det_corrob = (
+        (lifted_visual and lifted_tactile and retained_load_ok)
+        or (
+            (floor_cleared_ratio >= 0.14 or z_shift_mm <= -25.0)
+            and (delta_max_net_ma >= 200.0)
+        )
+    )
     lifted_ok = lifted_tactile and not (visual_strong_fail and max_net_ma < 110.0) and not empty_fist_on_floor
 
     # Optional Gemini / Subagent visual tie-breaker ONLY on genuinely borderline/suspected-slip cases!
-    # When tactile load is unmistakable (`lifted_ok and max_net_ma >= 450 mA and empty_fingers <= 1`),
-    # proceed IMMEDIATELY (zero 20s mid-air VLM freeze while holding a 300 g shoe!).
-    strong_tactile_hold = lifted_ok and (max_net_ma >= 450.0) and (empty_fingers <= 1)
+    # When tactile load AND deterministic lift corroboration are unmistakable, proceed IMMEDIATELY
+    # (zero 20s mid-air VLM freeze while holding a 300 g shoe!).
+    strong_tactile_hold = lifted_ok and det_corrob and (max_net_ma >= 450.0) and (empty_fingers <= 1)
+    vlm_called = False
+    vlm_raw_lift: Optional[bool] = None
     if (
         self._vlm is not None
         and hasattr(self._vlm, "verify_lift_visually")
         and not strong_tactile_hold
-        and ((lifted_tactile != lifted_visual) or empty_fingers >= 2 or not lifted_ok)
+        and ((lifted_tactile != lifted_visual) or empty_fingers >= 2 or not lifted_ok or not det_corrob)
         and "base_cam" in before_obs.cameras
         and "base_cam" in after_obs.cameras
     ):
       try:
+        vlm_called = True
         vlm_kwargs: dict[str, Any] = {
-            "tactile_summary": {"max_net_ma": round(max_net_ma, 1), "empty_fingers": int(empty_fingers)},
+            "tactile_summary": {
+                "max_net_ma": round(max_net_ma, 1),
+                "delta_max_net_ma": round(delta_max_net_ma, 1),
+                "empty_fingers": int(empty_fingers),
+                "floor_cleared": round(floor_cleared_ratio, 2),
+                "z_shift_mm": round(z_shift_mm, 1),
+            },
         }
         if "wrist_cam" in after_obs.cameras:
           vlm_kwargs["after_wrist_rgb"] = after_obs.cameras["wrist_cam"].rgb
@@ -1583,7 +1615,12 @@ class PerceptionAgent:
               tactile_summary=vlm_kwargs["tactile_summary"],
           )
         if vlm_lift is not None:
-          lifted_ok = bool(vlm_lift)
+          vlm_raw_lift = bool(vlm_lift)
+          # Never let VLM lifted=True override flat-on-floor uncorroborated readings!
+          if vlm_raw_lift:
+            lifted_ok = bool(det_corrob) if visual_checked else bool(lifted_tactile)
+          else:
+            lifted_ok = False
       except Exception:
         pass
 
@@ -1591,8 +1628,8 @@ class PerceptionAgent:
         after_obs,
         gate="G4_test_lift",
         text_lines=[
-            f"G4 test_lift: ok={lifted_ok} tac={lifted_tactile} vis={lifted_visual}",
-            f"net_ma={max_net_ma:.0f} empty={empty_fingers} rgb_up={rgb_shift_px:.1f}px dz={z_shift_mm:.1f}mm",
+            f"G4 test_lift: ok={lifted_ok} tac={lifted_tactile} vis={lifted_visual} corrob={det_corrob}",
+            f"net={max_net_ma:.0f}(d{delta_max_net_ma:+.0f})mA clr={floor_cleared_ratio:.2f} dz={z_shift_mm:.1f}mm",
         ],
         target_xyz=np.array([target_xy[0], target_xy[1], 0.07]),
     )
@@ -1603,16 +1640,105 @@ class PerceptionAgent:
             "lifted_ok": bool(lifted_ok),
             "lifted_tactile": bool(lifted_tactile),
             "lifted_visual": bool(lifted_visual),
+            "det_corrob": bool(det_corrob),
             "max_net_ma": round(max_net_ma, 1),
+            "delta_max_net_ma": round(delta_max_net_ma, 1),
             "empty_fingers": int(empty_fingers),
             "rgb_up_px": round(rgb_shift_px, 1),
             "floor_cleared": round(floor_cleared_ratio, 2),
             "z_shift_mm": round(z_shift_mm, 1),
+            "vlm_lift": vlm_raw_lift if vlm_called else None,
         },
         note="test_lift_verified" if lifted_ok else "slip_or_empty_detected",
         snapshot_path=snap,
     )
     return lifted_ok, sit
+
+  def check_g5_mid_hold(
+      self,
+      obs: Observation,
+      target_xy: np.ndarray,
+      floor_ref_obs: Optional[Observation] = None,
+  ) -> tuple[bool, dict[str, Any]]:
+    """Round 3 G5 mid-hold drop verifier (`base_cam` shadow-immune floor-ROI cleared + `net_ma >= 300 mA`).
+
+    Ensures a shoe that slipped/dropped during G5 lift or hold can NEVER log `"final_status": "succeeded"`.
+    """
+    net_ma = self._empty_model.net_contact_ma(obs.hand_currents_ma, obs.hand_actuations_deg)
+    max_net_ma = float(np.max(net_ma[2:]))
+    tactile_ok = max_net_ma >= 300.0
+
+    floor_roi_cleared = True
+    floor_cleared = 1.0
+    obj_cleared = 1.0
+    edge_cleared = 1.0
+    visual_checked = False
+
+    if "base_cam" in obs.cameras:
+      cf1 = obs.cameras["base_cam"]
+      h, w = cf1.rgb.shape[:2]
+      u0, v0, z0 = _project_points_to_uv(
+          cf1, np.array([[float(target_xy[0]), float(target_xy[1]), 0.025]], dtype=np.float64)
+      )
+      if z0[0] > 0.15:
+        uc, vc = int(round(u0[0])), int(round(v0[0]))
+        # Restrict strictly to lower floor band (`y >= 0.34*h`) so a lifted shoe hanging near the
+        # top of base_cam never enters the floor ROI!
+        x1, x2 = max(0, uc - 140), min(w, uc + 140)
+        y1, y2 = max(int(round(0.34 * h)), vc - 75), min(h, vc + 65)
+        if x2 - x1 > 40 and y2 - y1 > 40:
+          def _shadow_immune_counts(rgb_arr: np.ndarray) -> tuple[int, int]:
+            small = Image.fromarray(rgb_arr).resize((w // 2, h // 2), Image.Resampling.BILINEAR)
+            sm = np.asarray(
+                small.filter(ImageFilter.MedianFilter(size=5)).resize((w, h), Image.Resampling.NEAREST)
+            )
+            roi_sm = sm[y1:y2, x1:x2]
+            rf = roi_sm[:, :, 0].astype(np.float32)
+            gf = roi_sm[:, :, 1].astype(np.float32)
+            bf = roi_sm[:, :, 2].astype(np.float32)
+            chroma = np.maximum(np.maximum(rf, gf), bf) - np.minimum(np.minimum(rf, gf), bf)
+            lum = 0.299 * rf + 0.587 * gf + 0.114 * bf
+            bg_m = chroma < 18.0
+            bg_lum = float(np.median(lum[bg_m])) if int(np.sum(bg_m)) > 100 else float(np.median(lum))
+            # Shadow-immune object mask: rejects soft gray drop shadows (lum ~ bg-55) while catching
+            # olive/colored uppers, dark heel cores (< bg-86), and bright white soles (> bg+40).
+            obj_m = (chroma >= 22.0) | (lum < bg_lum - 86.0) | (lum > bg_lum + 40.0)
+            gx = np.abs(np.diff(lum, axis=1, prepend=lum[:, :1]))
+            gy = np.abs(np.diff(lum, axis=0, prepend=lum[:1, :]))
+            edge_m = (gx + gy) > 22.0
+            return int(np.sum(obj_m)), int(np.sum(edge_m))
+
+          n_obj1, n_edge1 = _shadow_immune_counts(cf1.rgb)
+          visual_checked = True
+          if floor_ref_obs is not None and "base_cam" in floor_ref_obs.cameras:
+            n_obj0, n_edge0 = _shadow_immune_counts(floor_ref_obs.cameras["base_cam"].rgb)
+            if n_obj0 >= 120:
+              obj_cleared = float(max(0, n_obj0 - n_obj1)) / float(n_obj0)
+              edge_cleared = float(max(0, n_edge0 - n_edge1)) / float(max(n_edge0, 1))
+              floor_cleared = max(obj_cleared, edge_cleared)
+              floor_roi_cleared = floor_cleared >= 0.35
+            else:
+              roi_area = float((x2 - x1) * (y2 - y1))
+              occ = float(n_obj1) / max(roi_area, 1.0)
+              floor_cleared = max(0.0, 1.0 - occ / 0.12)
+              floor_roi_cleared = occ < 0.075
+          else:
+            roi_area = float((x2 - x1) * (y2 - y1))
+            occ = float(n_obj1) / max(roi_area, 1.0)
+            floor_cleared = max(0.0, 1.0 - occ / 0.12)
+            floor_roi_cleared = occ < 0.075
+
+    hold_ok = bool(tactile_ok and floor_roi_cleared)
+    return hold_ok, {
+        "hold_ok": hold_ok,
+        "tactile_ok": bool(tactile_ok),
+        "floor_roi_cleared": bool(floor_roi_cleared),
+        "visual_checked": bool(visual_checked),
+        "max_net_ma": round(max_net_ma, 1),
+        "floor_cleared": round(floor_cleared, 2),
+        "obj_cleared": round(obj_cleared, 2),
+        "edge_cleared": round(edge_cleared, 2),
+    }
 
   def localize_shelf_partner_from_wrist(
       self,

@@ -772,6 +772,8 @@ class LiftHoldPlaceSkill(AtomicSkill):
       perception_agent: Optional[PerceptionAgent] = None,
       capture_g5_cams: tuple[str, ...] = (),
       is_real: bool = False,
+      target_xy: Optional[np.ndarray] = None,
+      floor_ref_obs: Optional[Observation] = None,
   ) -> None:
     super().__init__(timeout_s=timeout_s)
     self.planner = planner
@@ -786,6 +788,8 @@ class LiftHoldPlaceSkill(AtomicSkill):
     self._agent = perception_agent
     self._capture_g5_cams = tuple(capture_g5_cams)
     self._is_real = bool(is_real)
+    self.target_xy = np.asarray(target_xy, dtype=np.float64).reshape(2) if target_xy is not None else None
+    self._floor_ref_obs = floor_ref_obs
 
     self._sub = "LIFT"
     self._sub_ticks = 0
@@ -793,6 +797,8 @@ class LiftHoldPlaceSkill(AtomicSkill):
     self._last_t: Optional[float] = None
     self._hold_snap_req = False
     self._hold_snap_saved = False
+    self._hold_drop_detected = False
+    self._hold_check_metrics: dict[str, Any] = {}
     self._placed_snap_req = False
     self._placed_snap_saved = False
     self._snaps: list[str] = []
@@ -826,22 +832,46 @@ class LiftHoldPlaceSkill(AtomicSkill):
         self._hold_snap_saved = True
         fk_z_cm = float(_fk_grasp_site(self.planner._guard.model, obs.yam_q)[0][2]) * 100.0
         peak_ma = float(np.max(np.abs(obs.hand_currents_ma)))
+        hold_ok = True
+        if self._is_real and self.target_xy is not None:
+          hold_ok, hc_metrics = self._agent.check_g5_mid_hold(
+              obs, target_xy=self.target_xy, floor_ref_obs=self._floor_ref_obs
+          )
+          self._hold_check_metrics = dict(hc_metrics)
+          if not hold_ok:
+            self._hold_drop_detected = True
+        lbl = "HOLD OK" if hold_ok else "DROP DETECTED"
+        clr_s = (
+            f"clr={self._hold_check_metrics.get('floor_cleared', -1)} net={self._hold_check_metrics.get('max_net_ma', 0):.0f}mA"
+            if self._hold_check_metrics
+            else f"empty_f={int(np.sum(obs.hand_actuations_deg[3:7] > 222.0))}"
+        )
         sp = self._agent._save_annotated_snapshot(
             obs,
             gate="G5_hold",
             text_lines=[
-                f"G5 HOLD t={self._hold_elapsed:.2f}/{self.hold_s:.2f}s | fk_z={fk_z_cm:.1f}cm | peak_ma={peak_ma:.0f}mA",
-                f"strat={self.strategy_name} | empty_f={int(np.sum(obs.hand_actuations_deg[3:7] > 222.0))}",
+                f"G5 {lbl} t={self._hold_elapsed:.2f}/{self.hold_s:.2f}s | fk_z={fk_z_cm:.1f}cm | peak={peak_ma:.0f}mA",
+                f"strat={self.strategy_name} | {clr_s}",
             ],
         )
         if sp:
           self._snaps.append(sp)
+        if self._hold_drop_detected:
+          # Abort cleanly from high q_lift straight to RETREAT_UNFOLD (never descend onto dropped shoe!)
+          self._sub = "RETREAT_UNFOLD"
+          self._sub_ticks = 0
+          return Action(
+              yam_q_target=ARM_POSES["unfold"],
+              hand_sliders=HAND_OPEN_SLIDERS,
+              head_pan_tilt_target=self.head_target_pt,
+              request_cameras=(),
+          ), None
       req_cams: tuple[str, ...] = ()
       if (
           self._capture_g5_cams
           and self._agent is not None
           and not self._hold_snap_req
-          and self._hold_elapsed >= min(1.5, 0.5 * self.hold_s)
+          and self._hold_elapsed >= min(1.2, 0.5 * self.hold_s)
       ):
         self._hold_snap_req = True
         req_cams = self._capture_g5_cams
@@ -944,12 +974,24 @@ class LiftHoldPlaceSkill(AtomicSkill):
         request_cameras=(),
     )
     if _arrived(obs.yam_q, q_unfold, tol=0.045) or self._sub_ticks > 220 or elapsed >= self.timeout_s:
+      out_metrics: dict[str, Any] = {"hold_s": round(self._hold_elapsed, 2)}
+      if self._hold_check_metrics:
+        out_metrics["g5_mid_hold_check"] = dict(self._hold_check_metrics)
+      if self._hold_drop_detected:
+        return act, SkillResult(
+            skill=self.skill_name,
+            status="failed",
+            reason="g5_mid_hold_drop_detected",
+            duration_s=elapsed,
+            metrics=out_metrics,
+            snapshot_paths=list(self._snaps),
+        )
       return act, SkillResult(
           skill=self.skill_name,
           status="done",
           reason="placed_and_retreated",
           duration_s=elapsed,
-          metrics={"hold_s": round(self._hold_elapsed, 2)},
+          metrics=out_metrics,
           snapshot_paths=list(self._snaps),
       )
     return act, None

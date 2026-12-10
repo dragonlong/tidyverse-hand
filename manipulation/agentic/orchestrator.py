@@ -741,9 +741,11 @@ class AgenticGraspPolicy:
         hold_s=3.5 if is_real else 0.65,
         head_target_pt=self._head_target_pt,
         timeout_s=48.0 if is_real else 28.0,
-        perception_agent=self._agent if (is_real and self._save_snapshots) else None,
-        capture_g5_cams=("head_cam", "base_cam") if (is_real and self._save_snapshots) else (),
+        perception_agent=self._agent if is_real else None,
+        capture_g5_cams=("head_cam", "base_cam") if is_real else (),
         is_real=is_real,
+        target_xy=self._perc.center_xy if self._perc is not None else None,
+        floor_ref_obs=self._g1_ref_obs,
     )
 
   def _enter_safe_park(self) -> None:
@@ -1421,8 +1423,9 @@ class AgenticGraspPolicy:
 
     if self._stage == "G5_LIFT_PLACE":
       self._log_event("G5_lift_hold_place", res, t_s=obs.timestamp_s)
-      self._flush_log("succeeded")
-      return action, "succeeded"
+      final_st: Literal["succeeded", "failed"] = "succeeded" if res.status == "done" else "failed"
+      self._flush_log(final_st)
+      return action, final_st
 
     if self._stage == "SAFE_PARK":
       self._log_event("SAFE_PARK", res, t_s=obs.timestamp_s)

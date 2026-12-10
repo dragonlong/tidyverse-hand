@@ -857,14 +857,27 @@ class StrategyGraspPolicy:
         continue
       cur_ma = float(ma[a_i])
       if cur_ma > danger_hi:
-        # Anti-windup emergency relief: snap below actual finger angle so current drops < 1300 mA in 1 tick!
-        max_deg = 200.0 if s_i == 1 else 245.0
-        act_norm = float(np.clip(obs.hand_actuations_deg[a_i] / max_deg, 0.0, 1.0))
-        relief = min(0.130, 0.050 + 0.00020 * (cur_ma - danger_hi))
-        self._s_cur[s_i] = max(0.0, min(self._s_cur[s_i] - relief, act_norm - 0.045))
+        if i_latch >= 2000.0:
+          # Real 2300 mA hardware has ~2-tick (100 ms) current-feedback latency; rate-limit relief
+          # to -0.028/tick (and never slam open below 0.18 during lift/hold!) so a single inrush
+          # spike cannot triple-fire -0.39 and drop the object mid-lift (ar_r3_t1 root cause!).
+          relief = min(0.028, 0.016 + 0.000012 * (cur_ma - danger_hi))
+          min_floor = 0.0 if closing else min(0.18, self._s_cur[s_i])
+          self._s_cur[s_i] = max(min_floor, self._s_cur[s_i] - relief)
+        else:
+          # Anti-windup emergency relief on 1500 mA bridge: snap below actual finger angle
+          max_deg = 200.0 if s_i == 1 else 245.0
+          act_norm = float(np.clip(obs.hand_actuations_deg[a_i] / max_deg, 0.0, 1.0))
+          relief = min(0.130, 0.050 + 0.00020 * (cur_ma - danger_hi))
+          self._s_cur[s_i] = max(0.0, min(self._s_cur[s_i] - relief, act_norm - 0.045))
       elif cur_ma > ceil_hi:
-        relief = min(0.055, 0.014 + 0.00014 * (cur_ma - ceil_hi))
-        self._s_cur[s_i] = max(0.0, self._s_cur[s_i] - relief)
+        if i_latch >= 2000.0:
+          relief = min(0.016, 0.008 + 0.00004 * (cur_ma - ceil_hi))
+          min_floor = 0.0 if closing else min(0.18, self._s_cur[s_i])
+          self._s_cur[s_i] = max(min_floor, self._s_cur[s_i] - relief)
+        else:
+          relief = min(0.055, 0.014 + 0.00014 * (cur_ma - ceil_hi))
+          self._s_cur[s_i] = max(0.0, self._s_cur[s_i] - relief)
       elif closing:
         brisk_step = 0.030 if i_latch >= 2000.0 else 0.024
         fine_max = 0.014 if i_latch >= 2000.0 else 0.011

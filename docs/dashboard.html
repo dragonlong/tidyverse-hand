@@ -536,6 +536,22 @@
       "status": "done",
       "date": "2026-12-10",
       "notes": "Synced & rebuilt Robot PC (robot_arms, aero_hand_open, dragonbot_teleop), fixed net-contact brisk closing + real_2300 firm admittance (1850/1980/2100 mA), seated descent gate (q_err<0.016 & dz_rem<=7 mm), velocity-scaled TestLiftCheckSkill (>=3.5 cm FK Z gain), 45 s real Gate-4 retry + clean SAFE_PARK failure, calibrated 222 deg empty-finger threshold, and real 3.5 s G5 hold + G5_hold/G5_placed snapshots. Trial 03 (round2_shoe_03, 86.5 s, bare PLA fingertips, Base OFF, live flash VLM) achieved FIRST FULL PHYSICAL PICK-UP (fk_z=41.9 cm / ~30 cm clear off floor), 3.52 s hold (peak_ma=1606 mA), and gentle upright place-back with 0 retries, 0 collisions, 0 latches (29-32 C)."
+    },
+    {
+      "id": "task11_v03_autoresearch_rounds3_to_7",
+      "phase": "DragonBot V0.3",
+      "title": "Real-World Auto-Research (Rounds 3-7): Honest G4/G5, Deep 4-State Grasp, Cycle-Time 2x Speedup & Bare-PLA Friction Limit",
+      "status": "done",
+      "date": "2026-12-10",
+      "notes": "Executed 13 recorded 4-cam physical V0.3 trials (ar_r3_t1..ar_r7_t1, Logitech C930e side cam, Base OFF, live flash VLM + adversarial robotics_critic audit, logged in logs/agentic/autoresearch_ledger.jsonl): 0/13 false passes, 0/13 collisions, 0/8 consecutive latches, max motor temp <= 35 C. Shipped deterministic G4/G5 corroboration + 1.2 s shadow-immune mid-hold drop check (R3), thumb_in_cav_front chirality + pure-vertical G4 lift + >1950 mA advance-freeze (R4), 6 mm G2 nudge + per-strategy retry diversity + single-object VLM gating 110->60-65 s (R5), damped contact admittance + loaded_digits>=3 anti-under-clamp + 4-state-safe deep poses (26 deg/52 mm, 24 deg/54 mm, min_cl=6.4-8.0 mm) + open-heel EVA slipper arch detector + two-sided G2 hover guard + wide-open anti-lace-snag release + thA=0.72 rescan hold cutting peak 4186->565 mA (R6-R7). Proved bare PLA (mu~0.25-0.35) physical friction ceiling on smooth beveled EVA foam despite dead-center 4-5 digit pinch (ar_r7_t1)."
+    },
+    {
+      "id": "task12_v03_silicone_pads_and_torque_limit",
+      "phase": "DragonBot V0.3",
+      "title": "Hardware Upgrade: Silicone Fingertip Pads (mu>=0.85) + /right/torque_limit Soft Compliance & 360-deg Multi-Shoe Sweep",
+      "status": "next",
+      "date": "2026-12-10",
+      "notes": "Install thin high-friction silicone/rubber fingertip pads/sleeves on Aero Hand thumb + 4 fingertips (mu>=0.85-1.10) to clear the bare-PLA mu>tan(theta) ceiling on beveled EVA slippers & leather/canvas shoes, enable Robot-PC /right/torque_limit soft compliance, and re-run multi-orientation (0/+-45/+-90/180 deg) + multi-footwear physical trials."
     }
   ],
   "calibration_params": [
@@ -643,6 +659,13 @@
     }
   ],
   "devlog": [
+    {
+      "id": "2026-12-10-dragonbot-v03-autoresearch-rounds3-to-7",
+      "date": "2026-12-10",
+      "title": "Real-World Auto-Research (Rounds 3-7): Honest Verification, Deep 4-State Grasp, 60 s Cycle & Bare-PLA Limit",
+      "doc": "docs/devlog/2026-12-10_dragonbot_v03_autoresearch_rounds3_to_7.md",
+      "summary": "13 physical 4-cam recorded V0.3 trials (ar_r3_t1..ar_r7_t1) with live flash VLM and adversarial robotics_critic audits: 0/13 false passes, 0/13 collisions, 0/8 consecutive latches, max_temp <= 35 C. Delivered honest G4/G5 mid-hold drop verification, fixed front yaw chirality & pure-vertical micro-lift, >1950 mA global advance-freeze, 6 mm G2 centering, per-strategy retry diversity (genuine +54.2 mm olive sneaker lift on thumb_in_cav_left), 2x cycle-time speedup (110->60-65 s, 0 VLM pauses), 4-state-safe deep poses (26 deg/52 mm & 24 deg/54 mm, -20 mm deeper thumb), damped admittance + loaded_digits>=3 gate, open-heel EVA arch detector, two-sided G2 hover guard, wide-open anti-lace-snag release, and thA=0.72 rescan hold (4186->565 mA). Cleanly isolated bare-PLA friction (mu~0.25-0.35) as the physical bottleneck on smooth EVA slippers."
+    },
     {
       "id": "2026-12-10-dragonbot-v03-agentic-round2-full-shoe-pickup",
       "date": "2026-12-10",
@@ -935,6 +958,20 @@
   "lessons": [
     {
       "date": "2026-12-10",
+      "subsystem": "V0.3 Auto-Research R5-R7 (4-State Deep Poses, G2 Hover Guard & Bare-PLA Limit)",
+      "symptom": "(1) Deepening pitch/z to (30 deg,52 mm)/(28 deg,50 mm) silently fell back to (38 deg,58 mm); (2) Open-heel EVA slipper misclassified as side_shoe; (3) Hand-occluded G2 hover cloud bloated 271x108->326x233 mm shifting cavity_xy +50.7 mm; (4) Rescan opening thA 0.72->0.12 spiked 4186 mA; (5) Dead-center 4-5 digit sidewall pinch still slipped off smooth EVA slipper on lift.",
+      "cause": "(1) CollisionGuard 4-state check failed _qhand_mid35 6.2 mm floor buffer by 1-4 mm; (2) Missing heel_sign = best_arch_sign in perception_agent.py; (3) G2 hover guard only rejected undersized clouds, not fingertip-bloated ones; (4) Abducting thumb back against a wall during rescan drove stalled torque; (5) Bare 3D-printed PLA (mu~0.25-0.35) violates mu > tan(theta) on smooth beveled EVA foam.",
+      "fix": "(1) Flattened to 4-state-safe (26 deg,52 mm)/(24 deg,54 mm)/(28 deg,54 mm) (min_cl=6.4-8.0 mm, thumb -20 mm deeper); (2) Set heel_sign = best_arch_sign + open-heel arch/sidewall detector; (3) Added two-sided major/minor good_dim guard in orchestrator.py; (4) Kept thA=0.72 across lift_clear_and_rescan (4186->565-591 mA); (5) Next hardware priority: silicone fingertip pads (mu>=0.85+) + /right/torque_limit."
+    },
+    {
+      "date": "2026-12-10",
+      "subsystem": "V0.3 Auto-Research R3-R5 (Honest G4/G5, Latch-Free Admittance & 2x Speedup)",
+      "symptom": "(1) G4 chroma_diff + VLM falsely passed a tilted/dropped shoe & G5 drops were uncaught; (2) Admittance close tripped 2300 mA latch after 1.15 s; (3) Unopposed fingers stalled empty & G4 retry repeated the same failed strategy; (4) Single-object episodes timed out at 110 s due to redundant VLM scans.",
+      "cause": "(1) No deterministic G4 floor-clear/slip-crawl corroboration or G5 mid-hold drop check; (2) Other fingers kept advancing while one digit sat >2000 mA; (3) Retry did not record failed strategy; (4) Redundant G1 cluster-selection VLM + blocking G4 VLM fired on single-object clear-fail trials.",
+      "fix": "(1) Required deterministic G4 corroboration + slip_crawl_deg<22 deg + G5 1.2 s shadow-immune mid-hold check (0/13 false passes); (2) Added >1950 mA global advance-freeze + damped admittance + loaded_digits>=3 (0/8 consecutive latches); (3) Added _attempted_strategies diversity + 6 mm G2 nudge; (4) Gated G1 VLM on prior_center_xy is None and n_real_objs > 1 + loaded_digits==0 fast-fail (110->60.2-65.2 s, 0 pauses)."
+    },
+    {
+      "date": "2026-12-10",
       "subsystem": "V0.3 Agentic Round 2 Full Pick-Up",
       "symptom": "Closing throttled 6x at 920 mA empty springs, DescendContactWatch exited 13.1 mm early, TestLiftCheck timed out at 2.4 s before lifting, failed Gate-4 fell through into empty-fist G5 air clenching, and 196 deg empty-finger threshold triggered 16-31 s VLM pauses on tight soft-collar squeezes",
       "root_cause": "Raw 920 mA threshold ignored net contact current; q_err<0.024 allowed 13-18 mm height error at 0.75 m reach; fixed 2.4 s timeout < 3.2 s lift at 0.16 rad/s; missing SAFE_PARK branch on Gate-4 fail & unclamped mid-air slip-keeper; V0.3 calibrated empty curl is 229-245 deg (not 196 deg)",
@@ -1145,12 +1182,14 @@
       "version": "V0.3",
       "highlights": [
         "Agentic Round 2 PASS (round2_shoe_03, 86.5 s, Base OFF, bare PLA fingertips, live flash VLM): synced & rebuilt Robot PC, fixed net-contact close throttle, dz_rem<=7 mm seated descent, velocity-scaled TestLiftCheck, Gate-4 SAFE_PARK, and calibrated 222 deg empty-finger threshold -> FIRST FULL PHYSICAL PICK-UP of ~300 g olive ASICS sneaker to fk_z=41.9 cm (~30 cm clear), 3.52 s hold (1606 mA), gentle upright place-back, 0 collisions, 0 latches (29-32 C).",
+        "Real-World Auto-Research Rounds 3-7 (13 recorded 4-cam V0.3 trials, ar_r3_t1..ar_r7_t1, live flash VLM + adversarial robotics_critic): 0/13 false passes, 0/13 collisions, 0/8 consecutive latches (max_temp<=35 C), 2x cycle speedup (110->60-65 s, 0 VLM pauses), 4-state-safe deep poses (-20 mm thumb), damped admittance + loaded_digits>=3, open-heel EVA arch detector, thA=0.72 rescan hold (4186->565 mA), and bare-PLA friction limit isolated on smooth EVA slippers -> silicone fingertip pads next.",
         "Built zero-marker multi-view Render-and-Compare calibration pipeline (scripts/calibration/calibrate_aero_hand.py) and captured 71 synchronized RGB-D + 7-actuator frames across 4 poses (Base OFF, 34-36 C, 0 latches).",
         "Solved 4-finger curl RMS from 21-24 deg down to 2.25-3.30 deg (real MCP hits 90 deg before PIP/DIP curls to ~38-50 deg) and solved thumb_flex from 20.6 deg down to 6.8 deg (pixel-locked 45/65/85%) via pure open-air side-profile pose_4_thumb_profile (J6=+0.75, zero tape!).",
         "Applied calibrated per-finger springs & unilateral pull-only tendons (forcerange='-115 0', ctrlrange upper 0.116 m) to right_hand_wrist.xml, re-probed _MJ_EMPTY_FORCE_KNOTS in hand_physics.py, added 3.5-6.8x directional hysteresis to EmptyCurrentModel, and verified ALL sim2real contract tests PASS.",
         "Built reusable V0.3 Real2Sim benchmark (sand_shoes, shoe_assets, 17 cm bay shoe_shelf_mujoco): Floor 48-ep 39.6%->45.8% PASS / 54.2%->66.7% LIFT (0 col / 0 latch), Real Shelf floor pick 4.2%->91.7% (100% silicone_2300), live --vlm subagent (flash) verified, and 17.0 cm bay geometric bottleneck characterized."
       ],
       "new_modules": [
+        "logs/agentic/autoresearch_ledger.jsonl — 14-entry R2-R7 physical auto-research ledger + 4-cam critic bundles",
         "scripts/calibration/calibrate_aero_hand.py — Zero-marker multi-view Aero Hand dry-run, safe capture & Option A render-and-compare sysid",
         "config/aero_hand_calib.json — Verified 5-digit tendon stroke, per-finger spring stiffnesses & closing-vs-opening hysteresis ratios",
         "simulation/assets/aero_hand/right_hand_wrist.xml + hand_physics.py + manipulation/api.py — Calibrated unilateral tendon/spring physics & directional EmptyCurrentModel",
@@ -1177,6 +1216,11 @@
           "label": "VLM Grounding",
           "value": "0.99 / 0.96",
           "sub": "Live flash G1 & G4"
+        },
+        {
+          "label": "Auto-Research R3-R7",
+          "value": "0% False / 65 s",
+          "sub": "13 trials, 0 col, 0/8 latch"
         }
       ]
     },
@@ -1527,6 +1571,14 @@
   },
   "blockers": [
     {
+      "id": "blk_bare_pla_friction_ceiling",
+      "prio": "P0",
+      "title": "Bare-PLA Fingertip Friction Ceiling (mu ~ 0.25-0.35) on Smooth Beveled EVA & Leather Footwear",
+      "impact": "In R7_t1 (ar_r7_t1), dead-center open-heel arch placement + balanced 4-5 digit pinch (thF=847 mA, idx..pnk=152-391 mA) still slipped off a smooth cream EVA slide slipper on vertical lift because bare PLA violates mu > tan(theta) on beveled foam, limiting repeatable real-world pick rate across footwear types.",
+      "action": "Install thin high-friction silicone/rubber fingertip pads or sleeves (mu >= 0.85-1.10) on Aero Hand thumb + 4 fingertips, enable Robot-PC /right/torque_limit soft compliance, and re-run 360-deg multi-shoe sweep.",
+      "cmd": "python3 scripts/manipulation/run_grasp_policy.py --env real --robot v03 --head-mode fixed_down --policy agentic --vlm subagent --record --local-side-cam \"Logitech Webcam C930e\" --max-vel 0.16"
+    },
+    {
       "id": "b2",
       "prio": "P0",
       "title": "Task 4C: Real-Hardware Deployment of Dexterous Policy (V0.2, Base OFF)",
@@ -1618,6 +1670,12 @@
     }
   ],
   "conversations": [
+    {
+      "id": "1f7eefc8-d78b-4eae-9e64-0e54529ab6b4",
+      "date": "2026-12-10",
+      "title": "Real-World Auto-Research (Rounds 3-7) on Physical DragonBot V0.3",
+      "summary": "Ran 13 physical 4-cam recorded V0.3 trials (ar_r3_t1..ar_r7_t1) with live flash VLM + adversarial robotics_critic audits: 0/13 false passes, 0/13 collisions, 0/8 consecutive latches, max_temp <= 35 C. Shipped honest G4/G5 mid-hold verification, chirality + pure-vertical G4 lift, >1950 mA advance-freeze, 6 mm G2 centering, strategy-diversity retry (+54.2 mm olive sneaker lift), 2x cycle speedup (110->60-65 s), 4-state-safe deep poses (-20 mm thumb), damped admittance + loaded_digits>=3, open-heel EVA arch detector, two-sided G2 hover guard, wide-open anti-lace-snag release, and thA=0.72 rescan hold (4186->565 mA). Cleanly proved bare-PLA friction ceiling on smooth EVA slippers -> silicone fingertip pads + /right/torque_limit next. Hardware safely parked & shut down."
+    },
     {
       "id": "5f7d9455-1db5-4820-8be0-ef20535adbf6",
       "date": "2026-12-10",

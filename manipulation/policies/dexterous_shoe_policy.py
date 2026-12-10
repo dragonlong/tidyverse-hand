@@ -86,7 +86,7 @@ def build_real_shelf_side_grasp_candidate(
     shelf_normal_base: Optional[np.ndarray] = None,
     base_pose_world: Optional[np.ndarray] = None,
     rack_front_y_world: Optional[float] = None,
-    yaw_offsets_deg: tuple[float, ...] = (0.0, 8.0, -8.0, 16.0, -16.0),
+    yaw_offsets_deg: tuple[float, ...] = (0.0, 8.0, -8.0, 16.0, -16.0, 22.0, -22.0),
 ) -> list[dict[str, Any]]:
   """Builds Layer-2 Open-Sky RIGHT-collar-wall (`thumb_in_cav_right`) candidates with near-rack pick guard.
 
@@ -143,7 +143,7 @@ def build_real_shelf_side_grasp_candidate(
   seen_yd: set[int] = set()
   for yd_off in yaw_offsets_deg:
     yd_raw = ((base_hand_yd + float(yd_off) + 180.0) % 360.0) - 180.0
-    if abs(yd_raw) > 125.0:
+    if abs(yd_raw) > 132.0:
       continue
     yd = float(yd_raw)
     if int(round(yd)) in seen_yd:
@@ -472,7 +472,8 @@ class DexterousShoePolicy(StrategyGraspPolicy):
         rear_bias = -25.0 if is_real_shelf else (14.0 if float(winfo["z_rim"]) < 0.125 else -6.0)
         left_floor_bias = -24.0 if (is_floor_mode and wname_i == "left" and abs(out_yd) <= 48.0) else 0.0
         prio = abs(out_yd) + (rear_bias if wname_i == "rear" else 0.0) + left_floor_bias
-        wall_opts.append((prio, out_yd, winfo))
+        if not (wname_i == "rear" and bool(winfo.get("is_open_heel_arch", False))):
+          wall_opts.append((prio, out_yd, winfo))
         if wname_i == "rear":
           # Add Axial Front-Vamp collar grasp (`thumb_in_cav_front`): thumb inside cavity, 4 fingers
           # over vamp/tongue along `into_yaw` -> balanced CoM lift (20-23 cm on bare_1500) AND exact TOE-IN!
@@ -512,27 +513,51 @@ class DexterousShoePolicy(StrategyGraspPolicy):
               (44.0, float(np.clip(z_rim - 0.032, 0.064, 0.120))),
           )
         elif wname == "front":
-          # Round 5b Cross-Vamp Clearance (front): pitch=32 deg + z_rim-32 mm + yd_off=+52 deg keeps
-          # open fingertips clear outside the forefoot/toe-box so all 4 fingers wrap across the side
-          # of the vamp directly toward the deep thumb instead of stabbing top of toe-box at 75 deg!
-          p_list = (
-              (32.0, float(np.clip(z_rim - 0.032, 0.062, 0.110))),
-              (30.0, float(np.clip(z_rim - 0.035, 0.060, 0.110))),
-              (36.0, float(np.clip(z_rim - 0.026, 0.064, 0.118))),
-          )
+          if bool(winfo.get("is_open_heel_arch", False)):
+            # Round 6b Open-Heel Arch-Tunnel Hook: all 3 options verified 4-state CollisionGuard safe
+            # (min_cl=6.4-8.0 mm!) while plunging thumb to z=38-42 mm right behind the arch tunnel
+            # and wrapping fingers over the 22 mm thick strap bridge (100% form-closure)!
+            p_list = (
+                (26.0, 0.052),
+                (24.0, 0.054),
+                (28.0, 0.054),
+            )
+          else:
+            # Round 5b Cross-Vamp Clearance (front): pitch=32 deg + z_rim-32 mm + yd_off=+52 deg keeps
+            # open fingertips clear outside the forefoot/toe-box so all 4 fingers wrap across the side
+            # of the vamp directly toward the deep thumb instead of stabbing top of toe-box at 75 deg!
+            p_list = (
+                (32.0, float(np.clip(z_rim - 0.032, 0.062, 0.110))),
+                (30.0, float(np.clip(z_rim - 0.035, 0.060, 0.110))),
+                (36.0, float(np.clip(z_rim - 0.026, 0.064, 0.118))),
+            )
         else:
-          # Side collar walls (left/right): pitch=34-38 deg clears padded sneaker rims cleanly during
-          # descent while hanging all 4 fingers in open air outside the stiff sidewall (0 toe-box stall!).
-          z_min_side = 0.070 if (wname == "left" and is_floor_mode) else 0.064
-          p_list = (
-              (34.0, float(np.clip(z_rim - 0.032, z_min_side, 0.114))),
-              (38.0, float(np.clip(z_rim - 0.022, z_min_side, 0.118))),
-              (42.0, float(np.clip(z_rim - 0.030, 0.064, 0.120))),
-          )
+          if bool(winfo.get("is_open_heel_arch", False)):
+            # Open-heel EVA slipper sidewall clamp: deep 4-state safe pose drops thumb inside cavity
+            # (z_th=38-42 mm) and wraps all 4 fingers around the 18 mm vertical outer sidewall!
+            p_list = (
+                (26.0, 0.052),
+                (24.0, 0.054),
+                (28.0, 0.054),
+                (34.0, 0.058),
+            )
+          else:
+            # Side collar walls (left/right): pitch=34-38 deg clears padded sneaker rims cleanly during
+            # descent while hanging all 4 fingers in open air outside the stiff sidewall (0 toe-box stall!).
+            z_min_side = 0.070 if (wname == "left" and is_floor_mode) else 0.064
+            p_list = (
+                (34.0, float(np.clip(z_rim - 0.032, z_min_side, 0.114))),
+                (38.0, float(np.clip(z_rim - 0.022, z_min_side, 0.118))),
+                (42.0, float(np.clip(z_rim - 0.030, 0.064, 0.120))),
+            )
         if wname == "front":
-          # Round 5b: strictly positive cross-vamp chirality (+52 deg clears forefoot/toe-box on axial
-          # yaw~0 shoes while keeping thumb deep in collar & fingers wrapping side of vamp/eyestay!).
-          yd_offs = (52.0, 44.0, 38.0, 58.0, 30.0, 20.0, 0.0)
+          if bool(winfo.get("is_open_heel_arch", False)):
+            # Axial under-strap hook: 0 deg straight into open hollow tunnel (small +-12..24 deg tweaks)
+            yd_offs = (0.0, 12.0, -12.0, 24.0, -24.0, 38.0)
+          else:
+            # Round 5b: strictly positive cross-vamp chirality (+52 deg clears forefoot/toe-box on axial
+            # yaw~0 shoes while keeping thumb deep in collar & fingers wrapping side of vamp/eyestay!).
+            yd_offs = (52.0, 44.0, 38.0, 58.0, 30.0, 20.0, 0.0)
         elif wname == "rear":
           yd_offs = (0.0, -22.0, 22.0, -38.0, 38.0, -52.0, 52.0)
         else:
@@ -587,6 +612,15 @@ class DexterousShoePolicy(StrategyGraspPolicy):
                   float(ret_xy[1]),
                   min(0.45, max(p_pt[2] + 0.100, z_rim + 0.080)),
               ], dtype=np.float64)
+            elif wname in ("front", "rear") and not is_shelf:
+              # Round 6 Anti-Lace-Snag Peel: 2.2 cm backward (-fwd) peel during vertical retreat
+              # so wide-open fingers/thumb clear shoelaces & arch straps cleanly (`round2_shoe_03` fix!).
+              ret_xy = p_pt[:2] - 0.022 * fwd[:2]
+              ret_pt = np.array([
+                  float(np.clip(ret_xy[0], 0.46, 0.73)),
+                  float(ret_xy[1]),
+                  min(0.45, max(p_pt[2] + 0.120, z_rim + 0.095)),
+              ], dtype=np.float64)
             else:
               ret_pt = np.array([p_pt[0], p_pt[1], min(0.45, max(p_pt[2] + 0.120, z_rim + 0.095))])
             cands.append({
@@ -599,7 +633,7 @@ class DexterousShoePolicy(StrategyGraspPolicy):
                 "yd_off_signed": float(yd_off),
                 "yaw_off_abs": (
                     abs(yd_off)
-                    if wname not in ("front", "rear")
+                    if (wname not in ("front", "rear") or bool(winfo.get("is_open_heel_arch", False)))
                     else (
                         abs(yd_off - 52.0)
                         if wname == "front"
@@ -647,11 +681,9 @@ class DexterousShoePolicy(StrategyGraspPolicy):
         # Flat slide sandal (52-58 mm strap): z >= 0.063 guarantees > 6 mm floor clearance across ALL 240 eps (0 cols!)
         return ((36.0, 0.063), (40.0, 0.064), (44.0, 0.066), (48.0, 0.068)), "power_wrap", 16.0
       if h_loc < 0.105:
-        # Chunky EVA slide slipper / low loafer / mid-profile side shoe (62-105 mm):
-        # Round 5d: lower pitch (30-34 deg) + deeper z_g (52-55 mm) drops thumb -38 mm deeper
-        # (z_th=44-50 mm vs 84 mm at p=46/z=66!) so thumb & fingers clamp the vertical sidewalls
-        # instead of skimming the slick top arch dome!
-        return ((30.0, 0.052), (34.0, 0.055), (28.0, 0.050), (38.0, 0.058), (44.0, 0.064)), "power_wrap", 22.0
+        # Mid-profile side/upside-down shoe (62-105 mm): keep pitch >= 36 deg & z_g >= 0.060 so
+        # hand_if_tip stays >= 7 mm > 5 mm floor guard clearance during full G3_CLOSE (0 guard cols!)
+        return ((36.0, 0.060), (38.0, 0.062), (42.0, 0.064), (44.0, 0.065), (34.0, 0.058)), "power_wrap", 22.0
       if h_loc < 0.128:
         # Standard sneaker / chunky running shoe on side or upside down (real sand shoe = 109-119 mm!)
         return ((46.0, 0.066), (44.0, 0.065), (50.0, 0.068), (42.0, 0.064), (54.0, 0.071)), "power_wrap", 30.0
@@ -677,9 +709,9 @@ class DexterousShoePolicy(StrategyGraspPolicy):
           left = np.array([-math.sin(yr), math.cos(yr), 0.0])
           z_g_use = float(z_g)
           fwd_off = 0.046 if pitch_d <= 32.0 else (0.036 if pitch_d <= 40.0 else (0.028 if pitch_d <= 45.0 else 0.026))
-          if p.state == "flipped_shoe" and not is_diag and z_idx == 0 and h_loc >= 0.082:
-            # Upside-down wide outsole clearance: lifts palm/th_tip off top of flat sole while keeping
-            # bare_1500 fingers deep enough around the curved upper (z_g=0.070, fwd_off=0.036 -> 12/12 LIFT!)
+          if p.state == "flipped_shoe" and not is_diag and z_idx == 0 and h_loc >= 0.098:
+            # Upside-down tall/rocker outsole clearance (real_sand_shoe h~110mm): lifts palm/th_tip off
+            # wide flat sole without over-raising lower olive upside_down (h~89mm -> uses standard z_g=0.060)!
             z_g_use = max(z_g_use, 0.070)
             fwd_off = max(fwd_off, 0.036)
           r_g = hand_target_rot("top_down", yaw_deg=yd, pitch_deg=pitch_d, roll_deg=0.0)

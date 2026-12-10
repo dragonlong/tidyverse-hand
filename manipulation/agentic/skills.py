@@ -978,9 +978,13 @@ class LiftHoldPlaceSkill(AtomicSkill):
       ), None
 
     if self._sub == "RELEASE":
-      open_ticks = 14.0 if self.strategy_name in ("lying_bottle_neck_wrap", "bottle_side_wrap") else 11.0
+      # Round 6 Anti-Lace-Snag Release: open fingers AND smoothly abduct thumb all the way to
+      # HAND_OPEN_SLIDERS (thA 0.72->0.105 over 14 ticks) so thumb unhooks cleanly from laces/straps
+      # without a 4 A snap-open current spike!
+      open_ticks = 14.0
       u = min(1.0, self._sub_ticks / open_ticks)
-      s_rel = (1.0 - u) * self.planner._s_cur + u * self.hand_pre
+      target_open = HAND_OPEN_SLIDERS if self._is_real else self.hand_pre
+      s_rel = (1.0 - u) * self.planner._s_cur + u * target_open
       if self._sub_ticks >= int(open_ticks) + 5:
         self._sub = "RETREAT_UP"
         self._sub_ticks = 0
@@ -993,6 +997,7 @@ class LiftHoldPlaceSkill(AtomicSkill):
 
     if self._sub == "RETREAT_UP":
       ret_max_ticks = 75 if self._is_real else 55
+      ret_hand = HAND_OPEN_SLIDERS if self._is_real else self.hand_pre
       if _arrived(obs.yam_q, self.q_retreat_up, tol=0.045) or self._sub_ticks > ret_max_ticks:
         self._sub = "RETREAT_UNFOLD"
         self._sub_ticks = 0
@@ -1001,13 +1006,13 @@ class LiftHoldPlaceSkill(AtomicSkill):
           self._placed_snap_req = True
         return Action(
             yam_q_target=self.q_retreat_up,
-            hand_sliders=self.hand_pre,
+            hand_sliders=ret_hand,
             head_pan_tilt_target=self.head_target_pt,
             request_cameras=req_plc,
         ), None
       return Action(
           yam_q_target=self.q_retreat_up,
-          hand_sliders=self.hand_pre,
+          hand_sliders=ret_hand,
           head_pan_tilt_target=self.head_target_pt,
           request_cameras=(),
       ), None
@@ -2089,7 +2094,7 @@ class FistPushShelfAlignSkill(AtomicSkill):
     need_flipped_followup_sweep = bool(
         box_flipped_90
         and self._prev_yaw_err_deg is not None
-        and self._prev_yaw_err_deg > 35.0
+        and self._prev_yaw_err_deg > 20.0
     )
     if box_flipped_90:
       if self._prev_shoe_x_w is not None and self._prev_yaw_err_deg is not None and self._prev_yaw_err_deg > 0.0:
@@ -2552,18 +2557,21 @@ class RecoverLocalSkill(AtomicSkill):
 
     if self.mode == "lift_clear_and_rescan":
       if self._ticks <= 8:
-        # Open smoothly first before lifting clear so fingers never drag object!
+        # Open fingers smoothly first before lifting clear so fingers never drag object!
         return Action(
             yam_q_target=self._q_open_hold,
             hand_sliders=self.hand_pre,
             head_pan_tilt_target=self.head_target_pt,
             request_cameras=(),
         ), None
+      # Round 6b: Keep `self.hand_pre` (thA=0.72, fingers open 0.0) during rescan instead of cycling
+      # thA 0.72->0.105->0.72 between attempts (eliminates 4186 mA coupled-thumb snap-open spike!).
+      s_clear = self.hand_pre
       if self._captured:
         self.rescan_obs = obs
         return Action(
             yam_q_target=self.q_clear,
-            hand_sliders=HAND_OPEN_SLIDERS,
+            hand_sliders=s_clear,
             head_pan_tilt_target=self.head_target_pt,
             request_cameras=(),
         ), SkillResult(
@@ -2577,22 +2585,24 @@ class RecoverLocalSkill(AtomicSkill):
         self._captured = True
         return Action(
             yam_q_target=self.q_clear,
-            hand_sliders=HAND_OPEN_SLIDERS,
+            hand_sliders=s_clear,
             head_pan_tilt_target=self.head_target_pt,
             request_cameras=self.rescan_cams,
         ), None
       return Action(
           yam_q_target=self.q_clear,
-          hand_sliders=HAND_OPEN_SLIDERS,
+          hand_sliders=s_clear,
           head_pan_tilt_target=self.head_target_pt,
           request_cameras=(),
       ), None
 
-    # safe_park -> open cleanly in place first, then smoothly return to unfold
+    # safe_park -> open fingers smoothly first, then ramp thA open while returning to unfold
     if self._ticks <= 8:
+      u_sp = min(1.0, self._ticks / 8.0)
+      s_sp = (1.0 - u_sp) * self.hand_pre + u_sp * HAND_OPEN_SLIDERS
       return Action(
           yam_q_target=self._q_open_hold,
-          hand_sliders=HAND_OPEN_SLIDERS,
+          hand_sliders=s_sp,
           head_pan_tilt_target=self.head_target_pt,
           request_cameras=(),
       ), None

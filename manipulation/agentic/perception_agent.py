@@ -396,6 +396,69 @@ def _analyze_cluster_to_perception(
             "z_rim": float(best_z_rim),
             "cav_depth": float(best_cav_depth),
         })
+    elif 0.060 <= height_m <= 0.112 and minor_len >= 0.082:
+      # Round 6 Open-Heel Slide Slipper Arch-Tunnel Detector:
+      # Chunky EVA slide slippers have NO rear heel counter wall, so standard 3-wall cavity fails.
+      # Detect the flat low open heel footbed (z_bed <= 52 mm) rising sharply (>= 28 mm step) into
+      # the arched midfoot vamp bridge (z_arch >= 62 mm) -> emit synthetic `"rear"` cavity pointing
+      # from open heel UNDER the hollow arch tunnel so `thumb_in_cav_front` hooks the strap handle!
+      best_step = 0.0
+      best_arch_sign = 0
+      best_bed_z = 0.0
+      best_arch_z = 0.0
+      for sign in (-1, +1):
+        bed_m = (sign * s_coord > 0.22 * half_len) & (sign * s_coord < 0.88 * half_len) & (np.abs(t_coord) < 0.36 * minor_len)
+        arch_m = ((-sign) * s_coord > -0.15 * half_len) & ((-sign) * s_coord < 0.58 * half_len) & (np.abs(t_coord) < 0.38 * minor_len)
+        if int(np.sum(bed_m)) >= 14 and int(np.sum(arch_m)) >= 20:
+          z_bed_med = float(np.median(z_vals[bed_m]))
+          z_bed_p85 = float(np.percentile(z_vals[bed_m], 85))
+          z_arch_p88 = float(np.percentile(z_vals[arch_m], 88))
+          step_h = z_arch_p88 - z_bed_med
+          if z_bed_med <= 0.056 and z_bed_p85 <= 0.068 and z_arch_p88 >= 0.062 and step_h >= 0.026 and (step_h - 0.5 * z_bed_med) > best_step:
+            best_step = step_h - 0.5 * z_bed_med
+            best_arch_sign = sign
+            best_bed_z = z_bed_med
+            best_arch_z = z_arch_p88
+      if best_arch_sign != 0:
+        u_into = (-float(best_arch_sign)) * v_major
+        n_hc = float(np.linalg.norm(u_into))
+        if n_hc > 1e-4:
+          u_into = u_into / n_hc
+          u_lat = np.array([-u_into[1], u_into[0]], dtype=np.float64)
+          half_w_col = max(0.024, min(0.048, 0.44 * minor_len))
+          # Place thumb cavity target right on the open footbed just behind the arch bridge entrance
+          heel_sign = best_arch_sign
+          cavity_xy = (center_xy + (float(best_arch_sign) * 0.32 * half_len) * v_major).astype(np.float64)
+          heel_xy = (center_xy + (float(best_arch_sign) * 0.86 * half_len) * v_major).astype(np.float64)
+          best_cav_depth = max(0.038, best_arch_z - best_bed_z)
+          best_z_rim = best_arch_z
+          collar_walls.append({
+              "wall": "rear",
+              "anchor_xy": (heel_xy + 0.35 * (cavity_xy - heel_xy)).tolist(),
+              "cav_xy": cavity_xy.tolist(),
+              "into_yaw_deg": float(math.degrees(math.atan2(float(u_into[1]), float(u_into[0])))),
+              "z_rim": float(best_arch_z),
+              "cav_depth": float(best_cav_depth),
+              "is_open_heel_arch": True,
+          })
+          collar_walls.append({
+              "wall": "left",
+              "anchor_xy": (cavity_xy + 0.78 * half_w_col * u_lat).tolist(),
+              "cav_xy": cavity_xy.tolist(),
+              "into_yaw_deg": float(math.degrees(math.atan2(float(-u_lat[1]), float(-u_lat[0])))),
+              "z_rim": float(best_arch_z),
+              "cav_depth": float(best_cav_depth),
+              "is_open_heel_arch": True,
+          })
+          collar_walls.append({
+              "wall": "right",
+              "anchor_xy": (cavity_xy - 0.78 * half_w_col * u_lat).tolist(),
+              "cav_xy": cavity_xy.tolist(),
+              "into_yaw_deg": float(math.degrees(math.atan2(float(u_lat[1]), float(u_lat[0])))),
+              "z_rim": float(best_arch_z),
+              "cav_depth": float(best_cav_depth),
+              "is_open_heel_arch": True,
+          })
 
   # 12-slice longitudinal 3D waist profile
   best_waist_xy: Optional[np.ndarray] = center_xy.astype(np.float64).copy()
@@ -1629,14 +1692,19 @@ class PerceptionAgent:
     net_ma = self._empty_model.net_contact_ma(after_obs.hand_currents_ma, after_obs.hand_actuations_deg)
     f_acts = after_obs.hand_actuations_deg[3:7]
     empty_fingers = int(np.sum((f_acts > 222.0) | ((f_acts > 205.0) & (net_ma[3:7] < 160.0))))
+    loaded_digits = int(np.sum(net_ma[2:7] >= 250.0))
     max_net_ma = float(np.max(net_ma[2:]))
     delta_max_net_ma = max_net_ma - before_max_net_ma
     is_neck = strategy_name == "lying_bottle_neck_wrap"
     is_tic = strategy_name.startswith("thumb_in_cav")
 
+    # Round 6 `loaded_digits` tactile honesty guard: reject collapsed grasps (<200 mA after >600 mA drop
+    # or 0 loaded digits <180 mA) so unloaded slips can never pass `lifted_tactile=True` (`ar_r5_t4`!).
     tactile_empty = (
         (empty_fingers >= (4 if is_tic else 3) and max_net_ma < 140.0)
         or (empty_fingers >= 2 and float(np.max(net_ma[3:])) < 85.0 and not is_neck)
+        or (max_net_ma < 200.0 and delta_max_net_ma <= -600.0)
+        or (loaded_digits == 0 and not is_neck)
         or (max_net_ma < 55.0)
     )
     lifted_tactile = not tactile_empty
@@ -1891,6 +1959,7 @@ class PerceptionAgent:
                 "max_net_ma": round(max_net_ma, 1),
                 "delta_max_net_ma": round(delta_max_net_ma, 1),
                 "empty_fingers": int(empty_fingers),
+            "loaded_digits": int(loaded_digits),
             "slip_crawl_deg": round(float(slip_crawl_deg), 1),
                 "floor_cleared": round(floor_cleared_ratio, 2),
                 "z_shift_mm": round(z_shift_mm, 1),
@@ -1943,6 +2012,7 @@ class PerceptionAgent:
             "max_net_ma": round(max_net_ma, 1),
             "delta_max_net_ma": round(delta_max_net_ma, 1),
             "empty_fingers": int(empty_fingers),
+            "loaded_digits": int(loaded_digits),
             "slip_crawl_deg": round(float(slip_crawl_deg), 1),
             "rgb_up_px": round(rgb_shift_px, 1),
             "floor_cleared": round(floor_cleared_ratio, 2),

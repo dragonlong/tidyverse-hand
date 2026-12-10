@@ -456,7 +456,7 @@ class AgenticGraspPolicy:
     if self._use_open_sky_shelf:
       sh_pt_b = None
       sh_out_n_b = None
-      rack_front_y_w = 0.375
+      rack_front_y_w: Optional[float] = None
       if self._pre_shelf_partner is not None:
         fpt_w, _, _, _, _ = self._pre_shelf_partner.world_geometry()
         rack_front_y_w = float(fpt_w[1])
@@ -837,7 +837,7 @@ class AgenticGraspPolicy:
         q_retreat_up=self._planner._q_retreat_up,
         hand_pre_sliders=self._planner._s_pre,
         strategy_name=str(self._planner.last_plan_meta.get("strategy", "")),
-        hold_s=3.5 if is_real else 0.65,
+        hold_s=3.5 if is_real else 0.35,
         head_target_pt=self._head_target_pt,
         timeout_s=48.0 if is_real else 28.0,
         perception_agent=self._agent if is_real else None,
@@ -1415,9 +1415,15 @@ class AgenticGraspPolicy:
             if (elong and abs(live_perc.major_len_m - self._perc.major_len_m) < 0.050)
             else 0.0
         )
+        # Round 6c: Two-sided major/minor dimension guard prevents FOV-clipped or self-hand-bloated
+        # G2 hover clouds (e.g. ar_r6_t2 271x108 -> 326x233mm) from shifting cavity_xy +51mm off target!
         good_dim = (
             (self._perc.major_len_m <= 0.145 and abs(live_perc.height_m - self._perc.height_m) < 0.032)
-            or (self._perc.major_len_m > 0.145 and live_perc.major_len_m >= 0.72 * self._perc.major_len_m)
+            or (
+                self._perc.major_len_m > 0.145
+                and (0.78 * self._perc.major_len_m <= live_perc.major_len_m <= 1.15 * self._perc.major_len_m)
+                and (0.75 * self._perc.minor_len_m <= live_perc.minor_len_m <= 1.25 * self._perc.minor_len_m)
+            )
         )
         if good_dim and err_xy <= 0.090:
           if err_xy >= 0.006 or abs(dyaw) >= 7.0:

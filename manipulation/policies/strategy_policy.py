@@ -865,6 +865,9 @@ class StrategyGraspPolicy:
     # cannot run a baton-passing relay race > 2300 mA for 0.80 s (ar_r4_t4 root cause!).
     global_peak_ma = float(np.max(ma))
     global_hot = (i_latch >= 2000.0) and (global_peak_ma > 1950.0)
+    # Round 6: Dampen close approach increment once ANY digit exceeds 400 mA net load
+    # (prevents 2.9-5.0 A rigid-wall impact slams & subsequent pre-lift backoff unload in ar_r5_t4!).
+    any_contact_400 = (i_latch >= 2000.0) and bool(np.any(net_ma[2:7] >= 400.0))
     # Round 5b G5 Empty-Hand Safety Freeze: during hold/lift, if >=2 fingers are already empty-curled
     # (>215 deg with <160 mA net load), freeze all slider advances so an empty hand can NEVER slam
     # into a clenched fist (4881 mA spikes in ar_r5_t1) or cook thumb_cmc (act[1]) against its stop!
@@ -872,7 +875,7 @@ class StrategyGraspPolicy:
     act1_hot_or_stop = (float(ma[1]) > 1550.0) or (float(obs.hand_actuations_deg[1]) > 34.0)
     if (not closing) and (i_latch >= 2000.0) and float(ma[1]) > danger_hi:
       if int(self._backoff_cd[1]) == 0:
-        self._s_cur[1] = max(0.25, self._s_cur[1] - 0.024)
+        self._s_cur[1] = max(0.25, self._s_cur[1] - 0.014)
         self._backoff_cd[1] = 2
     for s_i, a_i in ((1, 2), (2, 3), (3, 4), (4, 5), (5, 6)):
       if s_tgt[s_i] <= 0.01:
@@ -894,9 +897,10 @@ class StrategyGraspPolicy:
         self._backoff_cd[s_i] = cd - 1
       if cur_ma > danger_hi:
         if i_latch >= 2000.0:
-          # Strictly 2-tick (110 ms) refractory on EVERY backoff so stale 20 Hz frames NEVER double-fire!
+          # Round 6: Gentle bounded backoff (<= 0.014) with 2-tick refractory prevents pre-lift
+          # unload (ar_r5_t4 Att 1: -0.028/-0.050 dropped thF/idx to 31/0 mA right before G4!).
           if cd == 0:
-            relief = 0.028 if cur_ma > 2800.0 else (0.022 if cur_ma > 2250.0 else 0.012)
+            relief = 0.014 if cur_ma > 2800.0 else (0.010 if cur_ma > 2250.0 else 0.007)
             min_floor = 0.0 if closing else min(0.25, self._s_cur[s_i])
             self._s_cur[s_i] = max(min_floor, self._s_cur[s_i] - relief)
             self._backoff_cd[s_i] = 2
@@ -909,7 +913,7 @@ class StrategyGraspPolicy:
       elif cur_ma > ceil_hi:
         if i_latch >= 2000.0:
           if cd == 0:
-            relief = 0.008
+            relief = 0.006
             min_floor = 0.0 if closing else min(0.25, self._s_cur[s_i])
             self._s_cur[s_i] = max(min_floor, self._s_cur[s_i] - relief)
             self._backoff_cd[s_i] = 2
@@ -927,8 +931,8 @@ class StrategyGraspPolicy:
           if s_i >= 2 and float(obs.hand_actuations_deg[a_i]) > 210.0 and net_i < 160.0:
             continue
           if (not self._ever_contact[s_i]) and (cur_ma < 920.0 or (net_i < 220.0 and cur_ma < target_lo - 220.0)) and self._s_cur[s_i] < s_tgt[s_i]:
-            # Soften late approach (>= 0.30) to +0.016/tick to prevent 5300 mA rigid-wall slams!
-            air_step = 0.016 if self._s_cur[s_i] >= 0.30 else 0.026
+            # Round 6: Halve approach step to +0.009 once any digit has >=400 mA contact (zero 3-5 A slams!)
+            air_step = 0.009 if any_contact_400 else (0.016 if self._s_cur[s_i] >= 0.30 else 0.026)
             self._s_cur[s_i] = min(s_tgt[s_i], self._s_cur[s_i] + air_step)
           elif cur_ma < target_lo and self._s_cur[s_i] < s_tgt[s_i]:
             # Post-contact gentle ramp (capped <= +0.008/tick -> zero 4000 mA impact slams!)
@@ -1024,10 +1028,12 @@ class StrategyGraspPolicy:
     max_ticks = 48 if allow_tl else 64
     band_lo = 1580.0 if allow_tl else (1320.0 if i_latch >= 2000.0 else 1180.0)
     band_hi = 2150.0 if allow_tl else (2200.0 if i_latch >= 2000.0 else 1450.0)
-    # Round 5 Opposed-Thumb Gate: on real_2300 require active thumb opposition (`thF >= 200 mA net`)
-    # PLUS >= 2 opposing fingers loaded (`>= 400 mA net`), preventing premature zero-thumb exits (`ar_r4_t5` Att 1)!
+    # Round 6 `loaded_digits` Anti-Under-Clamp Gate: on real_2300 require active thumb opposition
+    # (`thF >= 280 mA net`) PLUS >= 2 opposing fingers `>= 280 mA net` (`loaded_digits >= 3`) for
+    # >= 3 consecutive settled ticks with peak < band_hi (prevents sub-300 mA under-clamped exits!).
+    loaded_digits = int(np.sum(net_ma[2:7] >= 250.0))
     loaded_ok = (
-        (float(net_ma[2]) >= 200.0 and int(np.sum(net_ma[3:7] >= 400.0)) >= 2)
+        (float(net_ma[2]) >= 280.0 and int(np.sum(net_ma[3:7] >= 280.0)) >= 2 and loaded_digits >= 3)
         if is_real_2300
         else int(np.sum(ma >= band_lo)) >= 3
     )
@@ -1035,7 +1041,7 @@ class StrategyGraspPolicy:
       self._close_settled_ticks += 1
     else:
       self._close_settled_ticks = 0
-    return self._phase_ticks >= max_ticks or self._close_settled_ticks >= (2 if is_real_2300 else 4)
+    return self._phase_ticks >= max_ticks or self._close_settled_ticks >= (3 if is_real_2300 else 4)
 
   def _slip_keeper_update(self, obs: Observation) -> None:
     """Closed-loop admittance & slip keeper active during SCOOP, LIFT, HOLD, PLACE_PRE, PLACE_DESCEND."""

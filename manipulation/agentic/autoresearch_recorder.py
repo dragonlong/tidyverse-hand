@@ -88,6 +88,76 @@ def _discover_cameras(host: str, port: int, preferred: tuple[str, ...]) -> list[
     return list(preferred)
 
 
+class _LocalMacCamReader:
+  """Lightweight background ffmpeg reader for a local macOS AVFoundation USB camera (by exact name)."""
+
+  def __init__(self, device_name: str, fps: float = 5.0, width: int = 320, height: int = 180) -> None:
+    self.device_name = device_name
+    self.fps = max(1.0, min(float(fps), 15.0))
+    self.width = int(width)
+    self.height = int(height)
+    self._lock = threading.Lock()
+    self._latest: Optional[np.ndarray] = None
+    self._stop = threading.Event()
+    self._proc: Optional[subprocess.Popen[bytes]] = None
+    self._thread: Optional[threading.Thread] = None
+
+  def start(self) -> None:
+    if self._thread is not None:
+      return
+    self._stop.clear()
+    self._thread = threading.Thread(target=self._run, daemon=True, name="ar_local_side_cam")
+    self._thread.start()
+
+  def _run(self) -> None:
+    frame_bytes = self.width * self.height * 3
+    cmd = [
+        "ffmpeg", "-y", "-loglevel", "error",
+        "-f", "avfoundation",
+        "-framerate", "30",
+        "-video_size", "1280x720",
+        "-i", f"{self.device_name}:none",
+        "-vf", f"fps={self.fps:.2f},scale={self.width}:{self.height}",
+        "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+    ]
+    try:
+      self._proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+      assert self._proc.stdout is not None
+      while not self._stop.is_set():
+        buf = self._proc.stdout.read(frame_bytes)
+        if len(buf) != frame_bytes:
+          break
+        arr = np.frombuffer(buf, dtype=np.uint8).reshape((self.height, self.width, 3)).copy()
+        # Letterbox 320x180 cleanly into 320x240 tile (zero aspect distortion!)
+        tile = np.full((240, 320, 3), 16, dtype=np.uint8)
+        y0 = (240 - self.height) // 2
+        tile[y0 : y0 + self.height, : self.width] = arr
+        with self._lock:
+          self._latest = tile
+    except Exception:
+      pass
+
+  def get_latest(self) -> Optional[np.ndarray]:
+    with self._lock:
+      return self._latest.copy() if self._latest is not None else None
+
+  def stop(self) -> None:
+    self._stop.set()
+    if self._proc is not None:
+      try:
+        self._proc.terminate()
+        self._proc.wait(timeout=1.5)
+      except Exception:
+        try:
+          self._proc.kill()
+        except Exception:
+          pass
+      self._proc = None
+    if self._thread is not None:
+      self._thread.join(timeout=1.5)
+      self._thread = None
+
+
 class RealTrialRecorder:
   """Zero-blocking 20 Hz telemetry + background multi-camera recorder for real-world auto-research."""
 
@@ -102,6 +172,8 @@ class RealTrialRecorder:
       record_fps: float = 4.0,
       enable_cam_thread: bool = True,
       max_frames: int = 900,
+      local_side_cam_device: Optional[str] = None,
+      local_side_cam_label: str = "side_cam_left",
   ) -> None:
     self.out_dir = Path(out_dir)
     self.out_dir.mkdir(parents=True, exist_ok=True)
@@ -113,11 +185,20 @@ class RealTrialRecorder:
     self.record_fps = max(1.0, min(float(record_fps), 10.0))
     self.enable_cam_thread = bool(enable_cam_thread)
     self.max_frames = int(max_frames)
-    self.cams = (
+    self._http_cams = (
         _discover_cameras(camera_host, camera_port, preferred_cams)
         if enable_cam_thread
         else list(preferred_cams)
     )
+    self._local_cam_label = str(local_side_cam_label)
+    self._local_cam: Optional[_LocalMacCamReader] = (
+        _LocalMacCamReader(local_side_cam_device, fps=max(self.record_fps, 5.0))
+        if (local_side_cam_device and enable_cam_thread)
+        else None
+    )
+    self.cams = list(self._http_cams)
+    if self._local_cam is not None and self._local_cam_label not in self.cams:
+      self.cams.append(self._local_cam_label)
 
     self._traj: list[dict[str, Any]] = []
     self._frames: list[dict[str, Any]] = []
@@ -146,7 +227,9 @@ class RealTrialRecorder:
     if not self.enable_cam_thread or self._thread is not None:
       return
     self._stop_ev.clear()
-    self._pool = ThreadPoolExecutor(max_workers=max(1, len(self.cams)), thread_name_prefix="ar_rec")
+    if self._local_cam is not None:
+      self._local_cam.start()
+    self._pool = ThreadPoolExecutor(max_workers=max(1, len(self._http_cams)), thread_name_prefix="ar_rec")
     self._thread = threading.Thread(target=self._cam_loop, daemon=True, name="ar_cam_recorder")
     self._thread.start()
 
@@ -265,9 +348,11 @@ class RealTrialRecorder:
         break
       futs = {
           c: self._pool.submit(_fetch_rgb_thumb, c, self.camera_host, self.camera_port)
-          for c in self.cams
+          for c in self._http_cams
       }
-      imgs = {c: f.result() for c, f in futs.items()}
+      imgs: dict[str, Optional[np.ndarray]] = {c: f.result() for c, f in futs.items()}
+      if self._local_cam is not None:
+        imgs[self._local_cam_label] = self._local_cam.get_latest()
       if any(v is not None for v in imgs.values()):
         with self._lock:
           st = dict(self._latest)
@@ -484,6 +569,8 @@ class RealTrialRecorder:
     if self._thread is not None:
       self._thread.join(timeout=2.5)
       self._thread = None
+    if self._local_cam is not None:
+      self._local_cam.stop()
     if self._pool is not None:
       self._pool.shutdown(wait=False)
       self._pool = None

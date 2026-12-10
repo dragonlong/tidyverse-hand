@@ -246,6 +246,7 @@ def _run_real(args: argparse.Namespace, policy: GraspPolicy) -> int:
           camera_port=args.camera_port,
           record_fps=args.record_fps,
           enable_cam_thread=(not args.dry_run),
+          local_side_cam_device=args.local_side_cam or None,
       )
       recorder.start()
       print(f"  Auto-Rec    : ON ({recorder.cams} @ {recorder.record_fps:.1f} fps -> {args.log_dir})")
@@ -332,6 +333,7 @@ def main() -> int:
   p.add_argument("--dry-run", action="store_true", help="Offline RealDragonbotEnv safety dry-run")
   p.add_argument("--record", action="store_true", help="Record 20 Hz trajectory + 3-cam rollout MP4 + keyframes sheet + telemetry plot into --log-dir (encoded strictly after safe_park)")
   p.add_argument("--record-fps", type=float, default=4.0, help="Background RGB recording FPS for --record (default 4.0)")
+  p.add_argument("--local-side-cam", type=str, default="", help="Optional macOS AVFoundation USB camera name (e.g. 'Logitech Webcam C930e') recorded locally as side_cam_left with --record")
   args = p.parse_args()
 
   policy = _build_policy(

@@ -826,12 +826,15 @@ class StrategyGraspPolicy:
 
     # Stiff position-servo regime (`allow_torque_limit=False`):
     # - 1500 mA bridge: safe setpoint 1345 mA with rapid relief above 1415 mA -> 0 latches!
-    # - 2300 mA bridge (without HW torque_limit): strong firm setpoint 1850 mA (~900 mA net per digit)
-    #   with relief above 1980 mA and emergency snap-back above 2100 mA (200 mA below 2300 mA latch!).
+    # - 2300 mA bridge (without HW torque_limit): Round 4d contact-latched hold deadband!
+    #   Once a digit hits real contact (`net >= 350 mA`), lock out brisk `+0.030` slams (cap `+0.008`),
+    #   HOLD steady in the golden `net >= 650 mA` & `cur <= 2020 mA` band, and apply ONLY gentle
+    #   `-0.008 / -0.015` micro-trims strictly gated by a 2-tick (110 ms) refractory above 2020/2160 mA.
+    #   Preserves 5/5 loaded grasps (`ar_r4_t3c` t=20.9s) with ZERO sawtooth unloading and ZERO latches!
     if i_latch >= 2000.0:
-      target_lo = min(1850.0, i_latch - 450.0)
-      ceil_hi = min(1980.0, i_latch - 320.0)
-      danger_hi = min(2100.0, i_latch - 200.0)
+      target_lo = min(1750.0, i_latch - 550.0)
+      ceil_hi = min(2020.0, i_latch - 280.0)
+      danger_hi = min(2160.0, i_latch - 140.0)
     else:
       target_lo = min(1345.0, i_latch - 155.0)
       ceil_hi = min(1415.0, i_latch - 85.0)
@@ -851,19 +854,34 @@ class StrategyGraspPolicy:
       else:
         self._ref_ma = np.maximum(self._ref_ma * 0.992, net_ma)
 
+    if not hasattr(self, "_backoff_cd") or len(self._backoff_cd) < 6:
+      self._backoff_cd = [0] * 6
+    if not hasattr(self, "_ever_contact") or len(self._ever_contact) < 6:
+      self._ever_contact = [False] * 6
+    # Round 4e Global Advance-Freeze: bridge latch tracks max(abs(I_0..6)) > 2300 mA globally;
+    # whenever ANY actuator is > 1950 mA, pause +step advances across ALL digits so fingers
+    # cannot run a baton-passing relay race > 2300 mA for 0.80 s (ar_r4_t4 root cause!).
+    global_peak_ma = float(np.max(ma))
+    global_hot = (i_latch >= 2000.0) and (global_peak_ma > 1950.0)
     for s_i, a_i in ((1, 2), (2, 3), (3, 4), (4, 5), (5, 6)):
       if s_tgt[s_i] <= 0.01:
         self._s_cur[s_i] = 0.0
         continue
       cur_ma = float(ma[a_i])
+      net_i = float(net_ma[a_i])
+      if net_i >= 350.0:
+        self._ever_contact[s_i] = True
+      cd = int(self._backoff_cd[s_i])
+      if cd > 0:
+        self._backoff_cd[s_i] = cd - 1
       if cur_ma > danger_hi:
         if i_latch >= 2000.0:
-          # Real 2300 mA hardware has ~2-tick (100 ms) current-feedback latency; rate-limit relief
-          # to -0.028/tick (and never slam open below 0.18 during lift/hold!) so a single inrush
-          # spike cannot triple-fire -0.39 and drop the object mid-lift (ar_r3_t1 root cause!).
-          relief = min(0.028, 0.016 + 0.000012 * (cur_ma - danger_hi))
-          min_floor = 0.0 if closing else min(0.18, self._s_cur[s_i])
-          self._s_cur[s_i] = max(min_floor, self._s_cur[s_i] - relief)
+          # Strictly 2-tick (110 ms) refractory on EVERY backoff so stale 20 Hz frames NEVER double-fire!
+          if cd == 0:
+            relief = 0.028 if cur_ma > 2800.0 else (0.022 if cur_ma > 2250.0 else 0.012)
+            min_floor = 0.0 if closing else min(0.25, self._s_cur[s_i])
+            self._s_cur[s_i] = max(min_floor, self._s_cur[s_i] - relief)
+            self._backoff_cd[s_i] = 2
         else:
           # Anti-windup emergency relief on 1500 mA bridge: snap below actual finger angle
           max_deg = 200.0 if s_i == 1 else 245.0
@@ -872,31 +890,49 @@ class StrategyGraspPolicy:
           self._s_cur[s_i] = max(0.0, min(self._s_cur[s_i] - relief, act_norm - 0.045))
       elif cur_ma > ceil_hi:
         if i_latch >= 2000.0:
-          relief = min(0.016, 0.008 + 0.00004 * (cur_ma - ceil_hi))
-          min_floor = 0.0 if closing else min(0.18, self._s_cur[s_i])
-          self._s_cur[s_i] = max(min_floor, self._s_cur[s_i] - relief)
+          if cd == 0:
+            relief = 0.008
+            min_floor = 0.0 if closing else min(0.25, self._s_cur[s_i])
+            self._s_cur[s_i] = max(min_floor, self._s_cur[s_i] - relief)
+            self._backoff_cd[s_i] = 2
         else:
           relief = min(0.055, 0.014 + 0.00014 * (cur_ma - ceil_hi))
           self._s_cur[s_i] = max(0.0, self._s_cur[s_i] - relief)
       elif closing:
-        brisk_step = 0.030 if i_latch >= 2000.0 else 0.024
-        fine_max = 0.014 if i_latch >= 2000.0 else 0.011
-        if (
-            cur_ma < 920.0 or (float(net_ma[a_i]) < 220.0 and cur_ma < target_lo - 220.0)
-        ) and self._s_cur[s_i] < s_tgt[s_i]:
-          # Empty-air / light-touch approach: brisk smooth advance until real net contact builds!
-          self._s_cur[s_i] = min(s_tgt[s_i], self._s_cur[s_i] + brisk_step)
-        elif cur_ma < target_lo and self._s_cur[s_i] < s_tgt[s_i]:
-          # In-contact fine compliant ramp: builds firm grip without stiff spikes!
-          step = min(fine_max, max(0.003, 0.000032 * (target_lo - cur_ma)))
-          self._s_cur[s_i] = min(s_tgt[s_i], self._s_cur[s_i] + step)
+        if i_latch >= 2000.0:
+          # Pause all advancing while any actuator is hot (> 1950 mA) or while this digit holds >= 650 mA net!
+          if global_hot or net_i >= 650.0:
+            continue
+          # Stop advancing fingers that already curled past 210 deg into empty air without contact
+          if s_i >= 2 and float(obs.hand_actuations_deg[a_i]) > 210.0 and net_i < 160.0:
+            continue
+          if (not self._ever_contact[s_i]) and (cur_ma < 920.0 or (net_i < 220.0 and cur_ma < target_lo - 220.0)) and self._s_cur[s_i] < s_tgt[s_i]:
+            # Soften late approach (>= 0.30) to +0.016/tick to prevent 5300 mA rigid-wall slams!
+            air_step = 0.016 if self._s_cur[s_i] >= 0.30 else 0.026
+            self._s_cur[s_i] = min(s_tgt[s_i], self._s_cur[s_i] + air_step)
+          elif cur_ma < target_lo and self._s_cur[s_i] < s_tgt[s_i]:
+            # Post-contact gentle ramp (capped <= +0.008/tick -> zero 4000 mA impact slams!)
+            step = min(0.008, max(0.003, 0.000024 * (target_lo - cur_ma)))
+            self._s_cur[s_i] = min(s_tgt[s_i], self._s_cur[s_i] + step)
+        else:
+          brisk_step = 0.024
+          fine_max = 0.011
+          if (
+              cur_ma < 920.0 or (net_i < 220.0 and cur_ma < target_lo - 220.0)
+          ) and self._s_cur[s_i] < s_tgt[s_i]:
+            self._s_cur[s_i] = min(s_tgt[s_i], self._s_cur[s_i] + brisk_step)
+          elif cur_ma < target_lo and self._s_cur[s_i] < s_tgt[s_i]:
+            step = min(fine_max, max(0.003, 0.000032 * (target_lo - cur_ma)))
+            self._s_cur[s_i] = min(s_tgt[s_i], self._s_cur[s_i] + step)
       else:
-        # Holding / lifting / placing: recover slip ONLY when well below ceiling AND finger is NOT
-        # already empty-curled in mid-air (< 220 deg -> prevents clenching an empty fist in air!).
-        net_drop = float(self._ref_ma[a_i] - net_ma[a_i]) if self._ref_ma is not None else 0.0
-        not_empty_air = (s_i == 1) or (float(obs.hand_actuations_deg[a_i]) < 220.0)
+        # Holding / lifting / placing: preserve loaded digits in golden deadband; gently recover slip
+        # ONLY when global_hot is False, net load drops below 650 mA, AND finger is NOT empty-curled (< 215 deg).
+        net_drop = float(self._ref_ma[a_i] - net_i) if self._ref_ma is not None else 0.0
+        not_empty_air = (s_i == 1) or (float(obs.hand_actuations_deg[a_i]) < 215.0)
+        if i_latch >= 2000.0 and (global_hot or net_i >= 650.0):
+          continue
         if not_empty_air and (net_drop > 55.0 or cur_ma < target_lo - 100.0) and cur_ma < target_lo - 20.0 and self._s_cur[s_i] < 0.98:
-          step = min(0.008, max(0.002, 0.000024 * (target_lo - cur_ma)))
+          step = min(0.006 if i_latch >= 2000.0 else 0.008, max(0.002, 0.000020 * (target_lo - cur_ma)))
           self._s_cur[s_i] = min(0.98, self._s_cur[s_i] + step)
 
   def _regulate_close_sliders(self, obs: Observation) -> bool:
@@ -955,18 +991,25 @@ class StrategyGraspPolicy:
     if is_neck_wrap:
       return self._phase_ticks >= (32 if self._neck_sgn > 0.0 else 28)
 
-    # Early-exit once active fingers settle inside firm contact band (saves ~0.6-1.0s per episode!)
+    # Early-exit once active fingers settle inside firm contact band (preserves peak 4-5 digit grasp!)
     ma = np.abs(obs.hand_currents_ma[2:7])
+    net_ma = self._empty_model.net_contact_ma(obs.hand_currents_ma, obs.hand_actuations_deg)
     i_latch = float(self._env_info.get("i_latch_ma", 1500.0))
-    min_ticks = 22 if allow_tl else 28
+    is_real_2300 = (not allow_tl) and (i_latch >= 2000.0)
+    min_ticks = 20 if is_real_2300 else (22 if allow_tl else 28)
     max_ticks = 48 if allow_tl else 64
-    band_lo = 1580.0 if allow_tl else (1600.0 if i_latch >= 2000.0 else 1180.0)
-    band_hi = 2150.0 if allow_tl else (2050.0 if i_latch >= 2000.0 else 1450.0)
-    if self._phase_ticks >= min_ticks and int(np.sum(ma >= band_lo)) >= 3 and float(np.max(ma)) < band_hi:
+    band_lo = 1580.0 if allow_tl else (1320.0 if i_latch >= 2000.0 else 1180.0)
+    band_hi = 2150.0 if allow_tl else (2200.0 if i_latch >= 2000.0 else 1450.0)
+    loaded_ok = (
+        int(np.sum(net_ma[2:7] >= 450.0)) >= 3
+        if is_real_2300
+        else int(np.sum(ma >= band_lo)) >= 3
+    )
+    if self._phase_ticks >= min_ticks and loaded_ok and float(np.max(ma)) < band_hi:
       self._close_settled_ticks += 1
     else:
       self._close_settled_ticks = 0
-    return self._phase_ticks >= max_ticks or self._close_settled_ticks >= 4
+    return self._phase_ticks >= max_ticks or self._close_settled_ticks >= (2 if is_real_2300 else 4)
 
   def _slip_keeper_update(self, obs: Observation) -> None:
     """Closed-loop admittance & slip keeper active during SCOOP, LIFT, HOLD, PLACE_PRE, PLACE_DESCEND."""

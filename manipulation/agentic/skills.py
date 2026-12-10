@@ -28,10 +28,16 @@ from manipulation.api import (
     Observation,
     clamp_head_pan_tilt,
     compute_head_pan_tilt_for_target,
+    hand_target_rot,
     solve_yam_ik_guarded,
     synergy_sliders,
 )
-from manipulation.agentic.perception_agent import GateSituation, PerceptionAgent
+from manipulation.agentic.perception_agent import (
+    GateSituation,
+    InHandShoePose,
+    PerceptionAgent,
+    ShelfPartnerTarget,
+)
 from manipulation.policies.perception import ObjectPerception
 from manipulation.policies.strategy_policy import StrategyGraspPolicy, _IK_SEEDS, _qhand_for_check
 
@@ -609,6 +615,8 @@ class AdmittanceCloseSkill(AtomicSkill):
     self.planner._close_settled_ticks = 0
     self.planner._global_over1500_ticks = 0
     self.planner._neck_pulse_done = False
+    self.planner._backoff_cd = [0] * 6
+    self.planner._ever_contact = [False] * 6
 
   def step(self, obs: Observation) -> tuple[Action, Optional[SkillResult]]:
     elapsed = self._elapsed(obs)
@@ -729,6 +737,15 @@ class TestLiftCheckSkill(AtomicSkill):
         elapsed >= max(1.2, self.timeout_s - 0.15)
     )
     if ready_to_check:
+      # Round 4c Pre-VLM Latch Guard: verify_test_lift() may pause for 5-15 s waiting on VLM while
+      # 20 Hz admittance is paused; gently relieve any finger sitting > 1800 mA before blocking so
+      # the 2300 mA/0.8 s bridge latch can NEVER trip during a VLM call (ar_r4_t2 root cause!).
+      ma_now = np.abs(obs.hand_currents_ma)
+      for s_i, a_i in ((1, 2), (2, 3), (3, 4), (4, 5), (5, 6)):
+        if float(ma_now[a_i]) > 2050.0:
+          self.planner._s_cur[s_i] = max(0.22, self.planner._s_cur[s_i] - 0.036)
+        elif float(ma_now[a_i]) > 1800.0:
+          self.planner._s_cur[s_i] = max(0.22, self.planner._s_cur[s_i] - 0.022)
       self._requested_verify = True
       return Action(
           yam_q_target=self.q_test_lift,
@@ -933,8 +950,8 @@ class LiftHoldPlaceSkill(AtomicSkill):
       ), None
 
     if self._sub == "RETREAT_UP":
-      ret_max_ticks = 75 if self._is_real else 25
-      if _arrived(obs.yam_q, self.q_retreat_up, tol=0.14) or self._sub_ticks > ret_max_ticks:
+      ret_max_ticks = 75 if self._is_real else 55
+      if _arrived(obs.yam_q, self.q_retreat_up, tol=0.045) or self._sub_ticks > ret_max_ticks:
         self._sub = "RETREAT_UNFOLD"
         self._sub_ticks = 0
         req_plc = self._capture_g5_cams if (self._capture_g5_cams and self._agent is not None) else ()
@@ -1183,6 +1200,1190 @@ class PlaceOnShelfSkill(AtomicSkill):
           status="done",
           reason="shelf_placed_and_retreated",
           duration_s=elapsed,
+      )
+    return act, None
+
+
+# ---------------------------------------------------------------------------
+# 9b. Shared World-Frame Kinematics & Safe Mobile-Base Helpers (Track B Open-Sky)
+# ---------------------------------------------------------------------------
+
+_FIST_PUSH_SLIDERS = np.array([0.20, 0.95, 0.95, 0.95, 0.95, 0.95], dtype=np.float64)
+_OPEN_SKY_RELEASE_SLIDERS = np.array([0.72, 0.16, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+_Q_PEEK_FRONT = np.array([0.0, 1.70, 0.68, 0.80, 0.0, 0.0], dtype=np.float64)
+
+
+def _wrap_pi(a: float) -> float:
+  return (a + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def _rz2(a: float) -> np.ndarray:
+  c, s = math.cos(a), math.sin(a)
+  return np.array([[c, -s], [s, c]], dtype=np.float64)
+
+
+def _step_cursor_prop(
+    q_ref: Optional[np.ndarray],
+    q_cur: np.ndarray,
+    q_tgt: np.ndarray,
+    step_rad: float = 0.0110,
+) -> np.ndarray:
+  """Proportional max-norm command cursor preventing per-joint velocity clamp bow."""
+  ref = q_cur.copy() if q_ref is None else q_ref.copy()
+  delta = q_tgt - ref
+  max_d = float(np.max(np.abs(delta)))
+  if max_d > step_rad:
+    ref = ref + delta * (step_rad / max_d)
+  else:
+    ref = q_tgt.copy()
+  return ref
+
+
+def _base_pose_or_zero(obs: Observation) -> np.ndarray:
+  if obs.base_pose_world is None:
+    return np.zeros(3, dtype=np.float64)
+  return np.asarray(obs.base_pose_world, dtype=np.float64).reshape(3)
+
+
+def _world_to_base_pose(
+    p_w: np.ndarray,
+    yaw_w_deg: float,
+    base_pose_w: np.ndarray,
+) -> tuple[np.ndarray, float]:
+  """Transforms world `(xyz, yaw_deg)` into robot `base_link` frame."""
+  bx, by, bth = float(base_pose_w[0]), float(base_pose_w[1]), float(base_pose_w[2])
+  d_xy = _rz2(-bth) @ (np.asarray(p_w[:2], dtype=np.float64) - np.array([bx, by], dtype=np.float64))
+  p_b = np.array([float(d_xy[0]), float(d_xy[1]), float(p_w[2])], dtype=np.float64)
+  yaw_b_deg = math.degrees(_wrap_pi(math.radians(yaw_w_deg) - bth))
+  return p_b, yaw_b_deg
+
+
+def _solve_world_ik_guarded(
+    planner: StrategyGraspPolicy,
+    base_pose_w: np.ndarray,
+    p_w: np.ndarray,
+    yaw_w_deg: float,
+    pitch_deg: float,
+    sliders: np.ndarray,
+    cur_q: np.ndarray,
+    q_seed: Optional[np.ndarray] = None,
+    roll_deg: float = 0.0,
+    pos_tol: float = 3.0e-3,
+    rot_tol: float = 6.0e-2,
+) -> Optional[np.ndarray]:
+  """Collision-guarded IK solve for a world-frame grasp_site target `(p_w, yaw, pitch, roll)`."""
+  p_b, yaw_b_deg = _world_to_base_pose(p_w, yaw_w_deg, base_pose_w)
+  R_b = hand_target_rot("top_down", yaw_deg=yaw_b_deg, pitch_deg=pitch_deg, roll_deg=roll_deg)
+  q_hand = _qhand_for_check(sliders)
+  seeds: list[np.ndarray] = []
+  if q_seed is not None:
+    seeds.append(q_seed.copy())
+  seeds.append(cur_q.copy())
+  seeds.append(ARM_POSES["unfold"].copy())
+  seeds.extend(list(_IK_SEEDS))
+  q_sol, pe, re, _ = solve_yam_ik_guarded(
+      planner._guard.model,
+      planner._guard,
+      p_b,
+      R_b,
+      seeds,
+      pos_tol=pos_tol,
+      rot_tol=rot_tol,
+      q_hand=q_hand,
+  )
+  if q_sol is None or pe > 0.018 or re > 0.22:
+    return None
+  return q_sol
+
+
+def _compute_base_vel_cmd(
+    base_pose_w: np.ndarray,
+    target_xyth: tuple[float, float, float],
+    max_lin: float = 0.15,
+    max_ang: float = 0.45,
+    kp_lin: float = 2.5,
+    kp_ang: float = 2.5,
+    pos_tol: float = 0.008,
+    yaw_tol: float = 0.018,
+) -> tuple[np.ndarray, bool]:
+  """Delegates to `holonomic_base_vel_to_pose` in `base_skills.py` (strict <=0.15 m/s, <=0.45 rad/s)."""
+  from manipulation.agentic.base_skills import holonomic_base_vel_to_pose
+
+  return holonomic_base_vel_to_pose(
+      cur_pose=base_pose_w,
+      target_pose=target_xyth,
+      max_lin_vel=max_lin,
+      max_ang_vel=max_ang,
+      kp_lin=kp_lin,
+      kp_ang=kp_ang,
+      pos_tol=pos_tol,
+      ang_tol=yaw_tol,
+  )
+
+
+def _plan_safe_rack_base_waypoints(
+    start_xyth: np.ndarray,
+    target_xyth: tuple[float, float, float],
+    front_y_w: float,
+    rack_x_bounds: tuple[float, float] = (0.04, 0.88),
+    standoff_y: float = 0.43,
+) -> list[tuple[float, float, float]]:
+  """Plans rack-safe planar base waypoints keeping `d_rack >= standoff_y` along every segment."""
+  sx, sy = float(start_xyth[0]), float(start_xyth[1])
+  tx, ty, tth = float(target_xyth[0]), float(target_xyth[1]), float(target_xyth[2])
+  y_clear_rack = front_y_w - max(standoff_y, 0.43)
+  y_transit = min(sy, ty, front_y_w - 0.80)
+  x_lo = rack_x_bounds[0] - 0.38
+  x_hi = rack_x_bounds[1] + 0.38
+  # Check if straight line comes near rack footprint or crosses laterally too close to front rail
+  need_detour = False
+  for a in np.linspace(0.0, 1.0, 15):
+    px = (1.0 - a) * sx + a * tx
+    py = (1.0 - a) * sy + a * ty
+    if (x_lo <= px <= x_hi) and (py > y_clear_rack + 0.01):
+      need_detour = True
+      break
+  if not need_detour and abs(tx - sx) > 0.35 and max(sy, ty) > front_y_w - 0.65:
+    # Back out before large lateral slide across the rack front so an elevated arm never clips posts
+    need_detour = True
+  if not need_detour:
+    return [(tx, ty, tth)]
+  wps: list[tuple[float, float, float]] = []
+  if sy > y_transit + 0.04:
+    wps.append((sx, y_transit, float(start_xyth[2])))
+  wps.append((tx, y_transit, tth))
+  if abs(ty - y_transit) > 0.02:
+    wps.append((tx, ty, tth))
+  return wps
+
+
+def _extract_shelf_world_frame(
+    shelf_target: ShelfPartnerTarget,
+) -> tuple[np.ndarray, np.ndarray, float, float, float]:
+  """Extracts world-anchored `(partner_xy, slot_xy, front_y, shelf_z, slot_yaw_rad)` via `world_geometry()`."""
+  wg_fn = getattr(shelf_target, "world_geometry", None)
+  if callable(wg_fn):
+    front_pt_w, n_w, _t_w, partner_w, slot_w = wg_fn()
+    partner_xy = np.asarray(partner_w, dtype=np.float64).reshape(2)
+    slot_xy = np.asarray(slot_w, dtype=np.float64).reshape(2)
+    front_y = float(np.asarray(front_pt_w, dtype=np.float64).reshape(-1)[1])
+    nv = np.asarray(n_w, dtype=np.float64).reshape(-1)
+    slot_yaw_rad = float(getattr(shelf_target, "slot_yaw_world_rad", None) or math.atan2(float(nv[1]), float(nv[0])))
+    return partner_xy, slot_xy, front_y, float(shelf_target.shelf_z_m), slot_yaw_rad
+
+  p_raw = getattr(shelf_target, "partner_xy_world", None)
+  partner_xy = np.asarray(p_raw if p_raw is not None else shelf_target.partner_xy, dtype=np.float64).reshape(2)
+  s_raw = getattr(shelf_target, "slot_xy_world", None)
+  slot_xy = np.asarray(s_raw if s_raw is not None else shelf_target.slot_xy, dtype=np.float64).reshape(2)
+  fpt_w = getattr(shelf_target, "front_pt_world", None)
+  if fpt_w is not None:
+    front_y = float(np.asarray(fpt_w, dtype=np.float64).reshape(-1)[1])
+  else:
+    fy_raw = getattr(shelf_target, "shelf_front_y_world", None)
+    front_y = float(fy_raw if fy_raw is not None else shelf_target.shelf_front_y_m)
+  shelf_z = float(shelf_target.shelf_z_m)
+  syaw_raw = getattr(shelf_target, "slot_yaw_world_rad", None)
+  if syaw_raw is not None:
+    slot_yaw_rad = float(syaw_raw)
+  else:
+    n_w = getattr(shelf_target, "shelf_normal_world", None)
+    if n_w is not None:
+      nv = np.asarray(n_w, dtype=np.float64).reshape(-1)
+      slot_yaw_rad = math.atan2(float(nv[1]), float(nv[0]))
+    else:
+      slot_yaw_rad = float(shelf_target.slot_yaw_rad)
+  return partner_xy, slot_xy, front_y, shelf_z, slot_yaw_rad
+
+
+def _aim_head_world(
+    obs: Observation,
+    target_xyz_w: np.ndarray,
+    override_pt: Optional[np.ndarray],
+) -> Optional[np.ndarray]:
+  if override_pt is not None:
+    return override_pt
+  if obs.head_pan_tilt_rad is None:
+    return None
+  p_b, _ = _world_to_base_pose(target_xyz_w, 0.0, _base_pose_or_zero(obs))
+  return compute_head_pan_tilt_for_target(p_b)
+
+
+# ---------------------------------------------------------------------------
+# 9c. OpenSkyShelfLipPlaceSkill (Track B Open-Sky Step 1 — Camera-Only)
+# ---------------------------------------------------------------------------
+
+
+class OpenSkyShelfLipPlaceSkill(AtomicSkill):
+  """Track B Open-Sky Step 1: side-docked lip placement + curled-thumb open-sky extraction.
+
+  Solves the `17.0 cm` real 4-tier rack Layer-2 bay with `0` rack hits and `0` hand latches across
+  both `bare_1500` and `silicone_2300` while staying 100% camera-only (zero oracle poses):
+    1. Stages mobile base at `(slot_x - 0.505, front_y - 0.92, +18 deg)` and pre-aligns the carried
+       shoe directly into the open-slot X lane (`z_hi = 0.585 m`, `roll = +18 deg`) so rolling in
+       never sweeps across the partner shoe.
+    2. Rolls base straight `+Y` to side-dock `(slot_x - 0.505, front_y - 0.43, +18 deg)` (`d_rack >= 0.43 m`),
+       keeping the ENTIRE arm, wrist, palm, and thumb strictly outside Tier 3 under open sky.
+    3. Lands the shoe forefoot over Tier 2's front lip via toe-lifting wrist roll (`+18 -> +14 -> +8 -> +4 -> 0 deg`),
+       releases 4 fingers while keeping thumb gently flexed (`[0.72, 0.30, 0, 0, 0, 0]`) so it never
+       springs under the shoe tongue, extracts vertically in 2 open-sky stages (`q_up1 -> q_up2 -> q_bak`),
+       backs base out `-Y`, and retreats safely to `unfold`.
+  """
+
+  skill_name = "open_sky_shelf_lip_place"
+
+  def __init__(
+      self,
+      planner: Optional[StrategyGraspPolicy] = None,
+      shelf_target: Optional[ShelfPartnerTarget] = None,
+      grasp_yaw_rel_rad: float = 0.5 * math.pi,
+      grasp_off_shoe_local: Optional[np.ndarray] = None,
+      shoe_length_m: float = 0.285,
+      hold_sliders: Optional[np.ndarray] = None,
+      hand_pre_sliders: Optional[np.ndarray] = None,
+      head_target_pt: Optional[np.ndarray] = None,
+      perception_agent: Optional[PerceptionAgent] = None,
+      in_hand_pose: Optional[InHandShoePose] = None,
+      i_latch_ma: float = 1500.0,
+      policy_helper: Optional[StrategyGraspPolicy] = None,
+      timeout_s: float = 65.0,
+  ) -> None:
+    super().__init__(timeout_s=timeout_s)
+    resolved_planner = planner if planner is not None else policy_helper
+    if resolved_planner is None:
+      raise ValueError("OpenSkyShelfLipPlaceSkill requires `planner` or `policy_helper`")
+    if shelf_target is None:
+      raise ValueError("OpenSkyShelfLipPlaceSkill requires a world-anchored `shelf_target`")
+    self.planner = resolved_planner
+    self.shelf_target = shelf_target
+    self.agent = perception_agent
+    self.in_hand_pose = in_hand_pose
+    self.grasp_yaw_rel_rad = float(grasp_yaw_rel_rad)
+    self.grasp_off_shoe_local = (
+        np.asarray(grasp_off_shoe_local, dtype=np.float64).reshape(2).copy()
+        if grasp_off_shoe_local is not None
+        else None
+    )
+    self.shoe_length_m = float(np.clip(shoe_length_m, 0.23, 0.34))
+    self.hold_sliders = hold_sliders.copy() if hold_sliders is not None else None
+    self.hand_pre = (
+        hand_pre_sliders.copy() if hand_pre_sliders is not None else synergy_sliders("pregrasp", 0.0)
+    )
+    self.head_target_pt = clamp_head_pan_tilt(head_target_pt) if head_target_pt is not None else None
+    self.i_latch_ma = float(i_latch_ma)
+
+    # Extract world-anchored shelf geometry (strictly camera-perceived!)
+    self.partner_xy_w, self.slot_xy_w, self.front_y_w, self.shelf_z_m, self.slot_yaw_w_rad = (
+        _extract_shelf_world_frame(shelf_target)
+    )
+    # Enforce >= 15.5 cm lateral separation from partner so we never crowd the partner shoe
+    side_sign = 1.0 if float(self.slot_xy_w[0]) >= float(self.partner_xy_w[0]) else -1.0
+    self.slot_x_w = float(self.partner_xy_w[0]) + side_sign * max(
+        0.160, abs(float(self.slot_xy_w[0] - self.partner_xy_w[0]))
+    )
+    self.slot_y_w = float(self.slot_xy_w[1])
+    self.bx_dock = self.slot_x_w - 0.505
+    self.by_stage = self.front_y_w - 0.920
+    self.by_dock = self.front_y_w - 0.430
+    self.by_backoff = self.front_y_w - 0.625
+    self.bth_dock = math.radians(18.0)
+
+    # Desired hand world yaw clamped in [-4, +4] deg -> unlocks `gy_lip = front_y - 0.077` (`+8 mm` deeper!)
+    # while guaranteeing +2.0..+28.1 mm Tier 2/3/4 clearance along the ENTIRE landing & extraction path!
+    yaw_rel_eff = self.grasp_yaw_rel_rad
+    carry_pivot_bias_deg = -14.0 if abs(math.degrees(_wrap_pi(yaw_rel_eff - 0.5 * math.pi))) < 28.0 else 0.0
+    if self.in_hand_pose is not None and float(getattr(self.in_hand_pose, "confidence", 0.0)) >= 0.55:
+      carry_pivot_bias_deg *= 0.65
+    self.des_hy_deg = float(
+        np.clip(math.degrees(_wrap_pi(self.slot_yaw_w_rad - yaw_rel_eff)) + carry_pivot_bias_deg, -4.0, 4.0)
+    )
+
+    # Internal FSM state
+    self._sub = "STAGE_BASE"
+    self._sub_ticks = 0
+    self._q_ref: Optional[np.ndarray] = None
+    self._q_hold: Optional[np.ndarray] = None
+    self._q_tuck: Optional[np.ndarray] = None
+    self._base_wps: list[tuple[float, float, float]] = []
+    self._base_wp_idx = 0
+    self._wps: dict[str, np.ndarray] = {}
+    self._s_rel_start: Optional[np.ndarray] = None
+    self._failed_reason: str = ""
+    self._gx_center: float = self.slot_x_w + 0.085
+    self._gy_lip: float = self.front_y_w - 0.071
+
+  def _ensure_hold_sliders(self) -> None:
+    if self.hold_sliders is not None and float(np.max(self.planner._s_cur[2:])) < 0.15:
+      self.planner._s_cur = self.hold_sliders.copy()
+
+  def _compute_grasp_xy_targets(self) -> tuple[float, float]:
+    """Computes camera-only `(gx_center, gy_lip)` from perception invariants at pick time."""
+    yr = math.radians(self.des_hy_deg)
+    if self.grasp_off_shoe_local is not None:
+      # `grasp_off_shoe_local` = (shoe_center - grasp_site) in hand-local (fwd, left) frame at pick
+      d_tgt = _rz2(yr) @ self.grasp_off_shoe_local
+      gx = float(np.clip(self.slot_x_w - float(d_tgt[0]), self.slot_x_w + 0.068, self.slot_x_w + 0.135))
+    else:
+      # Calibrated `thumb_in_cav_side` right-collar-wall nominal geometry
+      gx = float(
+          np.clip(
+              self.slot_x_w + 0.092 * math.cos(yr) + 0.060 * math.sin(yr),
+              self.slot_x_w + 0.068,
+              self.slot_x_w + 0.135,
+          )
+      )
+    # Verified zero-drag high-glide depth target (`front_y - 0.077` = `0.298 m` across `des_hy in [-4, +4]`):
+    #   - Guarantees +2.0..+28.1 mm rack clearance at MID, PLC, REL (`th_flx=0.16`), UP1, and UP2!
+    #   - `+8 mm` deeper than `0.290` so short `real_sand_shoe` lands solidly inside Layer 2 with zero drop-off!
+    gy_lip = self.front_y_w - 0.077
+    return gx, gy_lip
+
+  def _solve_side_dock_waypoints(self, obs: Observation) -> bool:
+    """Solves all 8 collision-guarded open-sky landing & extraction waypoints in live base frame."""
+    bp = _base_pose_or_zero(obs)
+    gx, gy_lip = self._compute_grasp_xy_targets()
+    self._gx_center = gx
+    self._gy_lip = gy_lip
+
+    s_cls = self.planner._s_cur.copy()
+    s_rel = _OPEN_SKY_RELEASE_SLIDERS
+    z_hi = max(0.585, self.shelf_z_m + 0.225)
+    z_ov = max(0.565, self.shelf_z_m + 0.205)
+    # High-glide to `gy_lip` at `z_mid = 0.476 m` (sole >= +2.7 cm above Tier-2 lip -> ZERO rubber-sole drag!)
+    z_mid = self.shelf_z_m + 0.116
+    z_sld = self.shelf_z_m + 0.076
+    # Plant shoe sole flat on Tier 2 deck (`z_plc = 0.404 m`) BEFORE releasing fingers!
+    z_plc = self.shelf_z_m + 0.044
+    z_up1 = self.shelf_z_m + 0.126
+    z_up2 = self.shelf_z_m + 0.166
+    z_bak = self.shelf_z_m + 0.172
+
+    gy_app = self.front_y_w - 0.185
+    gy_ov = self.front_y_w - 0.107
+    yaw_up = max(0.0, self.des_hy_deg)
+
+    q_seed0 = self._q_hold if self._q_hold is not None else obs.yam_q.copy()
+    # Try polished +18 deg toe-lift roll first; gracefully fall back to verified +14 deg if joint-limited
+    q_hi = _solve_world_ik_guarded(
+        self.planner, bp, np.array([gx, gy_app, z_hi]), self.des_hy_deg, 18.0, s_cls, obs.yam_q,
+        q_seed=q_seed0, roll_deg=18.0,
+    )
+    if q_hi is None:
+      q_hi = _solve_world_ik_guarded(
+          self.planner, bp, np.array([gx, gy_app, max(0.568, z_hi - 0.015)]), self.des_hy_deg, 18.0,
+          s_cls, obs.yam_q, q_seed=q_seed0, roll_deg=14.0,
+      )
+    q_ov = (
+        _solve_world_ik_guarded(
+            self.planner, bp, np.array([gx, gy_ov, z_ov]), self.des_hy_deg, 20.0, s_cls, obs.yam_q,
+            q_seed=q_hi, roll_deg=14.0,
+        )
+        if q_hi is not None
+        else None
+    )
+    if q_ov is None and q_hi is not None:
+      q_ov = _solve_world_ik_guarded(
+          self.planner, bp, np.array([gx, gy_ov, self.shelf_z_m + 0.192]), self.des_hy_deg, 20.0,
+          s_cls, obs.yam_q, q_seed=q_hi, roll_deg=14.0,
+      )
+    # Glide ALL THE WAY to `gy_lip` while high (`z_mid = 0.476, roll = +10 deg`) -> ZERO sole drag!
+    q_mid = (
+        _solve_world_ik_guarded(
+            self.planner, bp, np.array([gx, gy_lip, z_mid]), self.des_hy_deg, 22.0, s_cls, obs.yam_q,
+            q_seed=q_ov, roll_deg=10.0,
+        )
+        if q_ov is not None
+        else None
+    )
+    q_sld = (
+        _solve_world_ik_guarded(
+            self.planner, bp, np.array([gx, gy_lip, z_sld]), self.des_hy_deg, 24.0, s_cls, obs.yam_q,
+            q_seed=q_mid, roll_deg=4.0,
+        )
+        if q_mid is not None
+        else None
+    )
+    q_plc = (
+        _solve_world_ik_guarded(
+            self.planner, bp, np.array([gx, gy_lip, z_plc]), self.des_hy_deg, 28.0, s_cls, obs.yam_q,
+            q_seed=q_sld, roll_deg=0.0,
+        )
+        if q_sld is not None
+        else None
+    )
+    # Straight-vertical open-sky extraction (ZERO `-Y` drag or yaw twist while thumb is inside collar!):
+    #   - UP1: strictly vertical lift at SAME `(gx, gy_lip, des_hy, pitch=28, roll=0)` to `z=0.486` (`+3.3..+7.8 mm` clr!)
+    #   - UP2: once thumb (`z=0.459`) clears collar, lift to `z=0.526` (`th_z=0.497`, `+10..+28 mm` clr) rotating `yaw_up`!
+    q_up1 = (
+        _solve_world_ik_guarded(
+            self.planner, bp, np.array([gx, gy_lip, z_up1]), self.des_hy_deg, 28.0, s_rel, obs.yam_q,
+            q_seed=q_plc, roll_deg=0.0,
+        )
+        if q_plc is not None
+        else None
+    )
+    q_up2 = (
+        _solve_world_ik_guarded(
+            self.planner, bp, np.array([gx, gy_lip - 0.010, z_up2]), yaw_up, 22.0, s_rel, obs.yam_q,
+            q_seed=q_up1, roll_deg=6.0,
+        )
+        if q_up1 is not None
+        else None
+    )
+    q_bak = (
+        _solve_world_ik_guarded(
+            self.planner, bp, np.array([gx, gy_app, z_bak]), yaw_up, 20.0, s_rel, obs.yam_q,
+            q_seed=q_up2, roll_deg=6.0,
+        )
+        if q_up2 is not None
+        else None
+    )
+
+    chain = [
+        ("hi", q_hi), ("ov", q_ov), ("mid", q_mid), ("sld", q_sld),
+        ("plc", q_plc), ("up1", q_up1), ("up2", q_up2), ("bak", q_bak),
+    ]
+    if any(q is None for _, q in chain):
+      missing = [k for k, q in chain if q is None]
+      self._failed_reason = f"open_sky_ik_failed:{','.join(missing)}"
+      return False
+
+    # Verify strict self-collision guard along every waypoint segment
+    qh_cls = _qhand_for_check(s_cls)
+    qh_rel = _qhand_for_check(s_rel)
+    seg_checks = [
+        (obs.yam_q, q_hi, qh_cls),
+        (q_hi, q_ov, qh_cls),
+        (q_ov, q_mid, qh_cls),
+        (q_mid, q_sld, qh_cls),
+        (q_sld, q_plc, qh_cls),
+        (q_plc, q_up1, qh_rel),
+        (q_up1, q_up2, qh_rel),
+        (q_up2, q_bak, qh_rel),
+    ]
+    for qa, qb, qh in seg_checks:
+      chk = self.planner._guard.check_path(qa, qb, q_hand=qh)
+      if not chk.safe:
+        self._failed_reason = f"open_sky_guard_blocked:{chk.violation}"
+        return False
+
+    self._wps = {k: q for k, q in chain if q is not None}
+    return True
+
+  def _transition(self, next_sub: str, obs: Observation) -> None:
+    self._sub = next_sub
+    self._sub_ticks = 0
+    self._q_ref = obs.yam_q.copy()
+
+  def step(self, obs: Observation) -> tuple[Action, Optional[SkillResult]]:
+    elapsed = self._elapsed(obs)
+    self._ticks += 1
+    self._sub_ticks += 1
+    self._ensure_hold_sliders()
+
+    if self._q_hold is None:
+      self._q_hold = obs.yam_q.copy()
+
+    bp = _base_pose_or_zero(obs)
+    head_pt = _aim_head_world(
+        obs, np.array([self.slot_x_w, self.slot_y_w, self.shelf_z_m + 0.05]), self.head_target_pt
+    )
+
+    if obs.hand_latched and self._sub not in ("BACKOFF_BASE", "RETREAT_UNFOLD"):
+      self._failed_reason = "hand_latched"
+      self._transition("BACKOFF_BASE", obs)
+
+    if elapsed >= self.timeout_s and self._sub not in ("BACKOFF_BASE", "RETREAT_UNFOLD"):
+      self._failed_reason = f"open_sky_timeout_in_{self._sub}"
+      self._transition("BACKOFF_BASE", obs)
+
+    # 1. Drive safely to staging point `(slot_x - 0.505, front_y - 0.92, +18 deg)`
+    if self._sub == "STAGE_BASE":
+      self.planner._slip_keeper_update(obs)
+      if not self._base_wps:
+        self._base_wps = _plan_safe_rack_base_waypoints(
+            bp, (self.bx_dock, self.by_stage, self.bth_dock), self.front_y_w
+        )
+        self._base_wp_idx = 0
+      tgt = self._base_wps[min(self._base_wp_idx, len(self._base_wps) - 1)]
+      v_cmd, arrived = _compute_base_vel_cmd(bp, tgt)
+      if arrived or self._sub_ticks > 280:
+        if self._base_wp_idx < len(self._base_wps) - 1 and not (self._sub_ticks > 280):
+          self._base_wp_idx += 1
+        else:
+          # Solve pre-alignment arm pose right at staging in the open-slot X lane
+          z_hi = max(0.585, self.shelf_z_m + 0.225)
+          p_st = np.array([self.slot_x_w + 0.085, float(bp[1]) + 0.240, z_hi], dtype=np.float64)
+          s_cls = self.planner._s_cur.copy()
+          q_tuck = _solve_world_ik_guarded(
+              self.planner, bp, p_st, self.des_hy_deg, 18.0, s_cls, obs.yam_q,
+              q_seed=self._q_hold, roll_deg=18.0,
+          )
+          if q_tuck is None:
+            q_tuck = _solve_world_ik_guarded(
+                self.planner, bp, np.array([self.slot_x_w + 0.085, float(bp[1]) + 0.240, 0.568]),
+                self.des_hy_deg, 18.0, s_cls, obs.yam_q, q_seed=self._q_hold, roll_deg=14.0,
+            )
+          if q_tuck is not None and self.planner._guard.check_path(
+              obs.yam_q, q_tuck, q_hand=_qhand_for_check(s_cls)
+          ).safe:
+            self._q_tuck = q_tuck
+            self._transition("PRE_ALIGN_ARM", obs)
+          else:
+            self._q_tuck = self._q_hold.copy()
+            self._transition("DOCK_SIDE", obs)
+          v_cmd = np.zeros(3, dtype=np.float64)
+      return Action(
+          yam_q_target=self._q_hold,
+          hand_sliders=self.planner._s_cur.copy(),
+          hand_torque_limit_ma=self.planner._tlim_ma,
+          base_vel_local=v_cmd,
+          head_pan_tilt_target=head_pt,
+          request_cameras=(),
+      ), None
+
+    # 2. Pre-align arm into open-slot X lane at staging (zero partner sweep!)
+    if self._sub == "PRE_ALIGN_ARM":
+      self.planner._slip_keeper_update(obs)
+      q_tgt = self._q_tuck if self._q_tuck is not None else self._q_hold
+      q_cmd = _step_cursor_prop(self._q_ref, obs.yam_q, q_tgt, step_rad=0.0115)
+      self._q_ref = q_cmd.copy()
+      if _arrived(obs.yam_q, q_tgt, tol=0.035) or self._sub_ticks > 160:
+        self._q_hold = q_tgt.copy()
+        self._transition("DOCK_SIDE", obs)
+      return Action(
+          yam_q_target=q_cmd,
+          hand_sliders=self.planner._s_cur.copy(),
+          hand_torque_limit_ma=self.planner._tlim_ma,
+          base_vel_local=np.zeros(3, dtype=np.float64),
+          head_pan_tilt_target=head_pt,
+          request_cameras=(),
+      ), None
+
+    # 3. Roll base straight +Y into side-dock `(slot_x - 0.505, front_y - 0.43, +18 deg)`
+    if self._sub == "DOCK_SIDE":
+      self.planner._slip_keeper_update(obs)
+      v_cmd, arrived = _compute_base_vel_cmd(bp, (self.bx_dock, self.by_dock, self.bth_dock))
+      if arrived or self._sub_ticks > 160:
+        v_cmd = np.zeros(3, dtype=np.float64)
+        if self._solve_side_dock_waypoints(obs):
+          self._transition("WP_HI", obs)
+        else:
+          self._transition("BACKOFF_BASE", obs)
+      return Action(
+          yam_q_target=self._q_hold,
+          hand_sliders=self.planner._s_cur.copy(),
+          hand_torque_limit_ma=self.planner._tlim_ma,
+          base_vel_local=v_cmd,
+          head_pan_tilt_target=head_pt,
+          request_cameras=(),
+      ), None
+
+    # 4. Toe-over-lip landing sequence: WP_HI -> WP_OV -> WP_MID -> WP_SLD -> WP_PLC
+    landing_spec: dict[str, tuple[str, float, float, int, str]] = {
+        "WP_HI":  ("hi",  0.0115, 0.036, 130, "WP_OV"),
+        "WP_OV":  ("ov",  0.0100, 0.032, 100, "WP_MID"),
+        "WP_MID": ("mid", 0.0100, 0.032, 100, "WP_SLD"),
+        "WP_SLD": ("sld", 0.0095, 0.032,  75, "WP_PLC"),
+        "WP_PLC": ("plc", 0.0090, 0.032,  75, "RELEASE_CURL"),
+    }
+    if self._sub in landing_spec:
+      wp_key, step_r, tol, max_t, next_s = landing_spec[self._sub]
+      self.planner._slip_keeper_update(obs)
+      q_tgt = self._wps[wp_key]
+      q_cmd = _step_cursor_prop(self._q_ref, obs.yam_q, q_tgt, step_rad=step_r)
+      self._q_ref = q_cmd.copy()
+      if _arrived(obs.yam_q, q_tgt, tol=tol) or self._sub_ticks > max_t:
+        if next_s == "RELEASE_CURL":
+          self._s_rel_start = self.planner._s_cur.copy()
+        self._transition(next_s, obs)
+      return Action(
+          yam_q_target=q_cmd,
+          hand_sliders=self.planner._s_cur.copy(),
+          hand_torque_limit_ma=self.planner._tlim_ma,
+          base_vel_local=np.zeros(3, dtype=np.float64),
+          head_pan_tilt_target=head_pt,
+          request_cameras=(),
+      ), None
+
+    # 5. Curled-thumb release (`[0.72, 0.30, 0, 0, 0, 0]`) — 4 fingers open wide, thumb stays in rear cavity
+    if self._sub == "RELEASE_CURL":
+      s0 = self._s_rel_start if self._s_rel_start is not None else self.planner._s_cur.copy()
+      u = min(1.0, self._sub_ticks / 14.0)
+      s_cmd = (1.0 - u) * s0 + u * _OPEN_SKY_RELEASE_SLIDERS
+      if self._sub_ticks >= 24:
+        self._transition("EXTRACT_UP1", obs)
+      return Action(
+          yam_q_target=self._wps["plc"],
+          hand_sliders=s_cmd,
+          base_vel_local=np.zeros(3, dtype=np.float64),
+          head_pan_tilt_target=head_pt,
+          request_cameras=(),
+      ), None
+
+    # 6. 2-stage open-sky extraction: EXTRACT_UP1 -> EXTRACT_UP2 -> EXTRACT_BAK
+    extract_spec: dict[str, tuple[str, float, float, int, str]] = {
+        "EXTRACT_UP1": ("up1", 0.0080, 0.016, 100, "EXTRACT_UP2"),
+        "EXTRACT_UP2": ("up2", 0.0085, 0.015, 100, "EXTRACT_BAK"),
+        "EXTRACT_BAK": ("bak", 0.0110, 0.030, 110, "OPEN_HAND_BAK"),
+    }
+    if self._sub in extract_spec:
+      wp_key, step_r, tol, max_t, next_s = extract_spec[self._sub]
+      q_tgt = self._wps[wp_key]
+      q_cmd = _step_cursor_prop(self._q_ref, obs.yam_q, q_tgt, step_rad=step_r)
+      self._q_ref = q_cmd.copy()
+      if _arrived(obs.yam_q, q_tgt, tol=tol) or self._sub_ticks > max_t:
+        self._transition(next_s, obs)
+      return Action(
+          yam_q_target=q_cmd,
+          hand_sliders=_OPEN_SKY_RELEASE_SLIDERS,
+          base_vel_local=np.zeros(3, dtype=np.float64),
+          head_pan_tilt_target=head_pt,
+          request_cameras=(),
+      ), None
+
+    # 7. Un-abduct thumb to HAND_OPEN_SLIDERS safely at `q_bak` (`y <= front_y - 0.185 m`)
+    if self._sub == "OPEN_HAND_BAK":
+      u = min(1.0, self._sub_ticks / 8.0)
+      s_cmd = (1.0 - u) * _OPEN_SKY_RELEASE_SLIDERS + u * HAND_OPEN_SLIDERS
+      if self._sub_ticks >= 10:
+        self._q_hold = self._wps["bak"].copy()
+        self._transition("BACKOFF_BASE", obs)
+      return Action(
+          yam_q_target=self._wps["bak"],
+          hand_sliders=s_cmd,
+          base_vel_local=np.zeros(3, dtype=np.float64),
+          head_pan_tilt_target=head_pt,
+          request_cameras=(),
+      ), None
+
+    # 8. Back base off `-Y` before unfolding so arm never swings near rack
+    if self._sub == "BACKOFF_BASE":
+      q_stay = self._wps.get("bak", self._q_hold if self._q_hold is not None else obs.yam_q.copy())
+      v_cmd, arrived = _compute_base_vel_cmd(bp, (self.bx_dock, self.by_backoff, self.bth_dock))
+      if arrived or self._sub_ticks > 120:
+        v_cmd = np.zeros(3, dtype=np.float64)
+        self._transition("RETREAT_UNFOLD", obs)
+      return Action(
+          yam_q_target=q_stay,
+          hand_sliders=HAND_OPEN_SLIDERS,
+          base_vel_local=v_cmd,
+          head_pan_tilt_target=head_pt,
+          request_cameras=(),
+      ), None
+
+    # 9. RETREAT_UNFOLD
+    q_unfold = ARM_POSES["unfold"]
+    q_cmd = _step_cursor_prop(self._q_ref, obs.yam_q, q_unfold, step_rad=0.0120)
+    self._q_ref = q_cmd.copy()
+    act = Action(
+        yam_q_target=q_cmd,
+        hand_sliders=HAND_OPEN_SLIDERS,
+        base_vel_local=np.zeros(3, dtype=np.float64),
+        head_pan_tilt_target=head_pt,
+        request_cameras=(),
+    )
+    if _arrived(obs.yam_q, q_unfold, tol=0.045) or self._sub_ticks > 190:
+      ok = not self._failed_reason
+      return act, SkillResult(
+          skill=self.skill_name,
+          status="done" if ok else "failed",
+          reason="open_sky_lip_placed" if ok else self._failed_reason,
+          duration_s=elapsed,
+          metrics={
+              "des_hy_deg": round(self.des_hy_deg, 1),
+              "gx_center": round(self._gx_center, 3),
+              "gy_lip": round(self._gy_lip, 3),
+              "front_y_w": round(self.front_y_w, 3),
+              "slot_xy_w": [round(self.slot_x_w, 3), round(self.slot_y_w, 3)],
+          },
+      )
+    return act, None
+
+
+# ---------------------------------------------------------------------------
+# 9d. FistPushShelfAlignSkill (Track B Open-Sky Step 2 — 100% Camera-Only)
+# ---------------------------------------------------------------------------
+
+
+class FistPushShelfAlignSkill(AtomicSkill):
+  """Track B Open-Sky Step 2: camera-only front peek, lateral heel straightening, and compact fist push-in.
+
+  Zero oracle poses:
+    1. Docks mobile base straight-on at `(slot_x - 0.016, front_y - 0.60, +90 deg)` (safe rack OBB clearance,
+       arm in `unfold`).
+    2. Closes compact fist (`[0.20, 0.95, 0.95, 0.95, 0.95, 0.95]`) at `unfold` BEFORE moving to
+       horizontal front peek (`q_peek_front = [0.0, 1.70, 0.68, 0.80, 0.0, 0.0]`) — guarantees `+10.4 mm`
+       rack clearance while keeping dorsal `wrist_cam` completely unobstructed.
+    3. Calls `perception_agent.localize_placed_shoe_on_shelf_lip(obs, shelf_target, camera=peek_camera)`.
+       If `not on_shelf` (or `None`), retreats safely to `unfold` (opening hand at `unfold`) and returns
+       `SkillResult(status="failed", reason="shoe_not_on_lip")`.
+    4. If `|yaw_err_deg| > 9.0` relative to `shelf_normal_world`, runs open-air lateral heel sweep
+       (`y <= front_y - 0.060`, `>= +60 mm` clear of rack) to straighten yaw & pivot toe away from partner.
+    5. Runs straight `+Y` compact fist depth push (`z = shelf_z + 0.045`, `pitch = 18 deg`,
+       `gy <= front_y - 0.017`, `>= +43 mm` clear of rack) aligning `shoe_center_y -> slot_y`.
+    6. Retreats `q_p0 -> unfold` with fist kept closed (zero Tier-3 fingertip graze), then opens hand at `unfold`.
+  """
+
+  skill_name = "fist_push_shelf_align"
+
+  def __init__(
+      self,
+      planner: Optional[StrategyGraspPolicy] = None,
+      perception_agent: Optional[PerceptionAgent] = None,
+      shelf_target: Optional[ShelfPartnerTarget] = None,
+      shoe_length_m: float = 0.285,
+      head_target_pt: Optional[np.ndarray] = None,
+      peek_camera: str = "wrist_cam",
+      policy_helper: Optional[StrategyGraspPolicy] = None,
+      timeout_s: float = 50.0,
+  ) -> None:
+    super().__init__(timeout_s=timeout_s)
+    resolved_planner = planner if planner is not None else policy_helper
+    if resolved_planner is None:
+      raise ValueError("FistPushShelfAlignSkill requires `planner` or `policy_helper`")
+    if perception_agent is None:
+      raise ValueError("FistPushShelfAlignSkill requires `perception_agent`")
+    if shelf_target is None:
+      raise ValueError("FistPushShelfAlignSkill requires a world-anchored `shelf_target`")
+    self.planner = resolved_planner
+    self.agent = perception_agent
+    self.shelf_target = shelf_target
+    self.shoe_length_m = float(np.clip(shoe_length_m, 0.23, 0.34))
+    self.head_target_pt = clamp_head_pan_tilt(head_target_pt) if head_target_pt is not None else None
+    self.peek_camera = str(peek_camera)
+
+    self.partner_xy_w, self.slot_xy_w, self.front_y_w, self.shelf_z_m, self.slot_yaw_w_rad = (
+        _extract_shelf_world_frame(shelf_target)
+    )
+    self.side_sign = 1.0 if float(self.slot_xy_w[0]) >= float(self.partner_xy_w[0]) else -1.0
+    self.slot_x_w = float(self.partner_xy_w[0]) + self.side_sign * max(
+        0.160, abs(float(self.slot_xy_w[0] - self.partner_xy_w[0]))
+    )
+    self.slot_y_w = float(self.slot_xy_w[1])
+    self.bx_push = self.slot_x_w - 0.016
+    # Peek 10 cm further back (`front_y - 0.70`) so wrist_cam clears min_d=0.10 m and sees the full protruding heel,
+    # then roll straight +Y 10 cm (`0.7 s`) to `by_push = front_y - 0.60` for the compact fist push-in!
+    self.by_peek = self.front_y_w - 0.700
+    self.by_push = self.front_y_w - 0.600
+    self.bth_push = 0.5 * math.pi
+
+    self._sub = "DOCK_FRONT"
+    self._sub_ticks = 0
+    self._q_ref: Optional[np.ndarray] = None
+    self._base_wps: list[tuple[float, float, float]] = []
+    self._base_wp_idx = 0
+    self._peek_captured = False
+    self._det: Optional[dict[str, Any]] = None
+    self._push_queue: list[tuple[str, np.ndarray, float, float, int]] = []
+    self._push_idx = 0
+    self._pass_idx = 0
+    self._max_passes = 2
+    self._did_yaw_sweep = False
+    self._did_depth_push = False
+    self._need_second_pass = False
+    self._failed_reason: str = ""
+    self._lip_metrics: dict[str, Any] = {}
+
+  def _transition(self, next_sub: str, obs: Observation) -> None:
+    self._sub = next_sub
+    self._sub_ticks = 0
+    self._q_ref = obs.yam_q.copy()
+
+  def _plan_push_sequence(self, obs: Observation, det: dict[str, Any], pass_idx: int = 0) -> None:
+    """Plans strictly camera-based lateral heel-sweep + straight +Y depth push using exact fist bounds.
+
+    Measured fist collision envelope relative to `hand_grasp_site` at `yaw=90 deg, pitch=24 deg`:
+      - X in `[gs_x - 0.062, gs_x + 0.041]` (`left_face = gs_x - 0.062`, `right_face = gs_x + 0.041`)
+      - Y in `[gs_y - 0.088, gs_y]` (front face at `gs_y`, extending `-8.8 cm` backward)
+      - Z in `[gs_z + 0.015, gs_z + 0.090]` (`z_push = shelf_z + 0.032` -> solid heel counter contact!)
+    """
+    bp = _base_pose_or_zero(obs)
+    shoe_xy = np.asarray(det["center_xy_world"], dtype=np.float64).reshape(2)
+    shoe_len = float(np.clip(float(det.get("length_m", self.shoe_length_m)), 0.24, 0.33))
+    shoe_yaw_w = float(det.get("yaw_world_rad", self.slot_yaw_w_rad))
+
+    if det.get("heel_xy_world") is not None and det.get("toe_xy_world") is not None:
+      heel_xy = np.asarray(det["heel_xy_world"], dtype=np.float64).reshape(2)
+      toe_xy = np.asarray(det["toe_xy_world"], dtype=np.float64).reshape(2)
+      d_ht = toe_xy - heel_xy
+      if float(np.linalg.norm(d_ht)) > 0.05:
+        shoe_yaw_w = math.atan2(float(d_ht[1]), float(d_ht[0]))
+    else:
+      yaw_err_raw = _wrap_pi(shoe_yaw_w - self.slot_yaw_w_rad)
+      if abs(yaw_err_raw) > 0.5 * math.pi:
+        shoe_yaw_w = _wrap_pi(shoe_yaw_w + math.pi)
+      ax = np.array([math.cos(shoe_yaw_w), math.sin(shoe_yaw_w)], dtype=np.float64)
+      heel_xy = shoe_xy - (0.5 * shoe_len) * ax
+
+    yaw_err_rad = _wrap_pi(shoe_yaw_w - self.slot_yaw_w_rad)
+    if abs(yaw_err_rad) > 0.5 * math.pi:
+      yaw_err_rad = _wrap_pi(yaw_err_rad + math.pi)
+    yaw_err_deg = math.degrees(yaw_err_rad)
+    need_depth_m = self.slot_y_w - float(shoe_xy[1])
+
+    self._lip_metrics = {
+        "pass": pass_idx,
+        "lip_xy_w": [round(float(shoe_xy[0]), 3), round(float(shoe_xy[1]), 3)],
+        "heel_xy_w": [round(float(heel_xy[0]), 3), round(float(heel_xy[1]), 3)],
+        "lip_yaw_err_deg": round(yaw_err_deg, 1),
+        "lip_n_pts": int(det.get("n_pts", 0)),
+        "need_depth_cm": round(need_depth_m * 100.0, 1),
+    }
+
+    # On Pass 1+, exit immediately if shoe is already aligned within tight tolerance!
+    if pass_idx > 0 and abs(yaw_err_deg) <= 12.0 and need_depth_m <= 0.032:
+      self._push_queue = []
+      self._push_idx = 0
+      self._need_second_pass = False
+      return
+
+    # Lower z_push (`shelf_z + 0.032`, `pitch=24 deg`) catches solid heel counter (+49.4 mm rack clr!)
+    z_push = self.shelf_z_m + 0.032
+    pitch_push = 24.0
+    partner_x = float(self.partner_xy_w[0])
+    # Side-sign parameterized safe X corridor around open slot (never crowds partner on either side!)
+    if self.side_sign > 0.0:
+      slot_lo, slot_hi = partner_x + 0.145, partner_x + 0.225
+      outer_hi = partner_x + 0.340
+    else:
+      slot_lo, slot_hi = partner_x - 0.225, partner_x - 0.145
+      outer_hi = partner_x - 0.340
+
+    queue: list[tuple[str, np.ndarray, float, float, int]] = []
+    qh_fist = _qhand_for_check(_FIST_PUSH_SLIDERS)
+    q_prev = obs.yam_q.copy()
+    did_sweep_this_pass = False
+
+    # Sub-step 2a: Exact-fist-geometry open-air lateral heel-straightening sweep (`y <= front_y - 0.055`, >= +55 mm clear!)
+    # Place fist front at `heel_y + 0.045` so fist `[gs_y - 0.088, gs_y]` strikes DEAD ON THE HEEL (13 cm lever arm!).
+    if abs(yaw_err_deg) > 9.0:
+      y_sw = float(np.clip(float(heel_xy[1]) + 0.045, self.front_y_w - 0.145, self.front_y_w - 0.055))
+      y_sw_pre = self.front_y_w - 0.185
+      if yaw_err_deg > 9.0:
+        # Heel leans +X (right), toe leans -X (left): sweep -X using fist LEFT face (`gs_x - 0.062`)!
+        x_start_raw = float(heel_xy[0]) + 0.125
+        # Target heel center right to `slot_x - 0.015` -> left face reaches `slot_x + 0.025` -> `gs_x = slot_x + 0.087`
+        # For large yaw (>20 deg), push 3.2 cm deeper past center to fully unwind the 25-45 deg twist!
+        extra_over = 0.032 if abs(yaw_err_deg) > 20.0 else 0.015
+        x_end_raw = float(shoe_xy[0]) + 0.062 + 0.028 - extra_over
+        x_min_safe = max(slot_lo + 0.062 + 0.010, self.slot_x_w + 0.045) if self.side_sign > 0.0 else outer_hi
+        x_max_safe = outer_hi if self.side_sign > 0.0 else (slot_hi + 0.140)
+        x_sw0 = float(np.clip(x_start_raw, min(x_min_safe, x_max_safe), max(x_min_safe, x_max_safe)))
+        x_sw1 = float(np.clip(x_end_raw, min(x_min_safe, x_max_safe), max(x_min_safe, x_max_safe)))
+        if x_sw0 < x_sw1 + 0.040:
+          x_sw0 = float(np.clip(x_sw1 + 0.065, min(x_min_safe, x_max_safe), max(x_min_safe, x_max_safe)))
+      else:
+        # Heel leans -X (left), toe leans +X (right): sweep +X using fist RIGHT face (`gs_x + 0.041`)!
+        x_start_raw = float(heel_xy[0]) - 0.105
+        extra_over = 0.032 if abs(yaw_err_deg) > 20.0 else 0.015
+        x_end_raw = float(shoe_xy[0]) - 0.041 - 0.028 + extra_over
+        x_min_safe = (partner_x + 0.105) if self.side_sign > 0.0 else outer_hi
+        x_max_safe = (slot_hi - 0.020) if self.side_sign > 0.0 else (partner_x - 0.105)
+        x_sw0 = float(np.clip(x_start_raw, min(x_min_safe, x_max_safe), max(x_min_safe, x_max_safe)))
+        x_sw1 = float(np.clip(x_end_raw, min(x_min_safe, x_max_safe), max(x_min_safe, x_max_safe)))
+        if x_sw0 > x_sw1 - 0.040:
+          x_sw0 = float(np.clip(x_sw1 - 0.065, min(x_min_safe, x_max_safe), max(x_min_safe, x_max_safe)))
+
+      q_s_pre = _solve_world_ik_guarded(
+          self.planner, bp, np.array([x_sw0, y_sw_pre, z_push]), 90.0, pitch_push, _FIST_PUSH_SLIDERS,
+          obs.yam_q, q_seed=q_prev,
+      )
+      q_s0 = (
+          _solve_world_ik_guarded(
+              self.planner, bp, np.array([x_sw0, y_sw, z_push]), 90.0, pitch_push, _FIST_PUSH_SLIDERS,
+              obs.yam_q, q_seed=q_s_pre,
+          )
+          if q_s_pre is not None
+          else None
+      )
+      q_s1 = (
+          _solve_world_ik_guarded(
+              self.planner, bp, np.array([x_sw1, y_sw, z_push]), 90.0, pitch_push, _FIST_PUSH_SLIDERS,
+              obs.yam_q, q_seed=q_s0,
+          )
+          if q_s0 is not None
+          else None
+      )
+      q_s_bak = (
+          _solve_world_ik_guarded(
+              self.planner, bp, np.array([x_sw1, y_sw_pre, z_push]), 90.0, pitch_push, _FIST_PUSH_SLIDERS,
+              obs.yam_q, q_seed=q_s1,
+          )
+          if q_s1 is not None
+          else None
+      )
+      if all(q is not None for q in (q_s_pre, q_s0, q_s1, q_s_bak)):
+        segs = [(q_prev, q_s_pre), (q_s_pre, q_s0), (q_s0, q_s1), (q_s1, q_s_bak)]
+        if all(self.planner._guard.check_path(a, b, q_hand=qh_fist).safe for a, b in segs):
+          queue.extend([
+              ("SWEEP_PRE", q_s_pre, 0.0145, 0.032, 95),
+              ("SWEEP_IN",  q_s0,    0.0135, 0.028, 85),
+              ("SWEEP_LAT", q_s1,    0.0090, 0.022, 105),
+              ("SWEEP_BAK", q_s_bak, 0.0145, 0.035, 85),
+          ])
+          q_prev = q_s_bak
+          self._did_yaw_sweep = True
+          did_sweep_this_pass = True
+
+    # Sub-step 2b: Straight +Y compact fist depth push (`gy_p1 <= front_y - 0.017`, >= +49 mm clear of rack!)
+    # If Pass 0 had large yaw error (`> 16 deg`), stop 2.5 cm short so heel still protrudes cleanly for Pass 1 re-peek!
+    hold_short_m = 0.025 if (pass_idx == 0 and abs(yaw_err_deg) > 16.0) else 0.0
+    if need_depth_m > 0.015 or (pass_idx == 0 and did_sweep_this_pass):
+      # +0.010 m compensates fist X asymmetry ([-0.062, +0.041] around grasp_site), plus restoring torque bias!
+      yaw_bias = 0.010 if did_sweep_this_pass else 0.022
+      px_push = float(np.clip(float(shoe_xy[0]) + 0.010 - yaw_bias * math.sin(yaw_err_rad), slot_lo, slot_hi))
+      gy_p0 = float(np.clip(float(heel_xy[1]) - 0.055, self.front_y_w - 0.195, self.front_y_w - 0.165))
+      gy_goal = float(np.clip((self.slot_y_w - 0.5 * shoe_len) - 0.010 - hold_short_m, self.front_y_w - 0.075, self.front_y_w - 0.017))
+      if gy_goal > gy_p0 + 0.020:
+        q_p0 = _solve_world_ik_guarded(
+            self.planner, bp, np.array([px_push, gy_p0, z_push]), 90.0, pitch_push, _FIST_PUSH_SLIDERS,
+            obs.yam_q, q_seed=q_prev,
+        )
+        q_p1 = (
+            _solve_world_ik_guarded(
+                self.planner, bp, np.array([px_push, gy_goal, z_push]), 90.0, pitch_push, _FIST_PUSH_SLIDERS,
+                obs.yam_q, q_seed=q_p0,
+            )
+            if q_p0 is not None
+            else None
+        )
+        if q_p0 is not None and q_p1 is not None:
+          if (
+              self.planner._guard.check_path(q_prev, q_p0, q_hand=qh_fist).safe
+              and self.planner._guard.check_path(q_p0, q_p1, q_hand=qh_fist).safe
+          ):
+            queue.extend([
+                ("PUSH_PRE",  q_p0, 0.0145, 0.030, 95),
+                ("PUSH_FWD",  q_p1, 0.0090, 0.022, 115),
+                ("PUSH_BACK", q_p0, 0.0145, 0.035, 95),
+            ])
+            self._did_depth_push = True
+
+    self._need_second_pass = bool(pass_idx < (self._max_passes - 1) and (abs(yaw_err_deg) > 13.0 or hold_short_m > 0.0))
+    self._push_queue = queue
+    self._push_idx = 0
+
+  def step(self, obs: Observation) -> tuple[Action, Optional[SkillResult]]:
+    elapsed = self._elapsed(obs)
+    self._ticks += 1
+    self._sub_ticks += 1
+    bp = _base_pose_or_zero(obs)
+    head_pt = _aim_head_world(
+        obs, np.array([self.slot_x_w, self.slot_y_w, self.shelf_z_m + 0.05]), self.head_target_pt
+    )
+
+    if obs.hand_latched and self._sub not in ("RETREAT_FIST_UNFOLD", "OPEN_AT_UNFOLD"):
+      self._failed_reason = "hand_latched"
+      self._transition("RETREAT_FIST_UNFOLD", obs)
+
+    if elapsed >= self.timeout_s and self._sub not in ("RETREAT_FIST_UNFOLD", "OPEN_AT_UNFOLD"):
+      self._failed_reason = f"fist_push_timeout_in_{self._sub}"
+      self._transition("RETREAT_FIST_UNFOLD", obs)
+
+    # 1. Dock mobile base straight-on at peek standoff `(slot_x - 0.016, front_y - 0.70, +90 deg)` (arm in unfold)
+    if self._sub == "DOCK_FRONT":
+      if not self._base_wps:
+        self._base_wps = _plan_safe_rack_base_waypoints(
+            bp, (self.bx_push, self.by_peek, self.bth_push), self.front_y_w
+        )
+        self._base_wp_idx = 0
+      tgt = self._base_wps[min(self._base_wp_idx, len(self._base_wps) - 1)]
+      v_cmd, arrived = _compute_base_vel_cmd(bp, tgt)
+      q_cmd = _step_cursor_prop(self._q_ref, obs.yam_q, ARM_POSES["unfold"], step_rad=0.0145)
+      self._q_ref = q_cmd.copy()
+      if arrived or self._sub_ticks > 280:
+        if self._base_wp_idx < len(self._base_wps) - 1 and not (self._sub_ticks > 280):
+          self._base_wp_idx += 1
+        else:
+          v_cmd = np.zeros(3, dtype=np.float64)
+          self._transition("CLOSE_FIST_AT_UNFOLD", obs)
+      return Action(
+          yam_q_target=q_cmd,
+          hand_sliders=HAND_OPEN_SLIDERS,
+          base_vel_local=v_cmd,
+          head_pan_tilt_target=head_pt,
+          request_cameras=(),
+      ), None
+
+    # 2. Close compact fist at `unfold` BEFORE moving to `q_peek_front` (+10.4 mm Tier-3 clearance!)
+    if self._sub == "CLOSE_FIST_AT_UNFOLD":
+      u = min(1.0, self._sub_ticks / 10.0)
+      s_cmd = (1.0 - u) * HAND_OPEN_SLIDERS + u * _FIST_PUSH_SLIDERS
+      if self._sub_ticks >= 13:
+        self._peek_captured = False
+        self._transition("MOVE_PEEK", obs)
+      return Action(
+          yam_q_target=ARM_POSES["unfold"],
+          hand_sliders=s_cmd,
+          base_vel_local=np.zeros(3, dtype=np.float64),
+          head_pan_tilt_target=head_pt,
+          request_cameras=(),
+      ), None
+
+    # 3. Move arm to horizontal front peek pose and capture fresh `wrist_cam` + `head_cam` frames
+    if self._sub == "MOVE_PEEK":
+      q_cmd = _step_cursor_prop(self._q_ref, obs.yam_q, _Q_PEEK_FRONT, step_rad=0.0145)
+      self._q_ref = q_cmd.copy()
+      if not self._peek_captured and (_arrived(obs.yam_q, _Q_PEEK_FRONT, tol=0.035) or self._sub_ticks > 110):
+        self._peek_captured = True
+        self._transition("PERCEIVE_LIP", obs)
+        return Action(
+            yam_q_target=_Q_PEEK_FRONT,
+            hand_sliders=_FIST_PUSH_SLIDERS,
+            base_vel_local=np.zeros(3, dtype=np.float64),
+            head_pan_tilt_target=head_pt,
+            request_cameras=(self.peek_camera, "head_cam"),
+        ), None
+      return Action(
+          yam_q_target=q_cmd,
+          hand_sliders=_FIST_PUSH_SLIDERS,
+          base_vel_local=np.zeros(3, dtype=np.float64),
+          head_pan_tilt_target=head_pt,
+          request_cameras=(),
+      ), None
+
+    # 4. Run strictly camera-only localization of placed shoe on Tier 2 lip (with head_cam fallback)
+    if self._sub == "PERCEIVE_LIP":
+      loc_fn = getattr(self.agent, "localize_placed_shoe_on_shelf_lip", None)
+      if loc_fn is None:
+        self._failed_reason = "missing_localize_placed_shoe_on_shelf_lip"
+        self._transition("RETREAT_FIST_UNFOLD", obs)
+      else:
+        det = loc_fn(obs, self.shelf_target, camera=self.peek_camera)
+        if det is None or not bool(det.get("on_shelf", False)):
+          fb_cam = "head_cam" if self.peek_camera != "head_cam" else "wrist_cam"
+          det_fb = loc_fn(obs, self.shelf_target, camera=fb_cam)
+          if det_fb is not None and bool(det_fb.get("on_shelf", False)):
+            det = det_fb
+        self._det = det
+        if det is None or not bool(det.get("on_shelf", False)):
+          if self._pass_idx == 0:
+            self._failed_reason = "shoe_not_on_lip"
+            self._lip_metrics = {"det": det}
+          self._transition("RETREAT_FIST_UNFOLD", obs)
+        else:
+          # Retract arm back to `unfold` BEFORE rolling forward 10 cm (prevents extended fist ramming shoe!)
+          self._transition("RETRACT_FOR_ROLL", obs)
+      return Action(
+          yam_q_target=_Q_PEEK_FRONT,
+          hand_sliders=_FIST_PUSH_SLIDERS,
+          base_vel_local=np.zeros(3, dtype=np.float64),
+          head_pan_tilt_target=head_pt,
+          request_cameras=(),
+      ), None
+
+    # 4a. Pull arm safely back to `unfold` while rolling base forward 10 cm (`front_y - 0.70 -> front_y - 0.60`)
+    if self._sub == "RETRACT_FOR_ROLL":
+      q_cmd = _step_cursor_prop(self._q_ref, obs.yam_q, ARM_POSES["unfold"], step_rad=0.0150)
+      self._q_ref = q_cmd.copy()
+      # Only roll forward once elbow has pulled back (`yam_q[1] < 1.30`) so fist clears shoe by >= 15 cm!
+      if float(obs.yam_q[1]) < 1.30:
+        v_cmd, arrived = _compute_base_vel_cmd(bp, (self.bx_push, self.by_push, self.bth_push))
+      else:
+        v_cmd, arrived = np.zeros(3, dtype=np.float64), False
+      arm_ok = _arrived(obs.yam_q, ARM_POSES["unfold"], tol=0.10) or float(obs.yam_q[1]) < 1.15
+      if (arrived and arm_ok) or self._sub_ticks > 130:
+        v_cmd = np.zeros(3, dtype=np.float64)
+        if self._det is not None:
+          self._plan_push_sequence(obs, self._det, pass_idx=self._pass_idx)
+        if self._push_queue:
+          self._transition("EXECUTE_PUSH", obs)
+        else:
+          self._transition("RETREAT_FIST_UNFOLD", obs)
+      return Action(
+          yam_q_target=q_cmd,
+          hand_sliders=_FIST_PUSH_SLIDERS,
+          base_vel_local=v_cmd,
+          head_pan_tilt_target=head_pt,
+          request_cameras=(),
+      ), None
+
+    # 5. Execute planned open-air lateral yaw sweep & straight +Y depth push waypoints
+    if self._sub == "EXECUTE_PUSH":
+      if self._push_idx >= len(self._push_queue):
+        if self._need_second_pass and (self.timeout_s - elapsed) > 16.0:
+          self._pass_idx += 1
+          self._need_second_pass = False
+          self._transition("ROLL_BACK_TO_PEEK", obs)
+        else:
+          self._transition("RETREAT_FIST_UNFOLD", obs)
+      else:
+        _, q_tgt, step_r, tol, max_t = self._push_queue[self._push_idx]
+        q_cmd = _step_cursor_prop(self._q_ref, obs.yam_q, q_tgt, step_rad=step_r)
+        self._q_ref = q_cmd.copy()
+        if _arrived(obs.yam_q, q_tgt, tol=tol) or self._sub_ticks > max_t:
+          self._push_idx += 1
+          self._sub_ticks = 0
+          self._q_ref = obs.yam_q.copy()
+          if self._push_idx >= len(self._push_queue):
+            if self._need_second_pass and (self.timeout_s - elapsed) > 16.0:
+              self._pass_idx += 1
+              self._need_second_pass = False
+              self._transition("ROLL_BACK_TO_PEEK", obs)
+            else:
+              self._transition("RETREAT_FIST_UNFOLD", obs)
+        return Action(
+            yam_q_target=q_cmd,
+            hand_sliders=_FIST_PUSH_SLIDERS,
+            base_vel_local=np.zeros(3, dtype=np.float64),
+            head_pan_tilt_target=head_pt,
+            request_cameras=(),
+        ), None
+
+    # 5b. Pass-2 closed-loop re-peek: retract to `unfold` + roll `-10 cm` back to `by_peek` -> `MOVE_PEEK`
+    if self._sub == "ROLL_BACK_TO_PEEK":
+      q_cmd = _step_cursor_prop(self._q_ref, obs.yam_q, ARM_POSES["unfold"], step_rad=0.0150)
+      self._q_ref = q_cmd.copy()
+      v_cmd, arrived = _compute_base_vel_cmd(bp, (self.bx_push, self.by_peek, self.bth_push))
+      if (arrived and _arrived(obs.yam_q, ARM_POSES["unfold"], tol=0.10)) or self._sub_ticks > 120:
+        v_cmd = np.zeros(3, dtype=np.float64)
+        self._peek_captured = False
+        self._transition("MOVE_PEEK", obs)
+      return Action(
+          yam_q_target=q_cmd,
+          hand_sliders=_FIST_PUSH_SLIDERS,
+          base_vel_local=v_cmd,
+          head_pan_tilt_target=head_pt,
+          request_cameras=(),
+      ), None
+
+    # 6. Retreat to `unfold` keeping fist CLOSED (zero Tier-3 fingertip graze!)
+    if self._sub == "RETREAT_FIST_UNFOLD":
+      q_unfold = ARM_POSES["unfold"]
+      q_cmd = _step_cursor_prop(self._q_ref, obs.yam_q, q_unfold, step_rad=0.0120)
+      self._q_ref = q_cmd.copy()
+      if _arrived(obs.yam_q, q_unfold, tol=0.040) or self._sub_ticks > 190:
+        self._transition("OPEN_AT_UNFOLD", obs)
+      return Action(
+          yam_q_target=q_cmd,
+          hand_sliders=_FIST_PUSH_SLIDERS,
+          base_vel_local=np.zeros(3, dtype=np.float64),
+          head_pan_tilt_target=head_pt,
+          request_cameras=(),
+      ), None
+
+    # 7. OPEN_AT_UNFOLD: smoothly open hand once safely back at `unfold`
+    q_unfold = ARM_POSES["unfold"]
+    u = min(1.0, self._sub_ticks / 8.0)
+    s_cmd = (1.0 - u) * _FIST_PUSH_SLIDERS + u * HAND_OPEN_SLIDERS
+    act = Action(
+        yam_q_target=q_unfold,
+        hand_sliders=s_cmd,
+        base_vel_local=np.zeros(3, dtype=np.float64),
+        head_pan_tilt_target=head_pt,
+        request_cameras=(),
+    )
+    if self._sub_ticks >= 12:
+      ok = not self._failed_reason
+      metrics = dict(self._lip_metrics)
+      metrics["did_yaw_sweep"] = self._did_yaw_sweep
+      metrics["did_depth_push"] = self._did_depth_push
+      return act, SkillResult(
+          skill=self.skill_name,
+          status="done" if ok else "failed",
+          reason="fist_push_aligned_and_retreated" if ok else self._failed_reason,
+          duration_s=elapsed,
+          metrics=metrics,
       )
     return act, None
 

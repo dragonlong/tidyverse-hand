@@ -36,6 +36,14 @@ from manipulation.policies.perception import (
     ObjectPerception,
     PerceivedState,
     _deproject_frame_to_base,
+    base_to_world_vec2,
+    base_to_world_xy,
+    base_to_world_yaw,
+    classify_shoe_plane_and_sole,
+    transform_perception_to_base,
+    world_to_base_vec2,
+    world_to_base_xy,
+    world_to_base_yaw,
 )
 
 
@@ -101,6 +109,22 @@ def _wrap_90_deg(d: float) -> float:
   """Wraps axial yaw delta into [-90, +90] deg (for 180-deg symmetric elongated axes)."""
   w = (d + 90.0) % 180.0 - 90.0
   return float(w)
+
+
+def _base_pose_moved(
+    b1: Optional[np.ndarray],
+    b2: Optional[np.ndarray],
+    pos_tol_m: float = 0.002,
+    yaw_tol_rad: float = math.radians(0.5),
+) -> bool:
+  """Returns True if mobile base pose changed beyond `(pos_tol_m, yaw_tol_rad)`."""
+  if b1 is None and b2 is None:
+    return False
+  a1 = np.zeros(3, dtype=np.float64) if b1 is None else np.asarray(b1, dtype=np.float64).reshape(3)
+  a2 = np.zeros(3, dtype=np.float64) if b2 is None else np.asarray(b2, dtype=np.float64).reshape(3)
+  dxy = float(np.linalg.norm(a2[:2] - a1[:2]))
+  dyaw = abs(_wrap_pi(float(a2[2] - a1[2])))
+  return (dxy > pos_tol_m) or (dyaw > yaw_tol_rad)
 
 
 def _ray_plane_intersect_batch(
@@ -254,6 +278,7 @@ def _cluster_xy_points(
 def _analyze_cluster_to_perception(
     pts: np.ndarray,
     rgb: np.ndarray,
+    base_pose_world: Optional[np.ndarray] = None,
 ) -> Optional[ObjectPerception]:
   """Runs our verified 3D PCA / cavity / waist / neck perception logic on a single segmented cluster."""
   if len(pts) < 30:
@@ -421,6 +446,11 @@ def _analyze_cluster_to_perception(
   # Physical-state classification + novel/arbitrary object geometric fallback
   state: PerceivedState
   neck_xy: Optional[np.ndarray] = None
+  side_sole_sign = 0
+  outsole_normal_xy: Optional[np.ndarray] = None
+  cavity_open_xy: Optional[np.ndarray] = None
+  side_chirality: Optional[Literal["on_side_left", "on_side_right"]] = None
+
   if height_m > 0.145 and major_len < 0.125:
     state = "upright_bottle"
     cap_mask = z_vals > (height_m - 0.032)
@@ -447,18 +477,31 @@ def _analyze_cluster_to_perception(
         v_neck = neck_sign * v_major
         major_yaw = math.atan2(float(v_neck[1]), float(v_neck[0]))
         neck_xy = (center_xy + 0.065 * v_neck).astype(np.float64)
-    elif best_cav_depth >= 0.030 and heel_sign != 0:
-      state = "upright_shoe"
-      v_toe = -float(heel_sign) * v_major
-      major_yaw = math.atan2(float(v_toe[1]), float(v_toe[0]))
     else:
-      if top_brightness > 195.0 or (height_m > 0.099 and top_z_std < 0.008):
-        state = "flipped_shoe"
+      shoe_cls = classify_shoe_plane_and_sole(
+          pts=pts,
+          rgb=rgb,
+          center_xy=center_xy,
+          v_major=v_major,
+          v_minor=v_minor,
+          major_len=major_len,
+          minor_len=minor_len,
+          height_m=height_m,
+          best_cav_depth=best_cav_depth,
+          heel_sign=heel_sign,
+      )
+      state = shoe_cls["state"]
+      if state == "upright_shoe":
+        v_toe = -float(heel_sign) * v_major
+        major_yaw = math.atan2(float(v_toe[1]), float(v_toe[0]))
       else:
-        state = "side_shoe"
-      cavity_xy = None
-      heel_xy = None
-      collar_walls = []
+        cavity_xy = None
+        heel_xy = None
+        collar_walls = []
+        side_sole_sign = int(shoe_cls["side_sole_sign"])
+        outsole_normal_xy = shoe_cls["outsole_normal_xy"]
+        cavity_open_xy = shoe_cls["cavity_open_xy"]
+        side_chirality = shoe_cls["side_chirality"]
   else:
     if height_m > 0.088:
       state = "upright_box"
@@ -467,17 +510,6 @@ def _analyze_cluster_to_perception(
         center_xy = 0.5 * (np.percentile(pts[top_mask, :2], 5, axis=0) + np.percentile(pts[top_mask, :2], 95, axis=0))
     else:
       state = "lying_box"
-
-  side_sole_sign = 0
-  if state == "side_shoe":
-    pos_t = (np.abs(s_coord) < 0.36 * major_len) & (t_coord > 0.12 * minor_len)
-    neg_t = (np.abs(s_coord) < 0.36 * major_len) & (t_coord < -0.12 * minor_len)
-    if np.sum(pos_t) >= 15 and np.sum(neg_t) >= 15:
-      n_p = int(np.sum(t_coord > 0.28 * minor_len))
-      n_n = int(np.sum(t_coord < -0.28 * minor_len))
-      z_p = float(np.percentile(z_vals[pos_t], 80))
-      z_n = float(np.percentile(z_vals[neg_t], 80))
-      side_sole_sign = 1 if (n_p / max(n_p + n_n, 1) + 2.0 * (z_p - z_n)) >= 0.5 else -1
 
   feat = np.array(
       [
@@ -514,6 +546,10 @@ def _analyze_cluster_to_perception(
       best_waist_width_m=float(best_waist_width),
       best_waist_z_m=float(best_waist_z),
       side_sole_sign=int(side_sole_sign),
+      outsole_normal_xy=outsole_normal_xy,
+      cavity_open_xy=cavity_open_xy,
+      side_chirality=side_chirality,
+      base_pose_world=(np.asarray(base_pose_world, dtype=np.float64).reshape(3).copy() if base_pose_world is not None else None),
       num_points=int(len(pts)),
       feature_vec=feat,
   )
@@ -603,18 +639,112 @@ def _cluster_semantic_score(
 
 @dataclass
 class ShelfPartnerTarget:
-  """Camera-only perceived partner shoe & open aligned slot on the multi-layer shoe rack."""
+  """Camera-only perceived partner shoe & open aligned slot on the multi-layer shoe rack.
 
-  partner_xy: np.ndarray        # (2,) detected partner shoe center XY in base_link
-  slot_xy: np.ndarray           # (2,) open aligned adjacent slot XY in base_link
+  Persists world-frame rack landmarks (`*_world`) alongside current `base_link` projections
+  so the shelf target stays exact across arbitrary mobile-base moves `[bx, by, byaw]`.
+  """
+
+  partner_xy: np.ndarray        # (2,) detected partner shoe center XY in current base_link
+  slot_xy: np.ndarray           # (2,) open aligned adjacent slot XY in current base_link
   shelf_z_m: float              # measured shelf plank top Z (m)
-  slot_yaw_rad: float           # desired parallel shoe orientation (heel->toe into shelf)
+  slot_yaw_rad: float           # desired parallel shoe orientation (heel->toe into shelf) in base_link
   partner_width_m: float
   partner_len_m: float
   num_points: int
   bay_clear_h_m: float = 0.32   # measured vertical headroom between target tier and upper shelf
-  shelf_front_y_m: float = 0.36 # measured front lip Y of target shelf tier
+  shelf_front_y_m: float = 0.36 # measured front lip Y in base_link (legacy sideways scalar)
   source_camera: str = "head_cam"
+  # General SE(2) rack-frame vectors in current base_link
+  front_pt_base: Optional[np.ndarray] = None        # (2,) point on Layer-2 front lip in base_link
+  shelf_normal_base: Optional[np.ndarray] = None    # (2,) unit vector pointing INTO shelf in base_link
+  shelf_tangent_base: Optional[np.ndarray] = None   # (2,) unit vector rightward along rail in base_link
+  # Persistent world-frame landmarks (invariant to mobile base moves!)
+  partner_xy_world: Optional[np.ndarray] = None
+  slot_xy_world: Optional[np.ndarray] = None
+  front_pt_world: Optional[np.ndarray] = None
+  shelf_normal_world: Optional[np.ndarray] = None
+  shelf_tangent_world: Optional[np.ndarray] = None
+  slot_yaw_world_rad: Optional[float] = None
+  base_pose_world: Optional[np.ndarray] = None      # (3,) [bx, by, byaw] this base_link projection matches
+
+  def world_geometry(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Returns `(front_pt_w, normal_w, tangent_w, partner_w, slot_w)` in world frame."""
+    bp = self.base_pose_world
+    partner_w = (
+        np.asarray(self.partner_xy_world, dtype=np.float64).reshape(2)
+        if self.partner_xy_world is not None
+        else base_to_world_xy(self.partner_xy, bp)
+    )
+    slot_w = (
+        np.asarray(self.slot_xy_world, dtype=np.float64).reshape(2)
+        if self.slot_xy_world is not None
+        else base_to_world_xy(self.slot_xy, bp)
+    )
+    if self.shelf_normal_world is not None:
+      n_w = np.asarray(self.shelf_normal_world, dtype=np.float64).reshape(2)
+    elif self.shelf_normal_base is not None:
+      n_w = base_to_world_vec2(self.shelf_normal_base, bp)
+    else:
+      yaw_w = base_to_world_yaw(self.slot_yaw_rad, bp)
+      n_w = np.array([math.cos(yaw_w), math.sin(yaw_w)], dtype=np.float64)
+    n_norm = float(np.linalg.norm(n_w))
+    n_w = (n_w / n_norm) if n_norm > 1e-6 else np.array([0.0, 1.0], dtype=np.float64)
+    if self.shelf_tangent_world is not None:
+      t_w = np.asarray(self.shelf_tangent_world, dtype=np.float64).reshape(2)
+      tn = float(np.linalg.norm(t_w))
+      t_w = (t_w / tn) if tn > 1e-6 else np.array([n_w[1], -n_w[0]], dtype=np.float64)
+    else:
+      t_w = np.array([n_w[1], -n_w[0]], dtype=np.float64)
+    if self.front_pt_world is not None:
+      f_w = np.asarray(self.front_pt_world, dtype=np.float64).reshape(2)
+    elif self.front_pt_base is not None:
+      f_w = base_to_world_xy(self.front_pt_base, bp)
+    else:
+      f_w = base_to_world_xy(np.array([float(self.slot_xy[0]), float(self.shelf_front_y_m)], dtype=np.float64), bp)
+    return f_w, n_w, t_w, partner_w, slot_w
+
+  def to_base_frame(self, base_pose_world: Optional[np.ndarray | list[float]]) -> "ShelfPartnerTarget":
+    """Projects persistent world-frame shelf landmarks into the given `base_pose_world` frame."""
+    f_w, n_w, t_w, partner_w, slot_w = self.world_geometry()
+    yaw_w = (
+        float(self.slot_yaw_world_rad)
+        if self.slot_yaw_world_rad is not None
+        else math.atan2(float(n_w[1]), float(n_w[0]))
+    )
+    bp_arr = (
+        np.asarray(base_pose_world, dtype=np.float64).reshape(3).copy()
+        if base_pose_world is not None
+        else None
+    )
+    partner_b = world_to_base_xy(partner_w, bp_arr)
+    slot_b = world_to_base_xy(slot_w, bp_arr)
+    front_b = world_to_base_xy(f_w, bp_arr)
+    n_b = world_to_base_vec2(n_w, bp_arr)
+    t_b = world_to_base_vec2(t_w, bp_arr)
+    yaw_b = world_to_base_yaw(yaw_w, bp_arr)
+    return ShelfPartnerTarget(
+        partner_xy=partner_b,
+        slot_xy=slot_b,
+        shelf_z_m=float(self.shelf_z_m),
+        slot_yaw_rad=float(yaw_b),
+        partner_width_m=float(self.partner_width_m),
+        partner_len_m=float(self.partner_len_m),
+        num_points=int(self.num_points),
+        bay_clear_h_m=float(self.bay_clear_h_m),
+        shelf_front_y_m=float(front_b[1]),
+        source_camera=str(self.source_camera),
+        front_pt_base=front_b,
+        shelf_normal_base=n_b,
+        shelf_tangent_base=t_b,
+        partner_xy_world=partner_w.copy(),
+        slot_xy_world=slot_w.copy(),
+        front_pt_world=f_w.copy(),
+        shelf_normal_world=n_w.copy(),
+        shelf_tangent_world=t_w.copy(),
+        slot_yaw_world_rad=float(yaw_w),
+        base_pose_world=bp_arr,
+    )
 
 
 @dataclass
@@ -625,6 +755,14 @@ class InHandShoePose:
   off_xy_from_grasp: np.ndarray # (2,) live (grasp_site_xy - shoe_centroid_xy) in base_link
   z_grasp_to_sole_m: float      # live vertical distance from grasp_site down to shoe sole
   num_points: int
+  droop_pitch_deg: float = 0.0  # measured 3D longitudinal droop pitch (+deg = toe/far end drooping down)
+  confidence: float = 1.0       # [0, 1] visibility confidence (reduced when forearm occludes shoe axis)
+
+
+# Collision-guarded centered `wrist_cam` horizontal peek pose for Layer-2 shelf-lip inspection
+# from straight-on docked `base_dock = (slot_x - 0.016, -0.22, +pi/2)`:
+# places `wrist_cam` at `[0.22, 0.017, 0.51] m` in `base_link`, pitched -22 deg under Tier 3 (0.54 m).
+Q_PEEK_SHELF_LIP = np.array([0.594, 0.622, 0.450, -0.202, 0.457, 0.222], dtype=np.float64)
 
 
 class PerceptionAgent:
@@ -967,6 +1105,8 @@ class PerceptionAgent:
       exclude_self_hand: bool = False,
       prior_center_xy: Optional[np.ndarray] = None,
       prefer_close_wrist: bool = False,
+      roi_x: tuple[float, float] = (0.40, 0.88),
+      roi_y: tuple[float, float] = (-0.29, 0.29),
   ) -> tuple[Optional[ObjectPerception], GateSituation]:
     """Multi-cam RGB+Depth fusion supporting clutter selection, transparent PET dropout, and novel objects."""
     instr = task_instruction or obs.task_instruction
@@ -975,14 +1115,15 @@ class PerceptionAgent:
 
     if "wrist_cam" in obs.cameras and obs.cameras["wrist_cam"].depth_m is not None:
       min_d = 0.08 if prefer_close_wrist else 0.22
-      pts_w, rgb_w = _deproject_frame_to_base(obs.cameras["wrist_cam"], stride=2, min_depth_m=min_d, max_depth_m=1.20)
+      pts_w, rgb_w = _deproject_frame_to_base(obs.cameras["wrist_cam"], stride=2, min_depth_m=min_d, max_depth_m=1.45)
       if len(pts_w) > 0:
         m = (
             (pts_w[:, 2] > 0.015)
             & (pts_w[:, 2] < 0.245)
-            & (pts_w[:, 0] > 0.40)
-            & (pts_w[:, 0] < 0.88)
-            & (np.abs(pts_w[:, 1]) < 0.29)
+            & (pts_w[:, 0] > float(roi_x[0]))
+            & (pts_w[:, 0] < float(roi_x[1]))
+            & (pts_w[:, 1] > float(roi_y[0]))
+            & (pts_w[:, 1] < float(roi_y[1]))
         )
         pw, rw = pts_w[m], rgb_w[m]
         if exclude_self_hand and len(pw) > 0:
@@ -1001,9 +1142,10 @@ class PerceptionAgent:
         m = (
             (pts_h[:, 2] > 0.020)
             & (pts_h[:, 2] < 0.245)
-            & (pts_h[:, 0] > 0.40)
-            & (pts_h[:, 0] < 0.88)
-            & (np.abs(pts_h[:, 1]) < 0.29)
+            & (pts_h[:, 0] > float(roi_x[0]))
+            & (pts_h[:, 0] < float(roi_x[1]))
+            & (pts_h[:, 1] > float(roi_y[0]))
+            & (pts_h[:, 1] < float(roi_y[1]))
         )
         ph, rh = pts_h[m], rgb_h[m]
         if exclude_self_hand and len(ph) > 0:
@@ -1030,7 +1172,7 @@ class PerceptionAgent:
       cand_percs: list[tuple[float, ObjectPerception, np.ndarray]] = []
       cluster_summaries: list[dict[str, Any]] = []
       for idx_c, (c_pts, c_rgb) in enumerate(clusters[:5]):
-        cp = _analyze_cluster_to_perception(c_pts, c_rgb)
+        cp = _analyze_cluster_to_perception(c_pts, c_rgb, base_pose_world=obs.base_pose_world)
         if cp is None:
           continue
         sc = _cluster_semantic_score(cp, c_rgb, instr)
@@ -1086,6 +1228,8 @@ class PerceptionAgent:
             rgb_perc.neck_xy = perc.neck_xy
             rgb_perc.major_yaw_rad = perc.major_yaw_rad
         perc = rgb_perc
+        if obs.base_pose_world is not None:
+          perc.base_pose_world = obs.base_pose_world.copy()
         rgb_fallback_used = True
         clutter_count = max(clutter_count, 1)
 
@@ -1268,10 +1412,16 @@ class PerceptionAgent:
   ) -> tuple[Optional[ObjectPerception], GateSituation]:
     """Gate 2 analyzer: detects BOTH initial far-scan calibration bias AND mid-approach object shifts."""
     # Signal 0: Fixed-viewpoint G1->G2 differential shift in head_cam (cancels 100% of perspective bias
-    # for mid-approach shifts while arm was in transit!)
+    # for mid-approach shifts while arm was in transit!). MUST be skipped if mobile base moved since
+    # `g1_ref_obs`, because `p_h1` and `p_h2` would be in different `base_link` frames & viewpoints!
     diff_dxy: Optional[np.ndarray] = None
     diff_dyaw: float = 0.0
-    if g1_ref_obs is not None and "head_cam" in g1_ref_obs.cameras and "head_cam" in obs.cameras:
+    if (
+        g1_ref_obs is not None
+        and "head_cam" in g1_ref_obs.cameras
+        and "head_cam" in obs.cameras
+        and not _base_pose_moved(g1_ref_obs.base_pose_world, obs.base_pose_world)
+    ):
       p_h1, _ = self.perceive_scene(
           Observation(
               timestamp_s=g1_ref_obs.timestamp_s,
@@ -1483,30 +1633,47 @@ class PerceptionAgent:
     )
     lifted_tactile = not tactile_empty
 
-    # 2. Visual verification using base_cam (low front view: super sensitive to floor gap!) + head_cam
+    # 2. Visual verification:
+    #    (a) Symmetric arm-masked `base_cam` (low front view + shadow-immune normalized chromaticity diff!)
+    #    (b) 3D-symmetric arm+hand-masked pixel-aligned `head_cam` ΔZ(u, v) (eliminates reappearing-collar
+    #        artifact and forearm leakage on empty-hand lifts!).
     rgb_shift_px = 0.0
     z_shift_mm = 0.0
     floor_cleared_ratio = 0.0
+    chroma_diff = 0.0
+    lum_hi_diff = 0.0
+    base_has_color = False
+    head_up8 = 0.0
+    head_a10 = 0.0
+    base_visual_checked = False
+    head_visual_checked = False
     visual_checked = False
     lifted_visual = True  # default True unless cameras clearly show object still sitting on floor
 
     if "base_cam" in before_obs.cameras and "base_cam" in after_obs.cameras:
       cf0 = before_obs.cameras["base_cam"]
       cf1 = after_obs.cameras["base_cam"]
-      # Project target floor base point (target_xy, z=0.02) into base_cam to get local ROI
-      u0, v0, z0 = _project_points_to_uv(cf0, np.array([[target_xy[0], target_xy[1], 0.025]]))
+      # Project target floor base point (target_xy, z=0.025) in current base_link frame into base_cam
+      u0, v0, z0 = _project_points_to_uv(cf0, np.array([[float(target_xy[0]), float(target_xy[1]), 0.025]]))
       if z0[0] > 0.15:
         uc, vc = int(round(u0[0])), int(round(v0[0]))
         h, w = cf0.rgb.shape[:2]
         x1, x2 = max(0, uc - 95), min(w, uc + 95)
         y1, y2 = max(0, vc - 110), min(h, vc + 35)
         if x2 - x1 > 30 and y2 - y1 > 30:
-          fg0 = _foreground_rgb_mask(cf0.rgb, cf0)[y1:y2, x1:x2]
-          fg1 = _foreground_rgb_mask(cf1.rgb, cf1)[y1:y2, x1:x2]
+          # Mask self arm/hand pixels symmetrically across BOTH frames so lifting an EMPTY hand
+          # never fakes rgb_shift_px, floor_cleared_ratio, or chromaticity motion!
+          ones = np.ones((h, w), dtype=bool)
+          keep_both = (
+              self._mask_self_arm_pixels(ones, cf0, before_obs)
+              & self._mask_self_arm_pixels(ones, cf1, after_obs)
+          )[y1:y2, x1:x2]
+          fg0 = _foreground_rgb_mask(cf0.rgb, cf0)[y1:y2, x1:x2] & keep_both
+          fg1 = _foreground_rgb_mask(cf1.rgb, cf1)[y1:y2, x1:x2] & keep_both
           ys0, _ = np.nonzero(fg0)
           ys1, _ = np.nonzero(fg1)
-          if len(ys0) >= 25 and len(ys1) >= 25:
-            visual_checked = True
+          if len(ys0) >= 20 and len(ys1) >= 20:
+            base_visual_checked = True
             # Bottom-most 90th percentile pixel row rises UP (smaller v!) when object leaves floor
             bot0 = float(np.percentile(ys0, 90))
             bot1 = float(np.percentile(ys1, 90))
@@ -1517,47 +1684,152 @@ class PerceptionAgent:
             n_strip1 = int(np.sum(fg1[strip_y:, :]))
             if n_strip0 >= 15:
               floor_cleared_ratio = float(max(0, n_strip0 - n_strip1)) / float(n_strip0)
+            # Shadow-immune normalized RGB chromaticity diff over arm-free foreground union:
+            # cleanly catches genuine toe-tip-pivot lifts (>= 0.06) while staying ~0.00-0.01 on
+            # untouched floor shoes even when the empty arm's drop shadow shifts!
+            rgb0 = cf0.rgb[y1:y2, x1:x2].astype(np.float32)
+            rgb1 = cf1.rgb[y1:y2, x1:x2].astype(np.float32)
+            u_fg = fg0 | fg1
+            if int(np.sum(u_fg)) >= 25:
+              s0 = np.maximum(rgb0.sum(axis=2, keepdims=True), 15.0)
+              s1 = np.maximum(rgb1.sum(axis=2, keepdims=True), 15.0)
+              chroma_diff = float(np.mean(np.max(np.abs(rgb1 / s1 - rgb0 / s0), axis=2)[u_fg] > 0.045))
+              sat0 = rgb0.max(axis=2) - rgb0.min(axis=2)
+              base_has_color = bool(float(np.mean(sat0[u_fg] > 18.0)) >= 0.25)
+              g0 = rgb0.mean(axis=2)
+              g1 = rgb1.mean(axis=2)
+              lum_hi_diff = float(np.mean(np.abs(g1[u_fg] - g0[u_fg]) > 55.0))
 
     if "head_cam" in before_obs.cameras and "head_cam" in after_obs.cameras:
       ch0 = before_obs.cameras["head_cam"]
       ch1 = after_obs.cameras["head_cam"]
       if ch0.depth_m is not None and ch1.depth_m is not None:
-        p0, r0 = _deproject_frame_to_base(ch0, stride=2, min_depth_m=0.45, max_depth_m=2.5)
-        p1, r1 = _deproject_frame_to_base(ch1, stride=2, min_depth_m=0.45, max_depth_m=2.5)
-        # Exclude robot's own wrist/hand/fingers (generous 88 mm radius) so lifting an EMPTY hand never fakes a positive z_shift!
-        p0, r0 = self._filter_self_hand_points(p0, r0, before_obs, radius_m=0.088)
-        p1, r1 = self._filter_self_hand_points(p1, r1, after_obs, radius_m=0.088)
-        if len(p0) > 15 and len(p1) > 15:
-          m0 = (np.linalg.norm(p0[:, :2] - target_xy, axis=1) < 0.14) & (p0[:, 2] > 0.015) & (p0[:, 2] < 0.25)
-          m1 = (np.linalg.norm(p1[:, :2] - target_xy, axis=1) < 0.14) & (p1[:, 2] > 0.015) & (p1[:, 2] < 0.32)
-          if np.sum(m0) >= 15 and np.sum(m1) >= 15:
-            z_shift_mm = float((np.percentile(p1[m1, 2], 75) - np.percentile(p0[m0, 2], 75)) * 1000.0)
-          elif np.sum(m0) >= 15 and np.sum(m1) < 10:
-            # Only assume lifted off floor if base_cam does NOT clearly see object sitting flat on floor!
-            if (not visual_checked) or (rgb_shift_px >= 4.0) or (floor_cleared_ratio >= 0.12):
-              z_shift_mm = 35.0
+        base_static = not _base_pose_moved(before_obs.base_pose_world, after_obs.base_pose_world, pos_tol_m=0.015, yaw_tol_rad=0.025)
+        if base_static and ch0.depth_m.shape == ch1.depth_m.shape:
+          # Pixel-aligned 3D-masked ΔZ(u, v) on pixels visible & arm-free in BOTH frames:
+          # 100% immune to shadows, reappearing-collar artifacts, and forearm leakage!
+          hh, ww = ch0.depth_m.shape
+          stride = 2
+          us = np.arange(0, ww, stride, dtype=np.float64)
+          vs = np.arange(0, hh, stride, dtype=np.float64)
+          uu, vv = np.meshgrid(us, vs)
+          d0s = ch0.depth_m[::stride, ::stride].astype(np.float64)
+          d1s = ch1.depth_m[::stride, ::stride].astype(np.float64)
+
+          def _deproj_grid(cf: CameraFrame, ds: np.ndarray):
+            fx, fy = float(cf.K[0, 0]), float(cf.K[1, 1])
+            cx, cy = float(cf.K[0, 2]), float(cf.K[1, 2])
+            valid = np.isfinite(ds) & (ds > 0.45) & (ds < 2.50)
+            xc = (uu - cx) * ds / fx
+            yc = (vv - cy) * ds / fy
+            zc = ds
+            R = cf.T_base_cam[:3, :3]
+            t = cf.T_base_cam[:3, 3]
+            xb = R[0, 0] * xc + R[0, 1] * yc + R[0, 2] * zc + t[0]
+            yb = R[1, 0] * xc + R[1, 1] * yc + R[1, 2] * zc + t[1]
+            zb = R[2, 0] * xc + R[2, 1] * yc + R[2, 2] * zc + t[2]
+            return xb, yb, zb, valid
+
+          x0, y0, z0_g, v0_g = _deproj_grid(ch0, d0s)
+          x1, y1, z1_g, v1_g = _deproj_grid(ch1, d1s)
+          tx, ty = float(target_xy[0]), float(target_xy[1])
+          near = v0_g & v1_g & ((np.hypot(x0 - tx, y0 - ty) < 0.20) | (np.hypot(x1 - tx, y1 - ty) < 0.20))
+          ys_n, xs_n = np.nonzero(near)
+          if len(ys_n) >= 20:
+            pts0 = np.stack([x0[ys_n, xs_n], y0[ys_n, xs_n], z0_g[ys_n, xs_n]], axis=1)
+            pts1 = np.stack([x1[ys_n, xs_n], y1[ys_n, xs_n], z1_g[ys_n, xs_n]], axis=1)
+            idx_n = np.arange(len(ys_n))
+
+            def _keep_3d(pts_arr: np.ndarray, obs_ref: Observation) -> np.ndarray:
+              _, ki = self._filter_self_hand_points(
+                  pts_arr, idx_n[:, None], obs_ref, radius_m=0.075, include_arm_segments=True
+              )
+              km = np.zeros(len(pts_arr), dtype=bool)
+              if len(ki) > 0:
+                km[ki[:, 0]] = True
+              return km
+
+            clean = (
+                _keep_3d(pts0, before_obs)
+                & _keep_3d(pts0, after_obs)
+                & _keep_3d(pts1, before_obs)
+                & _keep_3d(pts1, after_obs)
+            )
+            obj0 = clean & (pts0[:, 2] > 0.015) & (pts0[:, 2] < 0.24) & (np.hypot(pts0[:, 0] - tx, pts0[:, 1] - ty) < 0.18)
+            obj1 = clean & (pts1[:, 2] > 0.015) & (pts1[:, 2] < 0.24) & (np.hypot(pts1[:, 0] - tx, pts1[:, 1] - ty) < 0.18)
+            roi = obj0 | obj1
+            if int(np.sum(roi)) >= 15:
+              dz_raw = (pts1[roi, 2] - pts0[roi, 2]) * 1000.0
+              # Reject extreme >120 mm single-pixel arm-edge occluder jumps during a +5 cm micro-lift
+              dz_valid = dz_raw[np.abs(dz_raw) <= 120.0]
+              if len(dz_valid) >= 15:
+                head_visual_checked = True
+                z_shift_mm = float(np.percentile(dz_valid, 85))
+                head_up8 = float(np.mean(dz_valid > 8.0))
+                head_a10 = float(np.mean(np.abs(dz_valid) > 10.0))
+        else:
+          # Fallback when shapes differ or base shifted: symmetric arm+hand-masked point cloud Z shift
+          p0, r0 = _deproject_frame_to_base(ch0, stride=2, min_depth_m=0.45, max_depth_m=2.5)
+          p1, r1 = _deproject_frame_to_base(ch1, stride=2, min_depth_m=0.45, max_depth_m=2.5)
+          p0, r0 = self._filter_self_hand_points(p0, r0, before_obs, radius_m=0.088, include_arm_segments=True)
+          p0, r0 = self._filter_self_hand_points(p0, r0, after_obs, radius_m=0.088, include_arm_segments=True)
+          p1, r1 = self._filter_self_hand_points(p1, r1, before_obs, radius_m=0.088, include_arm_segments=True)
+          p1, r1 = self._filter_self_hand_points(p1, r1, after_obs, radius_m=0.088, include_arm_segments=True)
+          if len(p0) > 15 and len(p1) > 15:
+            m0 = (np.linalg.norm(p0[:, :2] - target_xy, axis=1) < 0.15) & (p0[:, 2] > 0.015) & (p0[:, 2] < 0.24)
+            m1 = (np.linalg.norm(p1[:, :2] - target_xy, axis=1) < 0.15) & (p1[:, 2] > 0.015) & (p1[:, 2] < 0.28)
+            if np.sum(m0) >= 15 and np.sum(m1) >= 15:
+              head_visual_checked = True
+              z_shift_mm = float((np.percentile(p1[m1, 2], 75) - np.percentile(p0[m0, 2], 75)) * 1000.0)
+              head_up8 = 0.30 if z_shift_mm >= 13.0 else 0.05
+
+    visual_checked = bool(base_visual_checked or head_visual_checked)
+    base_moved = bool(
+        base_visual_checked
+        and ((rgb_shift_px >= 6.0) or (floor_cleared_ratio >= 0.20) or (chroma_diff >= 0.04))
+    )
+    base_dead_still = bool(
+        base_visual_checked
+        and (rgb_shift_px < 4.5)
+        and (floor_cleared_ratio < 0.12)
+        and (chroma_diff < 0.025)
+    )
+    head_moved = bool(
+        head_visual_checked
+        and ((z_shift_mm >= 13.0 and head_up8 >= 0.20) or (head_a10 >= 0.45 and z_shift_mm >= 10.0))
+    )
+    head_dead_still = bool(head_visual_checked and (z_shift_mm < 11.0) and (head_up8 < 0.18))
 
     if visual_checked:
-      # Object lifted visually if bottom edge rose >= 8 px OR >= 28% floor footprint cleared
-      # OR head_cam depth Z rose >= 18 mm (only when base_cam is not dead-flat on the floor!)
-      base_dead_flat = (rgb_shift_px < 3.0) and (floor_cleared_ratio < 0.05)
-      lifted_visual = (
-          (rgb_shift_px >= 8.0)
-          or (floor_cleared_ratio >= 0.28)
-          or (z_shift_mm >= 18.0 and not base_dead_flat)
-      )
+      lifted_visual = bool(base_moved or head_moved)
 
     # Combined decision:
     # - Clearly failed if tactile says empty/dropped (high curl AND low net load < 140 mA, or very low load < 55 mA)
-    # - Clearly failed if ALL 4 fingers snapped shut into an empty fist (empty_fingers >= 4) while base_cam
-    #   sees the object sitting flat on the floor (rgb_shift_px < 4 px, floor_cleared < 12%), regardless of
-    #   noisy head_cam z_shift or fake 600-1100 mA palm-stop self-stall current!
-    # - Round 3 Honest G4 Corroboration: require deterministic lift corroboration alongside VLM lifted=True
-    #   (`floor_cleared >= 0.14` or `z_shift_mm <= -25` [hand-sphere floor clearance] + `Δmax_net_ma >= +200 mA`
-    #   vs G3 end, OR strong `lifted_visual and lifted_tactile` with retained load `>= 200 mA` and `Δ > -300 mA`),
-    #   eliminating false passes like round2_shoe_01 AND open-hand drop spikes like ar_r3_t1 attempt 1!
-    base_cam_flat = visual_checked and (rgb_shift_px < 4.5) and (floor_cleared_ratio < 0.14)
-    visual_strong_fail = base_cam_flat and (z_shift_mm < 20.0) and (z_shift_mm > -25.0)
+    # - Clearly failed if cameras verify the floor object stayed dead-still during the micro-lift
+    #   (`visual_strong_fail`), REGARDLESS of high empty-fist self-contact currents (900-1700 mA when
+    #   fingers stall against the curled thumb with `empty_fingers = 0..1`!).
+    #   When `base_cam` directly sees a colored foreground object 100% frozen on the floor
+    #   (`chroma_diff < 0.022`, `floor_cleared < 0.08`, `rgb_shift_px < 3.5`), do not let overhead
+    #   wrist-edge bleed in `head_cam` override it!
+    base_ultra_still = bool(
+        base_visual_checked
+        and base_has_color
+        and (rgb_shift_px < 3.5)
+        and (floor_cleared_ratio < 0.08)
+        and (chroma_diff < 0.022)
+    )
+    if base_ultra_still:
+      visual_strong_fail = True
+    elif base_visual_checked and head_visual_checked:
+      visual_strong_fail = bool(base_dead_still and (not head_moved))
+    elif base_visual_checked:
+      visual_strong_fail = bool(base_dead_still and (base_has_color or lum_hi_diff < 0.10))
+    elif head_visual_checked:
+      visual_strong_fail = bool(head_dead_still)
+    else:
+      visual_strong_fail = False
+
+    base_cam_flat = base_dead_still
     empty_fist_on_floor = (
         (empty_fingers >= 4 and (base_cam_flat or not lifted_visual))
         or (empty_fingers >= 3 and visual_strong_fail and not is_neck)
@@ -1570,19 +1842,25 @@ class PerceptionAgent:
             and (delta_max_net_ma >= 200.0)
         )
     )
-    lifted_ok = lifted_tactile and not (visual_strong_fail and max_net_ma < 110.0) and not empty_fist_on_floor
+    lifted_ok = lifted_tactile and (not visual_strong_fail) and (not empty_fist_on_floor)
+    if self._vlm is not None and visual_checked and not det_corrob:
+      # When cameras clearly see no lift corroboration, fail fast in <50 ms instead of freezing
+      # the 20 Hz admittance loop for 15+ s on a VLM call that cannot flip `lifted_ok` to True!
+      lifted_ok = False
 
-    # Optional Gemini / Subagent visual tie-breaker ONLY on genuinely borderline/suspected-slip cases!
-    # When tactile load AND deterministic lift corroboration are unmistakable, proceed IMMEDIATELY
-    # (zero 20s mid-air VLM freeze while holding a 300 g shoe!).
+    # Optional Gemini / Subagent visual tie-breaker ONLY on genuinely ambiguous cases where VLM can
+    # actually change the outcome! Never freeze the 20 Hz admittance loop for 15+ s when `visual_checked
+    # and not det_corrob` (since VLM cannot override a flat-on-floor uncorroborated reading -> ar_r4_t2 latch!).
     strong_tactile_hold = lifted_ok and det_corrob and (max_net_ma >= 450.0) and (empty_fingers <= 1)
+    vlm_can_pass = (not visual_checked) or det_corrob
     vlm_called = False
     vlm_raw_lift: Optional[bool] = None
     if (
         self._vlm is not None
         and hasattr(self._vlm, "verify_lift_visually")
         and not strong_tactile_hold
-        and ((lifted_tactile != lifted_visual) or empty_fingers >= 2 or not lifted_ok or not det_corrob)
+        and vlm_can_pass
+        and ((lifted_tactile != lifted_visual) or empty_fingers >= 2 or not lifted_ok)
         and "base_cam" in before_obs.cameras
         and "base_cam" in after_obs.cameras
     ):
@@ -1646,7 +1924,10 @@ class PerceptionAgent:
             "empty_fingers": int(empty_fingers),
             "rgb_up_px": round(rgb_shift_px, 1),
             "floor_cleared": round(floor_cleared_ratio, 2),
+            "chroma_diff": round(chroma_diff, 3),
             "z_shift_mm": round(z_shift_mm, 1),
+            "head_up8": round(head_up8, 2),
+            "head_a10": round(head_a10, 2),
             "vlm_lift": vlm_raw_lift if vlm_called else None,
         },
         note="test_lift_verified" if lifted_ok else "slip_or_empty_detected",
@@ -1747,11 +2028,15 @@ class PerceptionAgent:
       held_shoe_len_m: float = 0.28,
       shelf_roi_x: tuple[float, float] = (0.14, 0.78),
       shelf_roi_y: tuple[float, float] = (0.33, 0.66),
+      prior_shelf: Optional[ShelfPartnerTarget] = None,
   ) -> tuple[Optional[ShelfPartnerTarget], GateSituation]:
     """Eye-in-hand `wrist_cam` horizontal Layer-2 bay scan for real multi-tier racks where Tier 3 occludes `head_cam`.
 
-    Measures Layer-2 deck Z, Tier-3 rod Z (bay headroom), front-lip Y, and the unobstructed
-    partner shoe + open adjacent slot directly from calibrated D435 RGB-D (ZERO oracle info!).
+    Works identically at `[0, 0, 0]` AND after arbitrary mobile-base moves (`obs.base_pose_world`):
+    transforms points into world frame, fits the Layer-2 front-rail line for exact `shelf_normal_world`
+    & `rack_yaw`, measures Layer-2 deck Z, Tier-3 bay headroom, and partner shoe + open slot strictly
+    in rack-local `(u_along_rail, v_into_shelf, z)` (ZERO oracle info!), and returns a world-persisted
+    `ShelfPartnerTarget` projected into the current `base_link`.
     """
     if "wrist_cam" not in obs.cameras or obs.cameras["wrist_cam"].depth_m is None:
       return None, GateSituation(
@@ -1761,48 +2046,90 @@ class PerceptionAgent:
       )
 
     cf_w = obs.cameras["wrist_cam"]
-    pts, rgb = _deproject_frame_to_base(cf_w, stride=2, min_depth_m=0.10, max_depth_m=1.40)
-    if len(pts) < 60:
+    pts_b, rgb = _deproject_frame_to_base(cf_w, stride=2, min_depth_m=0.10, max_depth_m=1.50)
+    if len(pts_b) < 60:
       return None, GateSituation(gate="G1_shelf_peek", status="missing", note="empty_wrist_cloud")
 
-    pts, rgb = self._filter_self_hand_points(pts, rgb, obs, radius_m=0.075)
-    in_xy = (
-        (pts[:, 0] >= shelf_roi_x[0])
-        & (pts[:, 0] <= shelf_roi_x[1])
-        & (pts[:, 1] >= shelf_roi_y[0])
-        & (pts[:, 1] <= shelf_roi_y[1])
-    )
+    pts_b, rgb = self._filter_self_hand_points(pts_b, rgb, obs, radius_m=0.075)
+    bp = obs.base_pose_world
+    pts_w = base_to_world_xy(pts_b, bp)
+    cam_w = base_to_world_xy(cf_w.T_base_cam[:2, 3], bp)
+
+    # Seed rack-local search frame in world coordinates (from prior_shelf if re-peeking after base move,
+    # or from nominal shelf_roi in world frame at t=0).
+    if prior_shelf is not None:
+      f_seed, n_seed, t_seed, _, _ = prior_shelf.world_geometry()
+      u_half = 0.36
+      v_lo_s, v_hi_s = -0.05, 0.28
+      tier_z_ref = float(prior_shelf.shelf_z_m)
+    else:
+      n_seed = np.array([0.0, 1.0], dtype=np.float64)
+      t_seed = np.array([1.0, 0.0], dtype=np.float64)
+      f_seed = np.array([0.5 * (shelf_roi_x[0] + shelf_roi_x[1]), float(shelf_roi_y[0]) + 0.045], dtype=np.float64)
+      u_half = max(0.32, 0.5 * (shelf_roi_x[1] - shelf_roi_x[0]))
+      v_lo_s = float(shelf_roi_y[0]) - float(f_seed[1])
+      v_hi_s = float(shelf_roi_y[1]) - float(f_seed[1])
+      tier_z_ref = float(tier_z_nominal)
+
+    rel0 = pts_w[:, :2] - f_seed[None, :]
+    u0 = rel0 @ t_seed
+    v0 = rel0 @ n_seed
+    in_xy = (np.abs(u0) <= u_half) & (v0 >= v_lo_s) & (v0 <= v_hi_s)
     if int(np.sum(in_xy)) < 40:
       return None, GateSituation(gate="G1_shelf_peek", status="missing", note="no_shelf_in_wrist_fov")
 
-    # 1. Measure actual Layer-2 deck Z and front-rod Y directly from D435 depth!
-    t2_rod_m = in_xy & (pts[:, 2] >= tier_z_nominal - 0.025) & (pts[:, 2] <= tier_z_nominal + 0.014)
+    # 1. Measure Layer-2 deck Z and fit front-rail line directly from D435 depth!
+    t2_rod_m = in_xy & (pts_w[:, 2] >= tier_z_ref - 0.025) & (pts_w[:, 2] <= tier_z_ref + 0.014)
     if int(np.sum(t2_rod_m)) >= 30:
-      shelf_z = float(np.percentile(pts[t2_rod_m, 2], 55))
-      shelf_front_y = float(np.percentile(pts[t2_rod_m, 1], 8))
+      shelf_z = float(np.percentile(pts_w[t2_rod_m, 2], 55))
+      t2_u = u0[t2_rod_m]
+      t2_v = v0[t2_rod_m]
+      t2_xy = pts_w[t2_rod_m, :2]
+      bins = np.linspace(float(np.percentile(t2_u, 5)), float(np.percentile(t2_u, 95)), 14)
+      front_edge: list[np.ndarray] = []
+      for k in range(len(bins) - 1):
+        bm = (t2_u >= bins[k]) & (t2_u < bins[k + 1])
+        if int(np.sum(bm)) >= 4:
+          idx_min = np.argsort(t2_v[bm])[: max(2, int(np.sum(bm)) // 6)]
+          front_edge.append(np.median(t2_xy[bm][idx_min], axis=0))
+      if len(front_edge) >= 5:
+        fe = np.asarray(front_edge, dtype=np.float64)
+        fe_mean = np.mean(fe, axis=0)
+        fe_c = fe - fe_mean
+        _, ev = np.linalg.eigh((fe_c.T @ fe_c) / len(fe_c))
+        t_fit = ev[:, 1]
+        n_fit = np.array([-t_fit[1], t_fit[0]], dtype=np.float64)
+        if float(np.dot(n_fit, fe_mean - cam_w)) < 0.0:
+          n_fit = -n_fit
+        t_fit = np.array([n_fit[1], -n_fit[0]], dtype=np.float64)
+        front_pt_w = fe_mean + float(np.dot(f_seed - fe_mean, t_fit)) * t_fit
+      else:
+        v_front_p8 = float(np.percentile(t2_v, 8))
+        n_fit, t_fit = n_seed.copy(), t_seed.copy()
+        front_pt_w = f_seed + v_front_p8 * n_fit
     else:
-      shelf_z = float(tier_z_nominal)
-      shelf_front_y = 0.375
+      shelf_z = float(tier_z_ref)
+      n_fit, t_fit, front_pt_w = n_seed.copy(), t_seed.copy(), f_seed.copy()
+
+    # Re-express cloud in fitted rack-local frame `(u_r along rail, v_r into shelf)`
+    rel = pts_w[:, :2] - front_pt_w[None, :]
+    u_r = rel @ t_fit
+    v_r = rel @ n_fit
+    in_bay = (np.abs(u_r) <= 0.35) & (v_r >= -0.035) & (v_r <= 0.275)
 
     # 2. Measure Tier-3 overhead rod Z -> exact bay headroom (e.g. ~0.170 m on real 4-tier rack!)
-    t3_m = in_xy & (pts[:, 2] >= shelf_z + 0.145) & (pts[:, 2] <= shelf_z + 0.240)
+    t3_m = in_bay & (pts_w[:, 2] >= shelf_z + 0.145) & (pts_w[:, 2] <= shelf_z + 0.240)
     if int(np.sum(t3_m)) >= 25:
-      tier3_z = float(np.percentile(pts[t3_m, 2], 25))
+      tier3_z = float(np.percentile(pts_w[t3_m, 2], 25))
       bay_clear_h = float(np.clip(tier3_z - shelf_z - 0.008, 0.14, 0.35))
     else:
-      bay_clear_h = 0.170
+      bay_clear_h = float(prior_shelf.bay_clear_h_m) if prior_shelf is not None else 0.170
 
-    # 3. Segment partner shoe sitting ON Layer 2 strictly inside the vertical bay [shelf_z + 18 mm, shelf_z + bay - 18 mm]
+    # 3. Segment partner shoe sitting ON Layer 2 strictly inside vertical bay & clear of side posts (|u_r| <= 0.34)
     z_lo = shelf_z + 0.018
     z_hi = min(shelf_z + 0.135, shelf_z + bay_clear_h - 0.018)
-    shoe_m = (
-        in_xy
-        & (pts[:, 2] >= z_lo)
-        & (pts[:, 2] <= z_hi)
-        & (pts[:, 1] >= shelf_front_y - 0.035)
-        & (pts[:, 1] <= shelf_front_y + 0.270)
-    )
-    s_pts = pts[shoe_m]
+    shoe_m = in_bay & (np.abs(u_r) <= 0.34) & (pts_w[:, 2] >= z_lo) & (pts_w[:, 2] <= z_hi)
+    s_pts = pts_w[shoe_m]
     s_rgb = rgb[shoe_m]
     clusters = _cluster_xy_points(s_pts, s_rgb, cell_m=0.024, min_pts=40)
     if not clusters:
@@ -1822,12 +2149,13 @@ class PerceptionAgent:
         h_im, w_im = rgb_up.shape[:2]
         p_cands = []
         for idx_p, (cp_pts, _) in enumerate(clusters[:4]):
-          c_xyz = np.median(cp_pts, axis=0)
-          u_p, v_p, z_p = _project_points_to_uv(cf_w, np.array([[float(c_xyz[0]), float(c_xyz[1]), float(c_xyz[2])]]))
+          c_xyz_w = np.median(cp_pts, axis=0)
+          c_xyz_b = world_to_base_xy(c_xyz_w, bp)
+          u_p, v_p, z_p = _project_points_to_uv(cf_w, np.array([[float(c_xyz_b[0]), float(c_xyz_b[1]), float(c_xyz_b[2])]]))
           uv_up = [round(float(w_im - 1 - u_p[0]), 1), round(float(h_im - 1 - v_p[0]), 1)] if z_p[0] > 0.08 else None
           p_cands.append({
               "id": idx_p,
-              "xy": [round(float(c_xyz[0]), 3), round(float(c_xyz[1]), 3)],
+              "xy": [round(float(c_xyz_w[0]), 3), round(float(c_xyz_w[1]), 3)],
               "n_pts": int(len(cp_pts)),
               "uv": uv_up,
           })
@@ -1839,63 +2167,82 @@ class PerceptionAgent:
         pass
 
     p_pts, _ = clusters[chosen_idx]
-    px_lo = float(np.percentile(p_pts[:, 0], 5))
-    px_hi = float(np.percentile(p_pts[:, 0], 95))
-    p_wid = float(np.clip(px_hi - px_lo, 0.075, 0.130))
-    partner_x = 0.5 * (px_lo + px_hi)
+    pu = (p_pts[:, :2] - front_pt_w[None, :]) @ t_fit
+    pv = (p_pts[:, :2] - front_pt_w[None, :]) @ n_fit
+    pu_lo = float(np.percentile(pu, 5))
+    pu_hi = float(np.percentile(pu, 95))
+    p_wid = float(np.clip(pu_hi - pu_lo, 0.075, 0.130))
+    u_partner = 0.5 * (pu_lo + pu_hi)
     # Front-facing camera observes the rear heel face cleanly; center lies at exact shelf deck midpoint!
-    y_front_face = float(np.percentile(p_pts[:, 1], 10))
-    shelf_mid_y = float(np.clip(shelf_front_y + 0.125, 0.46, 0.54))
-    est_center_y = y_front_face + 0.5 * float(held_shoe_len_m)
-    partner_y = float(np.clip(0.55 * shelf_mid_y + 0.45 * est_center_y, shelf_front_y + 0.095, shelf_front_y + 0.155))
-    partner_xy = np.array([partner_x, partner_y], dtype=np.float64)
-    # Shoes sit toe-in (+Y) perpendicular to the front shelf rail
-    partner_yaw = 0.5 * math.pi
+    v_front_face = float(np.percentile(pv, 10))
+    v_partner = float(np.clip(0.55 * 0.125 + 0.45 * (v_front_face + 0.5 * float(held_shoe_len_m)), 0.095, 0.155))
+    partner_xy_w = (front_pt_w + u_partner * t_fit + v_partner * n_fit).astype(np.float64)
+    # Shoes sit toe-in (+n_fit) perpendicular to the front shelf rail
+    partner_yaw_w = math.atan2(float(n_fit[1]), float(n_fit[0]))
 
     spacing = float(np.clip(p_wid + 0.042, 0.138, 0.162))
-    cand_slots = [
-        np.array([partner_x + spacing, partner_y], dtype=np.float64),
-        np.array([partner_x - spacing, partner_y], dtype=np.float64),
-    ]
+    cand_u = [u_partner + spacing, u_partner - spacing]
     if preferred_side == "left":
-      cand_slots.reverse()
-    best_slot = cand_slots[0]
-    for sl in cand_slots:
-      if 0.22 <= sl[0] <= 0.62:
-        occ = int(np.sum(np.abs(s_pts[:, 0] - sl[0]) < 0.055))
+      cand_u.reverse()
+    s_u_all = (s_pts[:, :2] - front_pt_w[None, :]) @ t_fit
+    best_u = cand_u[0]
+    for cu in cand_u:
+      if abs(cu) <= 0.30:
+        occ = int(np.sum(np.abs(s_u_all - cu) < 0.055))
         if occ < 15:
-          best_slot = sl
+          best_u = cu
           break
+    slot_xy_w = (front_pt_w + best_u * t_fit + v_partner * n_fit).astype(np.float64)
+    # Anchor front_pt_w directly in front of the chosen slot along the fitted front rail
+    front_slot_w = (front_pt_w + best_u * t_fit).astype(np.float64)
+
+    # Project into current base_link while persisting exact world landmarks
+    partner_xy_b = world_to_base_xy(partner_xy_w, bp)
+    slot_xy_b = world_to_base_xy(slot_xy_w, bp)
+    front_pt_b = world_to_base_xy(front_slot_w, bp)
+    n_b = world_to_base_vec2(n_fit, bp)
+    t_b = world_to_base_vec2(t_fit, bp)
+    partner_yaw_b = world_to_base_yaw(partner_yaw_w, bp)
 
     target = ShelfPartnerTarget(
-        partner_xy=partner_xy,
-        slot_xy=best_slot,
+        partner_xy=partner_xy_b,
+        slot_xy=slot_xy_b,
         shelf_z_m=shelf_z,
-        slot_yaw_rad=partner_yaw,
+        slot_yaw_rad=partner_yaw_b,
         partner_width_m=p_wid,
         partner_len_m=float(held_shoe_len_m),
         num_points=len(p_pts),
         bay_clear_h_m=bay_clear_h,
-        shelf_front_y_m=shelf_front_y,
+        shelf_front_y_m=float(front_pt_b[1]),
         source_camera="wrist_cam",
+        front_pt_base=front_pt_b,
+        shelf_normal_base=n_b,
+        shelf_tangent_base=t_b,
+        partner_xy_world=partner_xy_w,
+        slot_xy_world=slot_xy_w,
+        front_pt_world=front_slot_w,
+        shelf_normal_world=n_fit.astype(np.float64),
+        shelf_tangent_world=t_fit.astype(np.float64),
+        slot_yaw_world_rad=float(partner_yaw_w),
+        base_pose_world=(bp.copy() if bp is not None else None),
     )
     snap = self._save_annotated_snapshot(
         obs,
         gate="G1_shelf_peek",
         text_lines=[
-            f"G1 wrist shelf_peek: p_xy=({partner_xy[0]:.3f},{partner_xy[1]:.3f}) w={p_wid*100:.1f}cm",
-            f"slot=({best_slot[0]:.3f},{best_slot[1]:.3f}) z={shelf_z:.3f} bay_h={bay_clear_h*100:.1f}cm",
+            f"G1 wrist shelf_peek: p_xy=({partner_xy_b[0]:.3f},{partner_xy_b[1]:.3f}) w={p_wid*100:.1f}cm",
+            f"slot=({slot_xy_b[0]:.3f},{slot_xy_b[1]:.3f}) z={shelf_z:.3f} bay_h={bay_clear_h*100:.1f}cm",
         ],
-        target_xyz=np.array([best_slot[0], best_slot[1], shelf_z + 0.04]),
+        target_xyz=np.array([slot_xy_b[0], slot_xy_b[1], shelf_z + 0.04]),
     )
     sit = GateSituation(
         gate="G1_shelf_peek",
         status="ok",
         target_label="shelf_partner_slot",
         perceived_state="upright_shoe",
-        center_xyz_m=[round(float(best_slot[0]), 4), round(float(best_slot[1]), 4), round(float(shelf_z), 4)],
+        center_xyz_m=[round(float(slot_xy_b[0]), 4), round(float(slot_xy_b[1]), 4), round(float(shelf_z), 4)],
         dims_m=[round(float(held_shoe_len_m), 3), round(p_wid, 3), round(bay_clear_h, 3)],
-        yaw_deg=round(math.degrees(partner_yaw), 1),
+        yaw_deg=round(math.degrees(partner_yaw_b), 1),
         note="wrist_bay_partner_slot_found",
         snapshot_path=snap,
     )
@@ -2012,6 +2359,10 @@ class PerceptionAgent:
           best_slot = sl
           break
 
+    bp = obs.base_pose_world
+    front_b = np.array([float(best_slot[0]), 0.36], dtype=np.float64)
+    n_b = np.array([math.cos(partner_yaw), math.sin(partner_yaw)], dtype=np.float64)
+    t_b = np.array([n_b[1], -n_b[0]], dtype=np.float64)
     target = ShelfPartnerTarget(
         partner_xy=partner_xy,
         slot_xy=best_slot,
@@ -2020,6 +2371,16 @@ class PerceptionAgent:
         partner_width_m=float(p_wid),
         partner_len_m=float(p_len),
         num_points=len(p_pts),
+        front_pt_base=front_b,
+        shelf_normal_base=n_b,
+        shelf_tangent_base=t_b,
+        partner_xy_world=base_to_world_xy(partner_xy, bp),
+        slot_xy_world=base_to_world_xy(best_slot, bp),
+        front_pt_world=base_to_world_xy(front_b, bp),
+        shelf_normal_world=base_to_world_vec2(n_b, bp),
+        shelf_tangent_world=base_to_world_vec2(t_b, bp),
+        slot_yaw_world_rad=base_to_world_yaw(partner_yaw, bp),
+        base_pose_world=(bp.copy() if bp is not None else None),
     )
     snap = self._save_annotated_snapshot(
         obs,
@@ -2043,15 +2404,210 @@ class PerceptionAgent:
     )
     return target, sit
 
+  def localize_placed_shoe_on_shelf_lip(
+      self,
+      obs: Observation,
+      shelf_target: ShelfPartnerTarget,
+      *,
+      camera: str = "wrist_cam",
+      fuse_cameras: bool = True,
+  ) -> Optional[dict[str, Any]]:
+    """Camera-only RGB-D localizer for a newly placed shoe on Layer 2's front lip (ZERO oracle!).
+
+    Fuses `wrist_cam` (under-Tier-3 side/depth view) + `head_cam` (unoccluded top-down front view)
+    whenever both are present in `obs.cameras`, excludes the known partner shoe region, rack side posts,
+    and Layer 2/3 decks in rack-local world coordinates, voxelizes at 8 mm XY, and fits a 0.5-deg
+    minimum-area enclosing rectangle (avoiding L-shape PCA bias and 100-110 deg heel-collar occlusion!).
+    """
+    cam_order: list[str] = [camera]
+    if fuse_cameras:
+      for fb in ("head_cam", "wrist_cam"):
+        if fb not in cam_order:
+          cam_order.append(fb)
+    else:
+      # Single-camera mode with fallback only if primary camera missing
+      if camera not in obs.cameras or obs.cameras[camera].depth_m is None:
+        cam_order = ["wrist_cam", "head_cam"]
+
+    bp = obs.base_pose_world
+    pts_w_list: list[np.ndarray] = []
+    rgb_list: list[np.ndarray] = []
+    used_cams: list[str] = []
+    for cname in cam_order:
+      if cname not in obs.cameras or obs.cameras[cname].depth_m is None:
+        continue
+      cf = obs.cameras[cname]
+      min_d = 0.10 if cname == "wrist_cam" else 0.35
+      max_d = 1.60 if cname == "wrist_cam" else 2.50
+      pb, rb = _deproject_frame_to_base(cf, stride=1, min_depth_m=min_d, max_depth_m=max_d)
+      if len(pb) < 20:
+        continue
+      pb, rb = self._filter_self_hand_points(pb, rb, obs, radius_m=0.075, include_arm_segments=True)
+      if len(pb) < 15:
+        continue
+      pts_w_list.append(base_to_world_xy(pb, bp))
+      rgb_list.append(rb)
+      used_cams.append(cname)
+      if not fuse_cameras:
+        break
+
+    if not pts_w_list:
+      return None
+
+    pts_w = np.vstack(pts_w_list)
+    rgb_b = np.vstack(rgb_list)
+    front_pt_w, n_w, t_w, partner_w, slot_w = shelf_target.world_geometry()
+    tier2_z = float(shelf_target.shelf_z_m)
+    bay_h = float(shelf_target.bay_clear_h_m)
+
+    # Express all points in rack-local coordinates centered at rack midpoint along front rail
+    rack_mid_u_pt = front_pt_w + float(np.dot(0.5 * (partner_w + slot_w) - front_pt_w, t_w)) * t_w
+    rel = pts_w[:, :2] - front_pt_w[None, :]
+    u = rel @ t_w
+    v = rel @ n_w
+    z = pts_w[:, 2]
+
+    partner_u = float(np.dot(partner_w - front_pt_w, t_w))
+    slot_u = float(np.dot(slot_w - front_pt_w, t_w))
+    u_mid = 0.5 * (partner_u + slot_u)
+    # Keep strictly on the open-slot side of the midpoint & exclude known partner region and rack side posts
+    # (partner half-width is ~56 mm; using 62 mm excludes partner cleanly without clipping an angled +110 deg toe!)
+    if slot_u >= partner_u:
+      u_slot_side = (u >= u_mid - 0.015) & (u <= slot_u + 0.175)
+    else:
+      u_slot_side = (u <= u_mid + 0.015) & (u >= slot_u - 0.175)
+    u_rack_post_ok = np.abs((pts_w[:, :2] - rack_mid_u_pt[None, :]) @ t_w) <= 0.345
+    not_partner = (np.abs(u - partner_u) >= 0.062) & (
+        np.linalg.norm(pts_w[:, :2] - partner_w[None, :], axis=1) >= 0.072
+    )
+
+    z_lo = tier2_z + 0.012
+    z_hi = min(tier2_z + 0.135, tier2_z + bay_h - 0.015)
+    lip_mask = (
+        (z >= z_lo)
+        & (z <= z_hi)
+        & (v >= -0.10)
+        & (v <= 0.24)
+        & u_slot_side
+        & u_rack_post_ok
+        & not_partner
+    )
+    cand_pts = pts_w[lip_mask]
+    cand_rgb = rgb_b[lip_mask]
+    if len(cand_pts) < 25:
+      return None
+
+    clusters = _cluster_xy_points(cand_pts, cand_rgb, cell_m=0.022, min_pts=25)
+    if not clusters:
+      return None
+
+    # Select main placed-shoe cluster closest to the open slot (weighted by size to ignore small dust)
+    best_cl = None
+    best_sc = -1e9
+    for c_pts, _ in clusters[:4]:
+      c_xy = np.median(c_pts[:, :2], axis=0)
+      dist_slot = float(np.linalg.norm(c_xy - slot_w))
+      if dist_slot > 0.26:
+        continue
+      sc = float(min(len(c_pts), 600)) - 900.0 * dist_slot
+      if sc > best_sc:
+        best_sc = sc
+        best_cl = c_pts
+    if best_cl is None:
+      best_cl = clusters[0][0]
+
+    # Tight spatial outlier rejection around cluster median
+    med_xy = np.median(best_cl[:, :2], axis=0)
+    keep = np.linalg.norm(best_cl[:, :2] - med_xy[None, :], axis=1) < 0.19
+    s_pts = best_cl[keep]
+    if len(s_pts) < 25:
+      return None
+
+    # Uniform 8 mm XY voxelization cancels 1/d^2 perspective density bias (near heel vs far toe!)
+    gx = np.floor(s_pts[:, 0] / 0.008).astype(np.int64)
+    gy = np.floor(s_pts[:, 1] / 0.008).astype(np.int64)
+    vkeys = gx * 1000000 + gy
+    _, uniq_idx = np.unique(vkeys, return_index=True)
+    xy = s_pts[uniq_idx, :2] if len(uniq_idx) >= 20 else s_pts[:, :2]
+
+    # Minimum-area enclosing rectangle (0.5-deg vectorized sweep, 2..98 pct outlier-trimmed):
+    # Locks cleanly onto flat longitudinal sidewalls & perpendicular heel/toe edges, eliminating
+    # the 10-18 deg L-shape PCA bias from partial one-sided views!
+    thetas = np.linspace(0.0, math.pi, 360, endpoint=False)
+    ct = np.cos(thetas)
+    st = np.sin(thetas)
+    p1 = ct[:, None] * xy[None, :, 0] + st[:, None] * xy[None, :, 1]
+    p2 = -st[:, None] * xy[None, :, 0] + ct[:, None] * xy[None, :, 1]
+    s1 = np.percentile(p1, 98, axis=1) - np.percentile(p1, 2, axis=1)
+    s2 = np.percentile(p2, 98, axis=1) - np.percentile(p2, 2, axis=1)
+    best_i = int(np.argmin(s1 * s2))
+    th_best = float(thetas[best_i])
+    e1 = np.array([math.cos(th_best), math.sin(th_best)], dtype=np.float64)
+    e2 = np.array([-math.sin(th_best), math.cos(th_best)], dtype=np.float64)
+    v_major = e1 if float(s1[best_i]) >= float(s2[best_i]) else e2
+    if float(np.dot(v_major, n_w)) < 0.0:
+      v_major = -v_major
+    v_minor = np.array([-v_major[1], v_major[0]], dtype=np.float64)
+
+    proj_maj = xy @ v_major
+    proj_min = xy @ v_minor
+    maj_lo, maj_hi = float(np.percentile(proj_maj, 2)), float(np.percentile(proj_maj, 98))
+    min_lo, min_hi = float(np.percentile(proj_min, 2)), float(np.percentile(proj_min, 98))
+    length_m = float(maj_hi - maj_lo)
+    width_m = float(min_hi - min_lo)
+    nom_len = float(np.clip(shelf_target.partner_len_m, 0.265, 0.300))
+
+    # Guard against heavily foreshortened front-face-only single-camera view (length < 13.5 cm & near-square):
+    if length_m < 0.135 and length_m < 1.35 * max(width_m, 1e-4):
+      v_major = n_w.copy()
+      v_minor = np.array([-v_major[1], v_major[0]], dtype=np.float64)
+      proj_maj = xy @ v_major
+      proj_min = xy @ v_minor
+      v_front = float(np.percentile(proj_maj, 5))
+      min_mid = 0.5 * (float(np.percentile(proj_min, 5)) + float(np.percentile(proj_min, 95)))
+      heel_xy_w = (v_front * v_major + min_mid * v_minor).astype(np.float64)
+      center_xy_w = (heel_xy_w + 0.5 * nom_len * v_major).astype(np.float64)
+      toe_xy_w = (heel_xy_w + nom_len * v_major).astype(np.float64)
+      yaw_w = math.atan2(float(v_major[1]), float(v_major[0]))
+    else:
+      min_mid = 0.5 * (min_lo + min_hi)
+      if length_m < 0.90 * nom_len:
+        # Visible rear heel face is unoccluded; reconstruct full center/toe along v_major when far toe clips under Tier 3!
+        heel_xy_w = (maj_lo * v_major + min_mid * v_minor).astype(np.float64)
+        center_xy_w = (heel_xy_w + 0.5 * nom_len * v_major).astype(np.float64)
+        toe_xy_w = (heel_xy_w + nom_len * v_major).astype(np.float64)
+      else:
+        maj_mid = 0.5 * (maj_lo + maj_hi)
+        center_xy_w = (maj_mid * v_major + min_mid * v_minor).astype(np.float64)
+        heel_xy_w = (center_xy_w - 0.5 * length_m * v_major).astype(np.float64)
+        toe_xy_w = (center_xy_w + 0.5 * length_m * v_major).astype(np.float64)
+      yaw_w = math.atan2(float(v_major[1]), float(v_major[0]))
+
+    v_center = float(np.dot(center_xy_w - front_pt_w, n_w))
+    on_shelf = bool(len(s_pts) >= 40 and (-0.06 <= v_center <= 0.28) and (width_m >= 0.055 or length_m >= 0.11))
+    return {
+        "center_xy_world": center_xy_w,
+        "yaw_world_rad": float(yaw_w),
+        "length_m": float(length_m),
+        "width_m": float(width_m),
+        "heel_xy_world": heel_xy_w,
+        "toe_xy_world": toe_xy_w,
+        "on_shelf": on_shelf,
+        "n_pts": int(len(s_pts)),
+        "used_cams": used_cams,
+    }
+
   def estimate_in_hand_shoe_pose(
       self,
       obs: Observation,
       pred_shoe_yaw_rad: float,
+      shelf_target: Optional[ShelfPartnerTarget] = None,
   ) -> Optional[InHandShoePose]:
     """Zero-oracle camera-only live pose estimation of the grasped shoe while held at `q_lift`.
 
-    Eliminates open-loop rigid-grasp drift when compliant 5-finger grasps twist 15-35 deg in-hand
-    during lift, and measures true sole height below `hand_grasp_site` for dead-flat shelf placement!
+    Uses `stride=1` `head_cam` strictly below the palm/wrist bar (`z < g_pos.z - 0.012`),
+    excludes the shelf in general SE(2) half-space coordinates when `shelf_target` is provided,
+    and estimates live yaw twist, 3D droop pitch, sole height, and forearm-visibility confidence!
     """
     if "head_cam" not in obs.cameras or obs.cameras["head_cam"].depth_m is None:
       return None
@@ -2063,28 +2619,40 @@ class PerceptionAgent:
       return None
     g_pos = self._fk_data.site_xpos[self._grasp_site_id].copy()
 
-    pts, rgb = _deproject_frame_to_base(obs.cameras["head_cam"], stride=2, min_depth_m=0.35, max_depth_m=2.20)
+    pts, rgb = _deproject_frame_to_base(obs.cameras["head_cam"], stride=1, min_depth_m=0.35, max_depth_m=2.20)
     if len(pts) < 40:
       return None
 
-    # Crop tightly around elevated grasp_site, well above floor (z > 0.08 m) & clear of shelf (y < 0.34 m)
+    # Exclude shelf region using general world->base half-space when shelf_target is available
+    if shelf_target is not None:
+      st_b = shelf_target.to_base_frame(obs.base_pose_world)
+      assert st_b.front_pt_base is not None and st_b.shelf_normal_base is not None
+      clear_of_shelf = ((pts[:, :2] - st_b.front_pt_base[None, :]) @ st_b.shelf_normal_base) < -0.02
+    elif obs.base_pose_world is None:
+      clear_of_shelf = pts[:, 1] < 0.34
+    else:
+      clear_of_shelf = np.ones(len(pts), dtype=bool)
+
+    # Crop tightly around elevated grasp_site, strictly BELOW palm/wrist D435 bar (`z < g_pos[2] - 0.012`)
+    # so wrist adapter, dorsal palm, and knuckles NEVER bias PCA!
     near_g = (
-        (np.linalg.norm(pts[:, :2] - g_pos[:2][None, :], axis=1) < 0.21)
-        & (pts[:, 2] > max(0.08, float(g_pos[2]) - 0.16))
-        & (pts[:, 2] < float(g_pos[2]) + 0.14)
-        & (pts[:, 1] < 0.34)
+        (np.linalg.norm(pts[:, :2] - g_pos[:2][None, :], axis=1) < 0.22)
+        & (pts[:, 2] > max(0.08, float(g_pos[2]) - 0.165))
+        & (pts[:, 2] < float(g_pos[2]) - 0.012)
+        & clear_of_shelf
     )
     pts, rgb = pts[near_g], rgb[near_g]
-    if len(pts) < 35:
+    if len(pts) < 40:
       return None
 
     # Exclude all robot arm links + wrist + fingers so ONLY the grasped shoe cloud remains!
-    pts, rgb = self._filter_self_hand_points(pts, rgb, obs, radius_m=0.046, include_arm_segments=True)
-    if len(pts) < 35:
+    pts, rgb = self._filter_self_hand_points(pts, rgb, obs, radius_m=0.048, include_arm_segments=True)
+    if len(pts) < 40:
       return None
 
-    # Keep main shoe cluster closest to grasp_site
-    clusters = _cluster_xy_points(pts, rgb, cell_m=0.022, min_pts=25)
+    # Bridge the ~8-9 cm hand-exclusion gap across the grasped midsection so toe + heel halves stay
+    # unified as a single held-shoe cluster (never chopped in half by fine 22 mm clustering!).
+    clusters = _cluster_xy_points(pts, rgb, cell_m=0.095, min_pts=30)
     if not clusters:
       return None
     s_pts = clusters[0][0]
@@ -2093,8 +2661,7 @@ class PerceptionAgent:
     xy_c = xy - xy_mean
     cov = (xy_c.T @ xy_c) / max(len(xy), 1)
     eigvals, eigvecs = np.linalg.eigh(cov)
-    # Require clear elongated shoe silhouette (aspect ratio >= 1.50 -> eigenvalue ratio >= 2.25)
-    # so partially occluded oblique views from lower/shallower real head_cam never hallucinate yaw!
+    # Require clear elongated shoe silhouette (eigenvalue ratio >= 2.25)
     if eigvals[1] < 2.25 * max(eigvals[0], 1e-6):
       return None
     v_major = eigvecs[:, 1]
@@ -2115,6 +2682,27 @@ class PerceptionAgent:
     twist_delta = _wrap_pi(shoe_yaw - pred_shoe_yaw_rad)
     shoe_yaw = _wrap_pi(pred_shoe_yaw_rad + float(np.clip(twist_delta, -math.radians(32.0), math.radians(32.0))))
 
+    # Measure 3D longitudinal droop pitch (+deg = toe/far end along shoe_yaw drooping downward)
+    u_dir = np.array([math.cos(shoe_yaw), math.sin(shoe_yaw)], dtype=np.float64)
+    s_along = xy_c @ u_dir
+    A_drp = np.column_stack([s_along, np.ones_like(s_along)])
+    slope_z = float(np.linalg.lstsq(A_drp, s_pts[:, 2], rcond=None)[0][0])
+    droop_pitch_deg = float(math.degrees(math.atan(-slope_z)))
+
+    # Compute forearm-occlusion confidence: when forearm runs directly parallel above the shoe axis,
+    # head_cam's midline is occluded; when oblique/perpendicular (> 25 deg) or dense (>= 800 pts), high confidence!
+    confidence = 1.0
+    if len(self._arm_chain_ids) >= 2:
+      p_elbow = self._fk_data.xpos[self._arm_chain_ids[1]][:2]
+      p_wrist = self._fk_data.xpos[self._arm_chain_ids[-1]][:2]
+      v_arm = p_wrist - p_elbow
+      an = float(np.linalg.norm(v_arm))
+      if an > 0.05:
+        arm_yaw = math.atan2(float(v_arm[1]), float(v_arm[0]))
+        ang_arm = abs(_wrap_90_deg(math.degrees(pred_shoe_yaw_rad - arm_yaw)))
+        if ang_arm < 25.0 and len(s_pts) < 850:
+          confidence = float(np.clip(0.35 + 0.65 * (ang_arm / 25.0), 0.35, 0.90))
+
     # Measure true sole height below grasp_site (5th percentile Z of visible shoe points - half sole allowance)
     z_low = float(np.percentile(s_pts[:, 2], 5))
     z_grasp_to_sole = float(np.clip(float(g_pos[2]) - z_low + 0.015, 0.055, 0.145))
@@ -2124,4 +2712,6 @@ class PerceptionAgent:
         off_xy_from_grasp=(g_pos[:2] - shoe_xy).astype(np.float64),
         z_grasp_to_sole_m=z_grasp_to_sole,
         num_points=len(s_pts),
+        droop_pitch_deg=droop_pitch_deg,
+        confidence=confidence,
     )

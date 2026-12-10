@@ -1461,10 +1461,12 @@ class PerceptionAgent:
       strategy_name: str = "",
   ) -> tuple[bool, GateSituation]:
     """Gate 4 verifier: fuses tactile load retention + `base_cam`/`head_cam` visual lift check."""
-    # 1. Tactile verification (exact empty_v2 spring subtraction + empty-fist detection)
+    # 1. Tactile verification (exact empty_v2/v03 spring subtraction + calibrated 222 deg empty-fist detection)
+    # Note: V0.3 Aero Hand empty closed fingers reach 229-245 deg (`config/aero_hand_calib.json`), whereas
+    # compressing a soft sneaker collar reaches 196-218 deg under 600-1500 mA net load!
     net_ma = self._empty_model.net_contact_ma(after_obs.hand_currents_ma, after_obs.hand_actuations_deg)
     f_acts = after_obs.hand_actuations_deg[3:7]
-    empty_fingers = int(np.sum(f_acts > 196.0))
+    empty_fingers = int(np.sum((f_acts > 222.0) | ((f_acts > 205.0) & (net_ma[3:7] < 160.0))))
     max_net_ma = float(np.max(net_ma[2:]))
     is_neck = strategy_name == "lying_bottle_neck_wrap"
     is_tic = strategy_name.startswith("thumb_in_cav")
@@ -1547,11 +1549,15 @@ class PerceptionAgent:
     )
     lifted_ok = lifted_tactile and not (visual_strong_fail and max_net_ma < 110.0) and not empty_fist_on_floor
 
-    # Optional Gemini / Subagent visual tie-breaker on borderline or empty-fist cases
+    # Optional Gemini / Subagent visual tie-breaker ONLY on genuinely borderline/suspected-slip cases!
+    # When tactile load is unmistakable (`lifted_ok and max_net_ma >= 450 mA and empty_fingers <= 1`),
+    # proceed IMMEDIATELY (zero 20s mid-air VLM freeze while holding a 300 g shoe!).
+    strong_tactile_hold = lifted_ok and (max_net_ma >= 450.0) and (empty_fingers <= 1)
     if (
         self._vlm is not None
         and hasattr(self._vlm, "verify_lift_visually")
-        and ((lifted_tactile != lifted_visual) or empty_fingers >= 3 or not lifted_ok)
+        and not strong_tactile_hold
+        and ((lifted_tactile != lifted_visual) or empty_fingers >= 2 or not lifted_ok)
         and "base_cam" in before_obs.cameras
         and "base_cam" in after_obs.cameras
     ):

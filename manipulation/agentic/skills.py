@@ -514,6 +514,7 @@ class DescendContactWatchSkill(AtomicSkill):
     self._bump_streak = 0
     self._peak_bump_ma = 0.0
     self._base_net_ma: Optional[np.ndarray] = None
+    self._settled_ticks = 0
 
   def step(self, obs: Observation) -> tuple[Action, Optional[SkillResult]]:
     elapsed = self._elapsed(obs)
@@ -555,11 +556,18 @@ class DescendContactWatchSkill(AtomicSkill):
         head_pan_tilt_target=self.head_target_pt,
         request_cameras=(),
     )
-    if _arrived(obs.yam_q, self.q_grasp, tol=0.024) or elapsed >= self.timeout_s:
+    # Require BOTH tight joint arrival AND <= 7 mm residual height (`dz_rem`) for 2 settled ticks
+    # so fingers NEVER begin closing 13+ mm too early above the shoe collar!
+    seated = _arrived(obs.yam_q, self.q_grasp, tol=0.016) and (dz_rem <= 0.007)
+    if seated:
+      self._settled_ticks += 1
+    else:
+      self._settled_ticks = 0
+    if self._settled_ticks >= 2 or elapsed >= self.timeout_s:
       return act, SkillResult(
           skill=self.skill_name,
           status="done",
-          reason="descended_clean" if _arrived(obs.yam_q, self.q_grasp, tol=0.024) else "descend_timeout_settled",
+          reason="descended_clean" if self._settled_ticks >= 2 else "descend_timeout_settled",
           duration_s=elapsed,
           metrics={"peak_bump_ma": round(self._peak_bump_ma, 1), "dz_rem_mm": round(dz_rem * 1000.0, 1)},
       )
@@ -620,7 +628,7 @@ class AdmittanceCloseSkill(AtomicSkill):
       net_ma = self.planner._empty_model.net_contact_ma(obs.hand_currents_ma, obs.hand_actuations_deg)
       self.planner._ref_ma = net_ma.copy()
       f_acts = obs.hand_actuations_deg[3:7]
-      empty_f = int(np.sum(f_acts > 196.0))
+      empty_f = int(np.sum((f_acts > 222.0) | ((f_acts > 205.0) & (net_ma[3:7] < 160.0))))
       return act, SkillResult(
           skill=self.skill_name,
           status="done",
@@ -823,7 +831,7 @@ class LiftHoldPlaceSkill(AtomicSkill):
             gate="G5_hold",
             text_lines=[
                 f"G5 HOLD t={self._hold_elapsed:.2f}/{self.hold_s:.2f}s | fk_z={fk_z_cm:.1f}cm | peak_ma={peak_ma:.0f}mA",
-                f"strat={self.strategy_name} | empty_f={int(np.sum(obs.hand_actuations_deg[3:7] > 196.0))}",
+                f"strat={self.strategy_name} | empty_f={int(np.sum(obs.hand_actuations_deg[3:7] > 222.0))}",
             ],
         )
         if sp:

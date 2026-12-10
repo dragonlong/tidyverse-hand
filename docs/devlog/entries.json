@@ -1,5 +1,5 @@
 {
-  "project": "Dragonbot V0.2 / V0.3 \u2014 TidyVerse",
+  "project": "Dragonbot V0.2 / V0.3 — TidyVerse",
   "last_updated": "2026-12-10",
   "robot_host": "dragonx@dragonx-MINI-S.local",
   "ros_domain_id": 15,
@@ -50,7 +50,7 @@
       "title": "Task 1: Closed-Loop Mobile Base Drift & Caster Magnet Offsets (Vive 3D)",
       "status": "done",
       "date": "2026-12-05",
-      "notes": "Verified 2x wireless Vive base fusion (0.26 mm baseline err @ 102.9 Hz), real 550x510x375 mm Kinova dimensions, and calibrated ENCODER_MAGNET_OFFSETS=[1706,-1027,1848,1437]/4096: -0.37 deg/m settled straight drift (26x reduction), +0.88% linear scale, -0.17% angular scale across \u00b1180/+360 deg, +0.42 deg holonomic loop closure."
+      "notes": "Verified 2x wireless Vive base fusion (0.26 mm baseline err @ 102.9 Hz), real 550x510x375 mm Kinova dimensions, and calibrated ENCODER_MAGNET_OFFSETS=[1706,-1027,1848,1437]/4096: -0.37 deg/m settled straight drift (26x reduction), +0.88% linear scale, -0.17% angular scale across ±180/+360 deg, +0.42 deg holonomic loop closure."
     },
     {
       "id": "task2",
@@ -82,7 +82,7 @@
       "title": "Task 4A: Close-to-Real Grasp Benchmark & Contact-Rich Sim2Real Policy (75% Bare-1500 / 74.3% 2x2)",
       "status": "done",
       "date": "2026-12-07",
-      "notes": "Implemented unified Sim/Real API (manipulation/api.py, real_env.py, sim_env.py), close-to-real dragonbot_grasp_bench (100/100 state perception + 20/20 neck detection), and contact-rich ResidualGraspPolicy (proportional current-admittance + anti-windup, 5-digit diagonal bottle cage, chirality-selective floating-neck form closure, right-hand negative-diagonal far-edge chirality, 10.5 KB multi-regime Ridge-RBF residual): jumped 400-ep held-out 2x2 matrix from 32.3% (169 latches) -> 74.3% (1 latch) \u2014 bare_1500 0%->75% (10/10 on 520g upright bottle, 0 collisions!), silicone_1500 6%->72% (0 latches, 0 collisions), bare_2300 42%->76% (10/10 on 520g upright), silicone_2300 74% (95% lift)."
+      "notes": "Implemented unified Sim/Real API (manipulation/api.py, real_env.py, sim_env.py), close-to-real dragonbot_grasp_bench (100/100 state perception + 20/20 neck detection), and contact-rich ResidualGraspPolicy (proportional current-admittance + anti-windup, 5-digit diagonal bottle cage, chirality-selective floating-neck form closure, right-hand negative-diagonal far-edge chirality, 10.5 KB multi-regime Ridge-RBF residual): jumped 400-ep held-out 2x2 matrix from 32.3% (169 latches) -> 74.3% (1 latch) — bare_1500 0%->75% (10/10 on 520g upright bottle, 0 collisions!), silicone_1500 6%->72% (0 latches, 0 collisions), bare_2300 42%->76% (10/10 on 520g upright), silicone_2300 74% (95% lift)."
     },
     {
       "id": "task4b_cad_shoes",
@@ -147,6 +147,14 @@
       "status": "done",
       "date": "2026-12-10",
       "notes": "Completed Agentic Round 1 (10 live Base-OFF trials on DragonBot V0.3, --policy agentic --vlm subagent flash, --max-vel 0.16, bare PLA fingertips, 0 collisions; supersedes V0.2 Open-Loop Round 1). Fixed 5 real-hardware gaps: RealDragonbotEnv relative monotonic clock + V0.3 empty curves + parallel cam fetch pacing + 3-sample inrush median filter + honest allow_torque_limit=False; yam_safe_controller V0.3 robot_xml + 8.0 mm floor margin + bounded i_trim (5.6x tighter tracking: 0.041->0.0073 rad, dz 12.1->3.9 mm); thumb_in_cav_front +30 deg full 5-finger wrap scoring + l_off=-0.064 + 54-tick settle. Trial 5 lifted forefoot 6-8 cm & triggered live Gate-4 recovery; Trial 9 achieved 1.7 mm align & live g4_lift_retries=1; Trial 10 achieved q_err=0.009 rad (0.5 deg), descended_clean, full 5-finger contact (empty_fingers=0 at close & lift, deep collar entry), 0 latches (28-31 C). Next (Agentic Round 2): fit silicone fingertip pads + Robot-PC aero_hand_open rebuild."
+    },
+    {
+      "id": "task10_v03_agentic_round2_pickup",
+      "phase": "DragonBot V0.3",
+      "title": "Agentic Round 2 (V0.3): First Full Physical Autonomous Shoe Pick-Up, 3.5 s Hold & Place-Back",
+      "status": "done",
+      "date": "2026-12-10",
+      "notes": "Synced & rebuilt Robot PC (robot_arms, aero_hand_open, dragonbot_teleop), fixed net-contact brisk closing + real_2300 firm admittance (1850/1980/2100 mA), seated descent gate (q_err<0.016 & dz_rem<=7 mm), velocity-scaled TestLiftCheckSkill (>=3.5 cm FK Z gain), 45 s real Gate-4 retry + clean SAFE_PARK failure, calibrated 222 deg empty-finger threshold, and real 3.5 s G5 hold + G5_hold/G5_placed snapshots. Trial 03 (round2_shoe_03, 86.5 s, bare PLA fingertips, Base OFF, live flash VLM) achieved FIRST FULL PHYSICAL PICK-UP (fk_z=41.9 cm / ~30 cm clear off floor), 3.52 s hold (peak_ma=1606 mA), and gentle upright place-back with 0 retries, 0 collisions, 0 latches (29-32 C)."
     }
   ],
   "calibration_params": [
@@ -170,7 +178,7 @@
     },
     {
       "name": "Hand Mounting (dragonbot.xml)",
-      "value": "wrist_adapter=41mm effective stack, aero_hand_mount=(0.009, 0.006, 0.052) quat=(0,0,0,1) \u2014 dual-cam locked <=1 px (supersedes nominal 35mm / 0.046)",
+      "value": "wrist_adapter=41mm effective stack, aero_hand_mount=(0.009, 0.006, 0.052) quat=(0,0,0,1) — dual-cam locked <=1 px (supersedes nominal 35mm / 0.046)",
       "status": "verified",
       "updated": "2026-12-06"
     },
@@ -182,7 +190,7 @@
     },
     {
       "name": "TidyBot2 Kinova Outer Frame",
-      "value": "550mm (L) x 510mm (W) x 378.7mm (H, Vive deck top), h_x=\u00b10.19015m, h_y=\u00b10.17015m, r=0.0508m (+0.88% lin, -0.17% ang)",
+      "value": "550mm (L) x 510mm (W) x 378.7mm (H, Vive deck top), h_x=±0.19015m, h_y=±0.17015m, r=0.0508m (+0.88% lin, -0.17% ang)",
       "status": "verified",
       "updated": "2026-12-06"
     },
@@ -218,7 +226,7 @@
     },
     {
       "name": "Sim2Real Grasp Benchmark (2x2 Matrix)",
-      "value": "Contact-rich ResidualGraspPolicy (10.5 KB Ridge-RBF, 100/100 perception): 297/400 (74.3%) across all 4 regimes (1 latch vs 169 before) \u2014 bare_1500=75% (10/10 on 520g upright PET), silicone_1500=72%, bare_2300=76%, silicone_2300=74% (95% lift)",
+      "value": "Contact-rich ResidualGraspPolicy (10.5 KB Ridge-RBF, 100/100 perception): 297/400 (74.3%) across all 4 regimes (1 latch vs 169 before) — bare_1500=75% (10/10 on 520g upright PET), silicone_1500=72%, bare_2300=76%, silicone_2300=74% (95% lift)",
       "status": "verified",
       "updated": "2026-12-07"
     },
@@ -254,6 +262,13 @@
     }
   ],
   "devlog": [
+    {
+      "id": "2026-12-10-dragonbot-v03-agentic-round2-full-shoe-pickup",
+      "date": "2026-12-10",
+      "title": "Agentic Round 2 (V0.3): First Full Physical Autonomous Shoe Pick-Up, 3.5 s Hold & Place-Back (PASS)",
+      "doc": "docs/devlog/2026-12-10_dragonbot_v03_agentic_round2_full_shoe_pickup.md",
+      "summary": "Synced & rebuilt Robot PC ROS2 packages and fixed 5 grasp/lift state-machine bugs (net-contact brisk close + 1850 mA real_2300 admittance, dz_rem<=7 mm seated descent gate, velocity-scaled TestLiftCheckSkill, 45 s Gate-4 retry + clean SAFE_PARK failure, calibrated 222 deg empty_fingers + not_empty_air guard). Trial 03 (round2_shoe_03, 86.5 s, Base OFF, bare PLA fingertips, live flash VLM) achieved FIRST FULL PHYSICAL PICK-UP of the ~300 g olive ASICS sneaker to fk_z=41.9 cm (~30 cm clear off floor), held rock-steady for 3.52 s (1606 mA), and gently placed it back upright with 0 collisions, 0 latches, and cool 29-32 C motors."
+    },
     {
       "id": "2026-12-10-dragonbot-v03-first-physical-shoe-grasp",
       "date": "2026-12-10",
@@ -345,7 +360,7 @@
       ],
       "highlights": [
         "Designed DragonCrane v2.1 zero-cut rear 2020 H-frame (2x 1220mm + 4x 500mm, all-90-deg brackets) + 2-DOF SO-101 Pan-Tilt head (2x STS3215: 12.4% Pan / 3.7% Tilt stall peak, 0/520 collisions, flat rear 95mm M4 D455 yoke leaving bottom-right USB-C open).",
-        "Ran 360-deg MuJoCo occlusion & contact sweep around the Aero Hand wrist: proved top/side mounts are 50-90% occluded by the 7-servo housing/thumb; designed a 2-piece M5x10 + 2020 T-nut split-clamp palm mount (+8, +55.5, +26 mm, 0 deg roll, -2 deg pitch, +11 deg inward yaw) with drop-in 1.0/1.8mm shims (\u00d862.2-68.0mm) capturing full 5-digit contact at 12.1 cm.",
+        "Ran 360-deg MuJoCo occlusion & contact sweep around the Aero Hand wrist: proved top/side mounts are 50-90% occluded by the 7-servo housing/thumb; designed a 2-piece M5x10 + 2020 T-nut split-clamp palm mount (+8, +55.5, +26 mm, 0 deg roll, -2 deg pitch, +11 deg inward yaw) with drop-in 1.0/1.8mm shims (Ø62.2-68.0mm) capturing full 5-digit contact at 12.1 cm.",
         "Packaged standalone DragonBot V0.3 MJCF (simulation/dragonbot/dragonbot_v03.xml & scene_v03.xml, qpos[0:25] 1:1 with V0.2 + qpos[25:27] head pan/tilt), upgraded DragonbotCollisionGuard (PASS all poses + direct home->ready), and exported 3 watertight Bambu 256x256mm print plates."
       ]
     },
@@ -477,7 +492,7 @@
         "Re-solved all 3 re-adjusted Vive Base Stations (<5s using cached OOTX) to 0.004-0.008 mm static std-dev and 0.26 mm dual-tracker baseline error @ 102.9 Hz.",
         "Verified real TidyBot++ Kinova outer base dimensions (550 x 510 x 375 mm) across BOM, photos, and Vive metrology; updated dragonbot.xml & garage_layout.py (CollisionGuard verified safe).",
         "Built base_calib_server.py, spacemouse_base_teleop.py, and geofenced calibrate_base_vive.py with 100 Hz Studio UDP :19877 mirror and automated scale/drift analyzer.",
-        "Calibrated ENCODER_MAGNET_OFFSETS to [1706, -1027, 1848, 1437] / 4096 -> cut straight-line drift 26x (-9.51 to -0.37 deg/m), +0.88% linear scale, -0.17% angular scale (\u00b1180/+360 deg), +0.42 deg 4-turn holonomic closure."
+        "Calibrated ENCODER_MAGNET_OFFSETS to [1706, -1027, 1848, 1437] / 4096 -> cut straight-line drift 26x (-9.51 to -0.37 deg/m), +0.88% linear scale, -0.17% angular scale (±180/+360 deg), +0.42 deg 4-turn holonomic closure."
       ]
     },
     {
@@ -537,6 +552,13 @@
     }
   ],
   "lessons": [
+    {
+      "date": "2026-12-10",
+      "subsystem": "V0.3 Agentic Round 2 Full Pick-Up",
+      "symptom": "Closing throttled 6x at 920 mA empty springs, DescendContactWatch exited 13.1 mm early, TestLiftCheck timed out at 2.4 s before lifting, failed Gate-4 fell through into empty-fist G5 air clenching, and 196 deg empty-finger threshold triggered 16-31 s VLM pauses on tight soft-collar squeezes",
+      "root_cause": "Raw 920 mA threshold ignored net contact current; q_err<0.024 allowed 13-18 mm height error at 0.75 m reach; fixed 2.4 s timeout < 3.2 s lift at 0.16 rad/s; missing SAFE_PARK branch on Gate-4 fail & unclamped mid-air slip-keeper; V0.3 calibrated empty curl is 229-245 deg (not 196 deg)",
+      "fix": "Gate brisk closing on net_ma<220 mA + real_2300 1850/1980/2100 mA admittance + not_empty_air (<220 deg) slip-keeper; require q_err<0.016 & dz_rem<=7 mm for 2 ticks before closing; scale TestLiftCheck timeout with max_yam_vel + >=3.5 cm FK Z gain; route exhausted Gate-4 fail to SAFE_PARK (retry_t_lim=45 s); calibrate empty_fingers>222 deg + zero-pause strong-tactile pass -> Trial 03 FULL PHYSICAL PICK-UP (fk_z=41.9 cm, 3.52 s hold, gentle place-back, 0 col, 0 latches)"
+    },
     {
       "date": "2026-12-10",
       "subsystem": "V0.3 Physical Shoe Grasp",
@@ -618,7 +640,7 @@
       "date": "2026-12-05",
       "subsystem": "HTC Vive Re-Solve",
       "symptom": "Deleting config.json stalled >25s waiting for OOTX; stale PositionSet=1 caused 9.4 mm distortion",
-      "cause": "Factory fcal* OOTX parameters never change when moving tripods \u2014 only PositionSet does",
+      "cause": "Factory fcal* OOTX parameters never change when moving tripods — only PositionSet does",
       "fix": "Keep cached fcal* + OOTXSet=1 and reset only PositionSet=0 on moved lighthouse(s) for <5s 0.005 mm re-solve"
     },
     {
@@ -626,7 +648,7 @@
       "subsystem": "TidyBot2 Caster Zeroing",
       "symptom": "Straight-line drift (-9.51 deg/m); --zero-offsets after backward roll read -178 deg",
       "cause": "0.9-3.1 deg caster zero errors (+1.34 deg front-rear diff); -X roll aligns casters to 180 deg (inverting b_x if blindly applied)",
-      "fix": "Always preview --zero-offsets before --apply; calibrate via 0-torque alignment + Vive \u00b1X differential trim -> [1706,-1027,1848,1437]/4096 (-0.37 deg/m)"
+      "fix": "Always preview --zero-offsets before --apply; calibrate via 0-torque alignment + Vive ±X differential trim -> [1706,-1027,1848,1437]/4096 (-0.37 deg/m)"
     },
     {
       "date": "2026-12-05",
@@ -737,42 +759,43 @@
   "daily_reviews": [
     {
       "date": "2026-12-10",
-      "headline": "Zero-Marker 5-Digit Aero Hand Tendon/Spring & Hysteresis Calibration (Sim + Controller Synced)",
+      "headline": "FIRST FULL PHYSICAL V0.3 AUTONOMOUS SHOE PICK-UP (Agentic Round 2 PASS), Aero Hand Calib & Real2Sim",
       "read_time": "~1 min",
       "version": "V0.3",
       "highlights": [
+        "Agentic Round 2 PASS (round2_shoe_03, 86.5 s, Base OFF, bare PLA fingertips, live flash VLM): synced & rebuilt Robot PC, fixed net-contact close throttle, dz_rem<=7 mm seated descent, velocity-scaled TestLiftCheck, Gate-4 SAFE_PARK, and calibrated 222 deg empty-finger threshold -> FIRST FULL PHYSICAL PICK-UP of ~300 g olive ASICS sneaker to fk_z=41.9 cm (~30 cm clear), 3.52 s hold (1606 mA), gentle upright place-back, 0 collisions, 0 latches (29-32 C).",
         "Built zero-marker multi-view Render-and-Compare calibration pipeline (scripts/calibration/calibrate_aero_hand.py) and captured 71 synchronized RGB-D + 7-actuator frames across 4 poses (Base OFF, 34-36 C, 0 latches).",
         "Solved 4-finger curl RMS from 21-24 deg down to 2.25-3.30 deg (real MCP hits 90 deg before PIP/DIP curls to ~38-50 deg) and solved thumb_flex from 20.6 deg down to 6.8 deg (pixel-locked 45/65/85%) via pure open-air side-profile pose_4_thumb_profile (J6=+0.75, zero tape!).",
         "Applied calibrated per-finger springs & unilateral pull-only tendons (forcerange='-115 0', ctrlrange upper 0.116 m) to right_hand_wrist.xml, re-probed _MJ_EMPTY_FORCE_KNOTS in hand_physics.py, added 3.5-6.8x directional hysteresis to EmptyCurrentModel, and verified ALL sim2real contract tests PASS.",
         "Built reusable V0.3 Real2Sim benchmark (sand_shoes, shoe_assets, 17 cm bay shoe_shelf_mujoco): Floor 48-ep 39.6%->45.8% PASS / 54.2%->66.7% LIFT (0 col / 0 latch), Real Shelf floor pick 4.2%->91.7% (100% silicone_2300), live --vlm subagent (flash) verified, and 17.0 cm bay geometric bottleneck characterized."
       ],
       "new_modules": [
-        "scripts/calibration/calibrate_aero_hand.py \u2014 Zero-marker multi-view Aero Hand dry-run, safe capture & Option A render-and-compare sysid",
-        "config/aero_hand_calib.json \u2014 Verified 5-digit tendon stroke, per-finger spring stiffnesses & closing-vs-opening hysteresis ratios",
-        "simulation/assets/aero_hand/right_hand_wrist.xml + hand_physics.py + manipulation/api.py \u2014 Calibrated unilateral tendon/spring physics & directional EmptyCurrentModel",
+        "scripts/calibration/calibrate_aero_hand.py — Zero-marker multi-view Aero Hand dry-run, safe capture & Option A render-and-compare sysid",
+        "config/aero_hand_calib.json — Verified 5-digit tendon stroke, per-finger spring stiffnesses & closing-vs-opening hysteresis ratios",
+        "simulation/assets/aero_hand/right_hand_wrist.xml + hand_physics.py + manipulation/api.py — Calibrated unilateral tendon/spring physics & directional EmptyCurrentModel",
         "simulation/dragonbot_grasp_bench/real2sim_assets.py",
         "scripts/manipulation/run_real2sim_benchmark.py"
       ],
       "metrics": [
         {
+          "label": "Physical Pick-Up",
+          "value": "PASS (41.9 cm)",
+          "sub": "3.52 s hold, bare PLA"
+        },
+        {
+          "label": "Safety & Thermal",
+          "value": "0 col / 0 latch",
+          "sub": "29-32 C, 1606 mA hold"
+        },
+        {
           "label": "4-Finger RMS",
-          "value": "2.25-3.30\u00b0",
-          "sub": "Down from 21-24\u00b0 (8-10x)"
+          "value": "2.25-3.30°",
+          "sub": "Down from 21-24° (8-10x)"
         },
         {
-          "label": "Thumb Flex",
-          "value": "Pixel-Locked",
-          "sub": "45/65/85% zero-tape"
-        },
-        {
-          "label": "Tendon Physics",
-          "value": "Unilateral",
-          "sub": "forcerange [-115, 0] N"
-        },
-        {
-          "label": "Hysteresis Ratio",
-          "value": "3.5-6.8x",
-          "sub": "Open vs close current"
+          "label": "VLM Grounding",
+          "value": "0.99 / 0.96",
+          "sub": "Live flash G1 & G4"
         }
       ]
     },
@@ -783,32 +806,32 @@
       "version": "V0.3",
       "highlights": [
         "Physically upgraded DragonBot to V0.3 (DragonCrane v2.1 rear 2020 H-frame + split-clamp 08a+08b wrist D435) and completed end-to-end hand-eye recalibration: head_cam 0.264 px BA / 0.328 px LOOCV (20/20 ECC, 53.43 deg tilt), wrist_cam 1-3 px fingertip lock / 2.79 mm depth / 3.10 mm stationarity / 2.24 px J6 flex / 7.5 mm loop closure, T0/1/2 0 FAILs, and touch-demo +50 mm hover PASS.",
-        "Authored hardware/cad/dragon_crane_v2/BOM.md with STL-verified fastener counts (62x M5x10 mm + 62x 2020 M5 T-nuts, zero M6 bolts \u2014 1x 100-pack covers both DragonCrane v2.1 and split-clamp wrist D435) and exact floor assembly dimensions (304 mm post pitch, 355 mm crossbar spacing, 294 mm buttress offset).",
+        "Authored hardware/cad/dragon_crane_v2/BOM.md with STL-verified fastener counts (62x M5x10 mm + 62x 2020 M5 T-nuts, zero M6 bolts — 1x 100-pack covers both DragonCrane v2.1 and split-clamp wrist D435) and exact floor assembly dimensions (304 mm post pitch, 355 mm crossbar spacing, 294 mm buttress offset).",
         "Rendered 4-panel floor_assembly_blueprint.png (277 KB) covering flat 2x 1220 mm rail overview with 100 mm ticks, top-down plan, boom-tip servo/D455 closeup, and 45-deg knee/T-saddle/90-deg bracket joints.",
         "Upgraded simulation/dragonbot_head_gantry/ (messages.py, sim_plugin.py, viewer_plugin.py) with hot-reloading Floor Assembly (Flat) <-> Mounted on DragonBot toggle, 4 assembly inspection cameras, and live STS3215 pan/tilt + Zero 0d check.",
         "Completed Dec 9 context & repo audit: fixed stale M4x25 / [-15,+58,+24] wrist-clamp specs in hardware/cad/dragon_crane_v2/README.md, updated AGENTS.md, KNOWLEDGE_BASE.md, entries.json & dashboard.html (0 date drift, 0 new files > 2 MB)."
       ],
       "new_modules": [
-        "config/cameras_v02.{yaml,json} + logs/hand_eye_v03/ \u2014 V0.2 archive & calibrated physical V0.3 hand-eye sessions + BIST overlays",
-        "hardware/cad/dragon_crane_v2/BOM.md \u2014 Complete verified V0.3 fastener BOM & step-by-step floor assembly guide",
-        "hardware/cad/dragon_crane_v2/floor_assembly_blueprint.png \u2014 4-panel floor assembly visual blueprint (277 KB)",
-        "simulation/dragonbot_head_gantry/{messages,sim_plugin,viewer_plugin}.py \u2014 Interactive Floor Assembly (Flat) <-> Mounted Studio mode + 4 assembly cameras"
+        "config/cameras_v02.{yaml,json} + logs/hand_eye_v03/ — V0.2 archive & calibrated physical V0.3 hand-eye sessions + BIST overlays",
+        "hardware/cad/dragon_crane_v2/BOM.md — Complete verified V0.3 fastener BOM & step-by-step floor assembly guide",
+        "hardware/cad/dragon_crane_v2/floor_assembly_blueprint.png — 4-panel floor assembly visual blueprint (277 KB)",
+        "simulation/dragonbot_head_gantry/{messages,sim_plugin,viewer_plugin}.py — Interactive Floor Assembly (Flat) <-> Mounted Studio mode + 4 assembly cameras"
       ],
       "metrics": [
         {
           "label": "V0.3 head_cam BA",
           "value": "0.264 px",
-          "sub": "0.328 px LOOCV \u00b7 20/20 ECC"
+          "sub": "0.328 px LOOCV · 20/20 ECC"
         },
         {
           "label": "V0.3 wrist_cam BIST",
           "value": "3.10 mm",
-          "sub": "Stationarity \u00b7 2.79 mm depth \u00b7 2.24 px J6"
+          "sub": "Stationarity · 2.79 mm depth · 2.24 px J6"
         },
         {
           "label": "XML <-> JSON Parity",
           "value": "0.00 mm",
-          "sub": "T0.1 PASS \u00b7 2-DOF pan-tilt intact"
+          "sub": "T0.1 PASS · 2-DOF pan-tilt intact"
         },
         {
           "label": "Touch Hover Demo",
@@ -829,18 +852,18 @@
         "Audited & repaired project context (AGENTS.md, CLAUDE.md, KNOWLEDGE_BASE.md, entries.json, dashboard.html), renamed all 13 conversations into groups 01-06, upgraded permanent daily review dashboard + sync_dashboard.py, and checked in Dec 7-8 code cleanly (excluding 288 MB logs/)."
       ],
       "new_modules": [
-        "manipulation/policies/dexterous_shoe_policy.py \u2014 3-wall thumb-in-cavity + CoM/waist wrap (default --policy dexterous)",
-        "manipulation/agentic/{skills,perception_agent,orchestrator}.py \u2014 10 bounded skills, <=143 tok/gate perception, 5-gate orchestrator",
-        "simulation/dragonbot/{dragonbot_v03.xml,scene_v03.xml} \u2014 Official V0.3 MJCF asset",
-        "simulation/dragonbot_grasp_bench/{cad_shoes.py,shelf_assets.py} \u2014 6 multi-convex-hull CAD shoes + 3-layer wooden rack",
-        "hardware/cad/dragon_crane_v2/ \u2014 15 watertight STLs + Bambu PLATE_1..3 + generators",
-        "scripts/utils/sync_dashboard.py \u2014 Permanent file:// dashboard sync & repo hygiene checker"
+        "manipulation/policies/dexterous_shoe_policy.py — 3-wall thumb-in-cavity + CoM/waist wrap (default --policy dexterous)",
+        "manipulation/agentic/{skills,perception_agent,orchestrator}.py — 10 bounded skills, <=143 tok/gate perception, 5-gate orchestrator",
+        "simulation/dragonbot/{dragonbot_v03.xml,scene_v03.xml} — Official V0.3 MJCF asset",
+        "simulation/dragonbot_grasp_bench/{cad_shoes.py,shelf_assets.py} — 6 multi-convex-hull CAD shoes + 3-layer wooden rack",
+        "hardware/cad/dragon_crane_v2/ — 15 watertight STLs + Bambu PLATE_1..3 + generators",
+        "scripts/utils/sync_dashboard.py — Permanent file:// dashboard sync & repo hygiene checker"
       ],
       "metrics": [
         {
           "label": "6-CAD-Shoe Winner",
           "value": "50.0% PASS / 69.2% LIFT",
-          "sub": "720-ep H2H \u00b7 0 latches"
+          "sub": "720-ep H2H · 0 latches"
         },
         {
           "label": "V0.3 Agentic Safety",
@@ -873,20 +896,20 @@
       "new_modules": [
         "manipulation/{api.py,real_env.py} & manipulation/policies/{perception,strategy_policy,residual_policy}.py",
         "simulation/dragonbot_grasp_bench/{sim_env,hand_physics,assets,grader,runner}.py",
-        "simulation/dragonbot_workspace/ \u2014 10k-pose workspace mapper + Studio plugin",
+        "simulation/dragonbot_workspace/ — 10k-pose workspace mapper + Studio plugin",
         "scripts/manipulation/{run_grasp_policy,run_full_2x2_benchmark,test_sim2real_contracts,tier0_characterize}.py",
-        "ros2/.../{dragonbot_mac_bridge.py,aero_hand_node.py} \u2014 48 C thermal latch & /right/torque_limit"
+        "ros2/.../{dragonbot_mac_bridge.py,aero_hand_node.py} — 48 C thermal latch & /right/torque_limit"
       ],
       "metrics": [
         {
           "label": "bare_1500 (Unmodified)",
           "value": "0% -> 75%",
-          "sub": "10/10 on 520g PET \u00b7 0 col"
+          "sub": "10/10 on 520g PET · 0 col"
         },
         {
           "label": "400-Ep 2x2 Matrix",
           "value": "74.3% PASS",
-          "sub": "89.3% LIFT \u00b7 latches 169->1"
+          "sub": "89.3% LIFT · latches 169->1"
         },
         {
           "label": "Camera Perception",
@@ -918,7 +941,7 @@
         {
           "label": "T_base_yam RMS",
           "value": "1.87 mm",
-          "sub": "2.24 mm LOOCV \u00b7 J4=-5.50 deg"
+          "sub": "2.24 mm LOOCV · J4=-5.50 deg"
         },
         {
           "label": "3-Cam Loop Closure",
@@ -997,35 +1020,35 @@
         "before": 0,
         "now": 75,
         "lift": 83,
-        "note": "10/10 on 520g bottle \u00b7 0 col \u00b7 80->1 latch"
+        "note": "10/10 on 520g bottle · 0 col · 80->1 latch"
       },
       {
         "label": "silicone_1500",
         "before": 6,
         "now": 72,
         "lift": 86,
-        "note": "0 col \u00b7 89->0 latches"
+        "note": "0 col · 89->0 latches"
       },
       {
         "label": "bare_2300 (bridge patch)",
         "before": 42,
         "now": 76,
         "lift": 93,
-        "note": "10/10 on 520g bottle \u00b7 0 latches"
+        "note": "10/10 on 520g bottle · 0 latches"
       },
       {
         "label": "silicone_2300 (full upgrade)",
         "before": 81,
         "now": 74,
         "lift": 95,
-        "note": "95% lift \u00b7 0 latches"
+        "note": "95% lift · 0 latches"
       },
       {
         "label": "Overall 400 Held-Out Eps",
         "before": 32.3,
         "now": 74.3,
         "lift": 89.3,
-        "note": "2.3x pass jump \u00b7 latches 169->1"
+        "note": "2.3x pass jump · latches 169->1"
       }
     ],
     "v02_shoes": [
@@ -1033,19 +1056,19 @@
         "label": "residual (baseline)",
         "pass": 41.7,
         "lift": 59.2,
-        "note": "100/240 PASS \u00b7 1 latch"
+        "note": "100/240 PASS · 1 latch"
       },
       {
         "label": "dexterous_learned (10.7 KB)",
         "pass": 43.8,
         "lift": 67.9,
-        "note": "105/240 PASS \u00b7 0 latches"
+        "note": "105/240 PASS · 0 latches"
       },
       {
         "label": "dexterous_code (WINNER)",
         "pass": 50.0,
         "lift": 69.2,
-        "note": "120/240 PASS \u00b7 78.3% sil_2300 lift \u00b7 5/5 460g boot"
+        "note": "120/240 PASS · 78.3% sil_2300 lift · 5/5 460g boot"
       },
       {
         "label": "dexterous_code (interior s0..s3)",
@@ -1061,7 +1084,7 @@
         "agLift": 85.4,
         "dexPass": 58.3,
         "agPass": 56.3,
-        "note": "Agentic: 0 col vs 5 col \u00b7 sil_2300 58.3% vs 50%"
+        "note": "Agentic: 0 col vs 5 col · sil_2300 58.3% vs 50%"
       },
       {
         "label": "Adversarial Overall (17 eps)",
@@ -1069,10 +1092,10 @@
         "agLift": 88.2,
         "dexPass": 35.3,
         "agPass": 52.9,
-        "note": "+41.2 pp LIFT \u00b7 +17.6 pp PASS \u00b7 0 vs 7 col"
+        "note": "+41.2 pp LIFT · +17.6 pp PASS · 0 vs 7 col"
       },
       {
-        "label": "  A1: \u00b115-25mm Calib Bias",
+        "label": "  A1: ±15-25mm Calib Bias",
         "dexLift": 20.0,
         "agLift": 100.0,
         "dexPass": 20.0,
@@ -1109,7 +1132,7 @@
         "agLift": 57.1,
         "dexPass": null,
         "agPass": 42.9,
-        "note": "3/7 PASS \u00b7 mean yaw 15.4 deg \u00b7 dy 1.72 cm"
+        "note": "3/7 PASS · mean yaw 15.4 deg · dy 1.72 cm"
       },
       {
         "label": "3-Layer Shelf Pair (active PT)",
@@ -1117,19 +1140,11 @@
         "agLift": 57.1,
         "dexPass": null,
         "agPass": 57.1,
-        "note": "4/7 PASS (4/4 lifted placed!) \u00b7 mean yaw 9.2 deg"
+        "note": "4/7 PASS (4/4 lifted placed!) · mean yaw 9.2 deg"
       }
     ]
   },
   "blockers": [
-    {
-      "id": "b1",
-      "prio": "P0",
-      "title": "Push Local Commits & Sync Robot PC Bridge (48 C Thermal Latch + 2300 mA Torque Cap)",
-      "impact": "Dec 7-9 commits are local on MacBook (ahead of origin/main), so Robot PC (dragonx@dragonx-MINI-S.local) still runs the pre-Dec-7 bridge without 48 C thermal guard, MAX_HAND_CURRENT_MA=2300, or /right/torque_limit.",
-      "action": "Push main from MacBook, then SSH to Robot PC and run git pull + colcon build.",
-      "cmd": "git push origin main && ssh dragonx@dragonx-MINI-S.local 'cd ~/tetheria/tidyverse-hand && git pull && cd ros2 && colcon build'"
-    },
     {
       "id": "b2",
       "prio": "P0",
@@ -1217,11 +1232,17 @@
     },
     {
       "file": "Robot PC (dragonx-MINI-S)",
-      "status": "action",
-      "note": "Pending git push from MacBook + git pull & colcon build on Robot PC for Dec 7-8 bridge thermal/torque upgrades."
+      "status": "verified",
+      "note": "Synced to origin/main & colcon built (robot_arms, aero_hand_open, dragonbot_teleop); verified live in Agentic Round 2 PASS (29-32 C, 0 latches)."
     }
   ],
   "conversations": [
+    {
+      "id": "5f7d9455-1db5-4820-8be0-ef20535adbf6",
+      "date": "2026-12-10",
+      "title": "Agentic Round 2 (V0.3): First Full Physical Autonomous Shoe Pick-Up, 3.5 s Hold & Place-Back",
+      "summary": "Synced & rebuilt Robot PC ROS2 stack, fixed premature close throttle / seated descent / TestLiftCheck velocity-scaled timeout / Gate-4 SAFE_PARK / calibrated 222 deg empty_fingers, and achieved FIRST FULL PHYSICAL AUTONOMOUS PICK-UP of ~300 g olive-green ASICS sneaker on V0.3 (round2_shoe_03: fk_z=41.9 cm, 3.52 s hold, gentle upright place-back, bare PLA, live flash VLM, 0 collisions, 0 latches, 29-32 C)."
+    },
     {
       "id": "c410d47e-5bb7-404a-8ab0-f5f07338d8ed",
       "date": "2026-12-09",

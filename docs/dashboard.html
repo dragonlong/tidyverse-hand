@@ -528,6 +528,14 @@
       "status": "done",
       "date": "2026-12-10",
       "notes": "Completed Agentic Round 1 (10 live Base-OFF trials on DragonBot V0.3, --policy agentic --vlm subagent flash, --max-vel 0.16, bare PLA fingertips, 0 collisions; supersedes V0.2 Open-Loop Round 1). Fixed 5 real-hardware gaps: RealDragonbotEnv relative monotonic clock + V0.3 empty curves + parallel cam fetch pacing + 3-sample inrush median filter + honest allow_torque_limit=False; yam_safe_controller V0.3 robot_xml + 8.0 mm floor margin + bounded i_trim (5.6x tighter tracking: 0.041->0.0073 rad, dz 12.1->3.9 mm); thumb_in_cav_front +30 deg full 5-finger wrap scoring + l_off=-0.064 + 54-tick settle. Trial 5 lifted forefoot 6-8 cm & triggered live Gate-4 recovery; Trial 9 achieved 1.7 mm align & live g4_lift_retries=1; Trial 10 achieved q_err=0.009 rad (0.5 deg), descended_clean, full 5-finger contact (empty_fingers=0 at close & lift, deep collar entry), 0 latches (28-31 C). Next (Agentic Round 2): fit silicone fingertip pads + Robot-PC aero_hand_open rebuild."
+    },
+    {
+      "id": "task10_v03_agentic_round2_pickup",
+      "phase": "DragonBot V0.3",
+      "title": "Agentic Round 2 (V0.3): First Full Physical Autonomous Shoe Pick-Up, 3.5 s Hold & Place-Back",
+      "status": "done",
+      "date": "2026-12-10",
+      "notes": "Synced & rebuilt Robot PC (robot_arms, aero_hand_open, dragonbot_teleop), fixed net-contact brisk closing + real_2300 firm admittance (1850/1980/2100 mA), seated descent gate (q_err<0.016 & dz_rem<=7 mm), velocity-scaled TestLiftCheckSkill (>=3.5 cm FK Z gain), 45 s real Gate-4 retry + clean SAFE_PARK failure, calibrated 222 deg empty-finger threshold, and real 3.5 s G5 hold + G5_hold/G5_placed snapshots. Trial 03 (round2_shoe_03, 86.5 s, bare PLA fingertips, Base OFF, live flash VLM) achieved FIRST FULL PHYSICAL PICK-UP (fk_z=41.9 cm / ~30 cm clear off floor), 3.52 s hold (peak_ma=1606 mA), and gentle upright place-back with 0 retries, 0 collisions, 0 latches (29-32 C)."
     }
   ],
   "calibration_params": [
@@ -635,6 +643,13 @@
     }
   ],
   "devlog": [
+    {
+      "id": "2026-12-10-dragonbot-v03-agentic-round2-full-shoe-pickup",
+      "date": "2026-12-10",
+      "title": "Agentic Round 2 (V0.3): First Full Physical Autonomous Shoe Pick-Up, 3.5 s Hold & Place-Back (PASS)",
+      "doc": "docs/devlog/2026-12-10_dragonbot_v03_agentic_round2_full_shoe_pickup.md",
+      "summary": "Synced & rebuilt Robot PC ROS2 packages and fixed 5 grasp/lift state-machine bugs (net-contact brisk close + 1850 mA real_2300 admittance, dz_rem<=7 mm seated descent gate, velocity-scaled TestLiftCheckSkill, 45 s Gate-4 retry + clean SAFE_PARK failure, calibrated 222 deg empty_fingers + not_empty_air guard). Trial 03 (round2_shoe_03, 86.5 s, Base OFF, bare PLA fingertips, live flash VLM) achieved FIRST FULL PHYSICAL PICK-UP of the ~300 g olive ASICS sneaker to fk_z=41.9 cm (~30 cm clear off floor), held rock-steady for 3.52 s (1606 mA), and gently placed it back upright with 0 collisions, 0 latches, and cool 29-32 C motors."
+    },
     {
       "id": "2026-12-10-dragonbot-v03-first-physical-shoe-grasp",
       "date": "2026-12-10",
@@ -920,6 +935,13 @@
   "lessons": [
     {
       "date": "2026-12-10",
+      "subsystem": "V0.3 Agentic Round 2 Full Pick-Up",
+      "symptom": "Closing throttled 6x at 920 mA empty springs, DescendContactWatch exited 13.1 mm early, TestLiftCheck timed out at 2.4 s before lifting, failed Gate-4 fell through into empty-fist G5 air clenching, and 196 deg empty-finger threshold triggered 16-31 s VLM pauses on tight soft-collar squeezes",
+      "root_cause": "Raw 920 mA threshold ignored net contact current; q_err<0.024 allowed 13-18 mm height error at 0.75 m reach; fixed 2.4 s timeout < 3.2 s lift at 0.16 rad/s; missing SAFE_PARK branch on Gate-4 fail & unclamped mid-air slip-keeper; V0.3 calibrated empty curl is 229-245 deg (not 196 deg)",
+      "fix": "Gate brisk closing on net_ma<220 mA + real_2300 1850/1980/2100 mA admittance + not_empty_air (<220 deg) slip-keeper; require q_err<0.016 & dz_rem<=7 mm for 2 ticks before closing; scale TestLiftCheck timeout with max_yam_vel + >=3.5 cm FK Z gain; route exhausted Gate-4 fail to SAFE_PARK (retry_t_lim=45 s); calibrate empty_fingers>222 deg + zero-pause strong-tactile pass -> Trial 03 FULL PHYSICAL PICK-UP (fk_z=41.9 cm, 3.52 s hold, gentle place-back, 0 col, 0 latches)"
+    },
+    {
+      "date": "2026-12-10",
       "subsystem": "V0.3 Physical Shoe Grasp",
       "symptom": "First live V0.3 trials stopped 20-28 mm high, skipped Gate-4 retry, snapped open on servo inrush spikes, and only engaged thumb+index at x>0.72 m",
       "root_cause": "RealDragonbotEnv epoch clock & 4x HTTP fetch slowdown; Robot-PC 25 mm floor guard; YAM J2 -0.041 rad PD lag under 550 g hand+D435; 1-frame 3-4 A Feetech inrush pulses; IK fallback to 0 deg yaw at far X leaving middle/ring/pinky wide",
@@ -1118,10 +1140,11 @@
   "daily_reviews": [
     {
       "date": "2026-12-10",
-      "headline": "Zero-Marker 5-Digit Aero Hand Tendon/Spring & Hysteresis Calibration (Sim + Controller Synced)",
+      "headline": "FIRST FULL PHYSICAL V0.3 AUTONOMOUS SHOE PICK-UP (Agentic Round 2 PASS), Aero Hand Calib & Real2Sim",
       "read_time": "~1 min",
       "version": "V0.3",
       "highlights": [
+        "Agentic Round 2 PASS (round2_shoe_03, 86.5 s, Base OFF, bare PLA fingertips, live flash VLM): synced & rebuilt Robot PC, fixed net-contact close throttle, dz_rem<=7 mm seated descent, velocity-scaled TestLiftCheck, Gate-4 SAFE_PARK, and calibrated 222 deg empty-finger threshold -> FIRST FULL PHYSICAL PICK-UP of ~300 g olive ASICS sneaker to fk_z=41.9 cm (~30 cm clear), 3.52 s hold (1606 mA), gentle upright place-back, 0 collisions, 0 latches (29-32 C).",
         "Built zero-marker multi-view Render-and-Compare calibration pipeline (scripts/calibration/calibrate_aero_hand.py) and captured 71 synchronized RGB-D + 7-actuator frames across 4 poses (Base OFF, 34-36 C, 0 latches).",
         "Solved 4-finger curl RMS from 21-24 deg down to 2.25-3.30 deg (real MCP hits 90 deg before PIP/DIP curls to ~38-50 deg) and solved thumb_flex from 20.6 deg down to 6.8 deg (pixel-locked 45/65/85%) via pure open-air side-profile pose_4_thumb_profile (J6=+0.75, zero tape!).",
         "Applied calibrated per-finger springs & unilateral pull-only tendons (forcerange='-115 0', ctrlrange upper 0.116 m) to right_hand_wrist.xml, re-probed _MJ_EMPTY_FORCE_KNOTS in hand_physics.py, added 3.5-6.8x directional hysteresis to EmptyCurrentModel, and verified ALL sim2real contract tests PASS.",
@@ -1136,24 +1159,24 @@
       ],
       "metrics": [
         {
+          "label": "Physical Pick-Up",
+          "value": "PASS (41.9 cm)",
+          "sub": "3.52 s hold, bare PLA"
+        },
+        {
+          "label": "Safety & Thermal",
+          "value": "0 col / 0 latch",
+          "sub": "29-32 C, 1606 mA hold"
+        },
+        {
           "label": "4-Finger RMS",
           "value": "2.25-3.30°",
           "sub": "Down from 21-24° (8-10x)"
         },
         {
-          "label": "Thumb Flex",
-          "value": "Pixel-Locked",
-          "sub": "45/65/85% zero-tape"
-        },
-        {
-          "label": "Tendon Physics",
-          "value": "Unilateral",
-          "sub": "forcerange [-115, 0] N"
-        },
-        {
-          "label": "Hysteresis Ratio",
-          "value": "3.5-6.8x",
-          "sub": "Open vs close current"
+          "label": "VLM Grounding",
+          "value": "0.99 / 0.96",
+          "sub": "Live flash G1 & G4"
         }
       ]
     },
@@ -1504,14 +1527,6 @@
   },
   "blockers": [
     {
-      "id": "b1",
-      "prio": "P0",
-      "title": "Push Local Commits & Sync Robot PC Bridge (48 C Thermal Latch + 2300 mA Torque Cap)",
-      "impact": "Dec 7-9 commits are local on MacBook (ahead of origin/main), so Robot PC (dragonx@dragonx-MINI-S.local) still runs the pre-Dec-7 bridge without 48 C thermal guard, MAX_HAND_CURRENT_MA=2300, or /right/torque_limit.",
-      "action": "Push main from MacBook, then SSH to Robot PC and run git pull + colcon build.",
-      "cmd": "git push origin main && ssh dragonx@dragonx-MINI-S.local 'cd ~/tetheria/tidyverse-hand && git pull && cd ros2 && colcon build'"
-    },
-    {
       "id": "b2",
       "prio": "P0",
       "title": "Task 4C: Real-Hardware Deployment of Dexterous Policy (V0.2, Base OFF)",
@@ -1598,11 +1613,17 @@
     },
     {
       "file": "Robot PC (dragonx-MINI-S)",
-      "status": "action",
-      "note": "Pending git push from MacBook + git pull & colcon build on Robot PC for Dec 7-8 bridge thermal/torque upgrades."
+      "status": "verified",
+      "note": "Synced to origin/main & colcon built (robot_arms, aero_hand_open, dragonbot_teleop); verified live in Agentic Round 2 PASS (29-32 C, 0 latches)."
     }
   ],
   "conversations": [
+    {
+      "id": "5f7d9455-1db5-4820-8be0-ef20535adbf6",
+      "date": "2026-12-10",
+      "title": "Agentic Round 2 (V0.3): First Full Physical Autonomous Shoe Pick-Up, 3.5 s Hold & Place-Back",
+      "summary": "Synced & rebuilt Robot PC ROS2 stack, fixed premature close throttle / seated descent / TestLiftCheck velocity-scaled timeout / Gate-4 SAFE_PARK / calibrated 222 deg empty_fingers, and achieved FIRST FULL PHYSICAL AUTONOMOUS PICK-UP of ~300 g olive-green ASICS sneaker on V0.3 (round2_shoe_03: fk_z=41.9 cm, 3.52 s hold, gentle upright place-back, bare PLA, live flash VLM, 0 collisions, 0 latches, 29-32 C)."
+    },
     {
       "id": "c410d47e-5bb7-404a-8ab0-f5f07338d8ed",
       "date": "2026-12-09",

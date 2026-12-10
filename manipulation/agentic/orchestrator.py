@@ -381,7 +381,7 @@ class AgenticGraspPolicy:
         max_bump_ma=bump_thr,
         watch_bumps=(self._g3_bump_retries < 1),
         head_target_pt=self._head_target_pt,
-        timeout_s=7.5,
+        timeout_s=8.5 if self._is_real_env() else 7.5,
     )
 
   def _is_real_env(self) -> bool:

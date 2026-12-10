@@ -858,19 +858,37 @@ class StrategyGraspPolicy:
       self._backoff_cd = [0] * 6
     if not hasattr(self, "_ever_contact") or len(self._ever_contact) < 6:
       self._ever_contact = [False] * 6
+    if not hasattr(self, "_contact_consec") or len(self._contact_consec) < 6:
+      self._contact_consec = [0] * 6
     # Round 4e Global Advance-Freeze: bridge latch tracks max(abs(I_0..6)) > 2300 mA globally;
     # whenever ANY actuator is > 1950 mA, pause +step advances across ALL digits so fingers
     # cannot run a baton-passing relay race > 2300 mA for 0.80 s (ar_r4_t4 root cause!).
     global_peak_ma = float(np.max(ma))
     global_hot = (i_latch >= 2000.0) and (global_peak_ma > 1950.0)
+    # Round 5b G5 Empty-Hand Safety Freeze: during hold/lift, if >=2 fingers are already empty-curled
+    # (>215 deg with <160 mA net load), freeze all slider advances so an empty hand can NEVER slam
+    # into a clenched fist (4881 mA spikes in ar_r5_t1) or cook thumb_cmc (act[1]) against its stop!
+    empty_curled_cnt = int(np.sum((obs.hand_actuations_deg[3:7] > 215.0) & (net_ma[3:7] < 160.0)))
+    act1_hot_or_stop = (float(ma[1]) > 1550.0) or (float(obs.hand_actuations_deg[1]) > 34.0)
+    if (not closing) and (i_latch >= 2000.0) and float(ma[1]) > danger_hi:
+      if int(self._backoff_cd[1]) == 0:
+        self._s_cur[1] = max(0.25, self._s_cur[1] - 0.024)
+        self._backoff_cd[1] = 2
     for s_i, a_i in ((1, 2), (2, 3), (3, 4), (4, 5), (5, 6)):
       if s_tgt[s_i] <= 0.01:
         self._s_cur[s_i] = 0.0
         continue
       cur_ma = float(ma[a_i])
       net_i = float(net_ma[a_i])
-      if net_i >= 350.0:
-        self._ever_contact[s_i] = True
+      # Round 5c: Debounce `_ever_contact` past the 30 ms motor-startup acceleration pulse at deg<60
+      # (ar_r5_t2 L650: 3159 mA 2-tick accel spike at 36 deg falsely tripped _ever_contact=True and
+      # slowed open-air closing 3x to +0.008/tick until G3_CLOSE timed out before rng/pnk seated!).
+      if net_i >= 350.0 and float(obs.hand_actuations_deg[a_i]) >= 58.0:
+        self._contact_consec[s_i] += 1
+        if self._contact_consec[s_i] >= 3:
+          self._ever_contact[s_i] = True
+      else:
+        self._contact_consec[s_i] = 0
       cd = int(self._backoff_cd[s_i])
       if cd > 0:
         self._backoff_cd[s_i] = cd - 1
@@ -903,6 +921,8 @@ class StrategyGraspPolicy:
           # Pause all advancing while any actuator is hot (> 1950 mA) or while this digit holds >= 650 mA net!
           if global_hot or net_i >= 650.0:
             continue
+          if s_i == 1 and act1_hot_or_stop:
+            continue
           # Stop advancing fingers that already curled past 210 deg into empty air without contact
           if s_i >= 2 and float(obs.hand_actuations_deg[a_i]) > 210.0 and net_i < 160.0:
             continue
@@ -926,14 +946,18 @@ class StrategyGraspPolicy:
             self._s_cur[s_i] = min(s_tgt[s_i], self._s_cur[s_i] + step)
       else:
         # Holding / lifting / placing: preserve loaded digits in golden deadband; gently recover slip
-        # ONLY when global_hot is False, net load drops below 650 mA, AND finger is NOT empty-curled (< 215 deg).
+        # ONLY when global_hot is False, hand is NOT empty-dropped, net load < 650 mA, and below safe cap!
         net_drop = float(self._ref_ma[a_i] - net_i) if self._ref_ma is not None else 0.0
-        not_empty_air = (s_i == 1) or (float(obs.hand_actuations_deg[a_i]) < 215.0)
-        if i_latch >= 2000.0 and (global_hot or net_i >= 650.0):
-          continue
-        if not_empty_air and (net_drop > 55.0 or cur_ma < target_lo - 100.0) and cur_ma < target_lo - 20.0 and self._s_cur[s_i] < 0.98:
+        not_empty_air = (s_i == 1) or (float(obs.hand_actuations_deg[a_i]) < 210.0)
+        if i_latch >= 2000.0:
+          if global_hot or net_i >= 650.0 or empty_curled_cnt >= 2:
+            continue
+          if s_i == 1 and act1_hot_or_stop:
+            continue
+        hold_cap = (0.80 if s_i == 1 else 0.78) if i_latch >= 2000.0 else 0.98
+        if not_empty_air and (net_drop > 55.0 or cur_ma < target_lo - 100.0) and cur_ma < target_lo - 20.0 and self._s_cur[s_i] < hold_cap:
           step = min(0.006 if i_latch >= 2000.0 else 0.008, max(0.002, 0.000020 * (target_lo - cur_ma)))
-          self._s_cur[s_i] = min(0.98, self._s_cur[s_i] + step)
+          self._s_cur[s_i] = min(hold_cap, self._s_cur[s_i] + step)
 
   def _regulate_close_sliders(self, obs: Observation) -> bool:
     """Adaptive per-finger conformal closing (chirality-selective neck lock + proportional admittance)."""
@@ -1000,8 +1024,10 @@ class StrategyGraspPolicy:
     max_ticks = 48 if allow_tl else 64
     band_lo = 1580.0 if allow_tl else (1320.0 if i_latch >= 2000.0 else 1180.0)
     band_hi = 2150.0 if allow_tl else (2200.0 if i_latch >= 2000.0 else 1450.0)
+    # Round 5 Opposed-Thumb Gate: on real_2300 require active thumb opposition (`thF >= 200 mA net`)
+    # PLUS >= 2 opposing fingers loaded (`>= 400 mA net`), preventing premature zero-thumb exits (`ar_r4_t5` Att 1)!
     loaded_ok = (
-        int(np.sum(net_ma[2:7] >= 450.0)) >= 3
+        (float(net_ma[2]) >= 200.0 and int(np.sum(net_ma[3:7] >= 400.0)) >= 2)
         if is_real_2300
         else int(np.sum(ma >= band_lo)) >= 3
     )

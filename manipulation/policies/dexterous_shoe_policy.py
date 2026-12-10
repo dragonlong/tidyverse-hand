@@ -416,10 +416,12 @@ class DexterousShoePolicy(StrategyGraspPolicy):
     pname = name or ("dexterous_learned" if self.use_learned_scorer else "dexterous_code")
     super().__init__(residual_fn=self._base_residual, name=pname)
     self._attempted_families: set[str] = set()
+    self._attempted_strategies: set[str] = set()
 
   def _reset_state(self) -> None:
     super()._reset_state()
     self._attempted_families = set()
+    self._attempted_strategies = set()
 
   def _base_residual(self, p: ObjectPerception, env_info: Dict[str, Any]) -> np.ndarray:
     if self._base_vis_model is None or p.state in ("upright_bottle", "upright_box", "upright_shoe", "side_shoe", "flipped_shoe"):
@@ -510,26 +512,27 @@ class DexterousShoePolicy(StrategyGraspPolicy):
               (44.0, float(np.clip(z_rim - 0.032, 0.064, 0.120))),
           )
         elif wname == "front":
-          # Round 4b Deep-Thumb Opposition (front vamp only): lower pitch (26 deg) plunges thumb deeper
-          # into the ankle cavity while open fingers sweep level across the vamp!
+          # Round 5b Cross-Vamp Clearance (front): pitch=32 deg + z_rim-32 mm + yd_off=+52 deg keeps
+          # open fingertips clear outside the forefoot/toe-box so all 4 fingers wrap across the side
+          # of the vamp directly toward the deep thumb instead of stabbing top of toe-box at 75 deg!
           p_list = (
-              (26.0, float(np.clip(z_rim - 0.042, 0.055, 0.106))),
-              (30.0, float(np.clip(z_rim - 0.036, 0.058, 0.112))),
-              (36.0, float(np.clip(z_rim - 0.026, 0.062, 0.118))),
+              (32.0, float(np.clip(z_rim - 0.032, 0.062, 0.110))),
+              (30.0, float(np.clip(z_rim - 0.035, 0.060, 0.110))),
+              (36.0, float(np.clip(z_rim - 0.026, 0.064, 0.118))),
           )
         else:
-          # Side collar walls (left/right): pitch=38 deg & z_g >= 0.070 (floor left) clears padded sneaker rims
-          # cleanly during descent (zero G2 approach_knock and zero false-positive G3 bump recovery!).
-          z_min_side = 0.070 if (wname == "left" and is_floor_mode) else 0.066
+          # Side collar walls (left/right): pitch=34-38 deg clears padded sneaker rims cleanly during
+          # descent while hanging all 4 fingers in open air outside the stiff sidewall (0 toe-box stall!).
+          z_min_side = 0.070 if (wname == "left" and is_floor_mode) else 0.064
           p_list = (
-              (38.0, float(np.clip(z_rim - 0.020, z_min_side, 0.118))),
-              (36.0, float(np.clip(z_rim - 0.025, 0.062, 0.118))),
+              (34.0, float(np.clip(z_rim - 0.032, z_min_side, 0.114))),
+              (38.0, float(np.clip(z_rim - 0.022, z_min_side, 0.118))),
               (42.0, float(np.clip(z_rim - 0.030, 0.064, 0.120))),
           )
         if wname == "front":
-          # Round 4: strictly positive cross-vamp chirality (+38 deg preferred; forbid < 0 deg so
-          # +45..+60 deg shoes never select -25 deg and axial yaw~0 shoes match round2_shoe_03's CoM grip!).
-          yd_offs = (38.0, 32.0, 44.0, 26.0, 20.0, 12.0, 0.0)
+          # Round 5b: strictly positive cross-vamp chirality (+52 deg clears forefoot/toe-box on axial
+          # yaw~0 shoes while keeping thumb deep in collar & fingers wrapping side of vamp/eyestay!).
+          yd_offs = (52.0, 44.0, 38.0, 58.0, 30.0, 20.0, 0.0)
         elif wname == "rear":
           yd_offs = (0.0, -22.0, 22.0, -38.0, 38.0, -52.0, 52.0)
         else:
@@ -549,7 +552,8 @@ class DexterousShoePolicy(StrategyGraspPolicy):
           for pitch_d, z_g in p_list:
             r_g = hand_target_rot("top_down", yaw_deg=yd, pitch_deg=pitch_d, roll_deg=0.0)
             # Round 4d: pure vertical micro-lift (r_s = r_g) clears floor cleanly before any wrist
-            # pitch tilt, preventing -10 deg wrist pry while the shoe sole still rests on the floor!
+            # pitch tilt; during full G5 lift (`r_l`), a gentle -6 deg pitch reduction (smoothed by
+            # LiftHoldPlaceSkill's proportional ramp) tips fingers slightly UP to cradle bare-PLA loads!
             r_s = r_g.copy()
             r_l = hand_target_rot("top_down", yaw_deg=yd, pitch_deg=6.0 if is_real_shelf else max(18.0, pitch_d - 6.0), roll_deg=0.0)
             g_pt = np.array([float(cav[0]), float(cav[1]), z_g]) + f_off * fwd + l_off * left
@@ -597,7 +601,7 @@ class DexterousShoePolicy(StrategyGraspPolicy):
                     abs(yd_off)
                     if wname not in ("front", "rear")
                     else (
-                        abs(yd_off - 38.0)
+                        abs(yd_off - 52.0)
                         if wname == "front"
                         else (0.0 if yd_off in (0.0, -22.0, 22.0) else 10.0)
                     )
@@ -642,9 +646,12 @@ class DexterousShoePolicy(StrategyGraspPolicy):
       if h_loc < 0.062:
         # Flat slide sandal (52-58 mm strap): z >= 0.063 guarantees > 6 mm floor clearance across ALL 240 eps (0 cols!)
         return ((36.0, 0.063), (40.0, 0.064), (44.0, 0.066), (48.0, 0.068)), "power_wrap", 16.0
-      if h_loc < 0.076:
-        # Low-profile loafer / flat shoe on side
-        return ((44.0, 0.064), (48.0, 0.067), (40.0, 0.063), (52.0, 0.070)), "power_wrap", 30.0
+      if h_loc < 0.105:
+        # Chunky EVA slide slipper / low loafer / mid-profile side shoe (62-105 mm):
+        # Round 5d: lower pitch (30-34 deg) + deeper z_g (52-55 mm) drops thumb -38 mm deeper
+        # (z_th=44-50 mm vs 84 mm at p=46/z=66!) so thumb & fingers clamp the vertical sidewalls
+        # instead of skimming the slick top arch dome!
+        return ((30.0, 0.052), (34.0, 0.055), (28.0, 0.050), (38.0, 0.058), (44.0, 0.064)), "power_wrap", 22.0
       if h_loc < 0.128:
         # Standard sneaker / chunky running shoe on side or upside down (real sand shoe = 109-119 mm!)
         return ((46.0, 0.066), (44.0, 0.065), (50.0, 0.068), (42.0, 0.064), (54.0, 0.071)), "power_wrap", 30.0
@@ -676,7 +683,8 @@ class DexterousShoePolicy(StrategyGraspPolicy):
             z_g_use = max(z_g_use, 0.070)
             fwd_off = max(fwd_off, 0.036)
           r_g = hand_target_rot("top_down", yaw_deg=yd, pitch_deg=pitch_d, roll_deg=0.0)
-          r_s = hand_target_rot("top_down", yaw_deg=yd, pitch_deg=max(scoop_floor, pitch_d - 10.0), roll_deg=0.0)
+          # Round 5: pure vertical micro-lift (r_s = r_g) prevents 0.28 rad IK twist / 5122 mA jam in G4!
+          r_s = r_g.copy()
           r_l = hand_target_rot("top_down", yaw_deg=yd, pitch_deg=max(scoop_floor - 2.0, pitch_d - 12.0), roll_deg=0.0)
           g_pt = np.array([tx, ty, z_g_use]) + fwd_off * fwd - 0.008 * left
           app_z = min(0.45, max(z_g_use + 0.115, float(p.height_m) + 0.070))
@@ -734,9 +742,14 @@ class DexterousShoePolicy(StrategyGraspPolicy):
     is_nd = bool(cand.get("is_neg_diag", False))
     score = 0.0
 
-    # On retry, strongly prefer an UNTRIED grasp family!
-    if fam in self._attempted_families:
-      score -= 5.0
+    # Round 5 Strategy-Diversity Retry: strongly reject repeating the EXACT failed strategy (e.g.
+    # `thumb_in_cav_front`) while keeping untried sidewall clamps (`thumb_in_cav_left/right`) &
+    # `com_ortho_wrap` available for genuine mechanical diversity on attempt >= 1!
+    strat = str(cand.get("strategy", ""))
+    if strat and strat in self._attempted_strategies:
+      score -= 5.5
+    elif fam in self._attempted_families:
+      score -= 0.6 if fam == "thumb_in_cav" else 5.0
 
     # True hollow collar -> Thumb-in-Cavity + 4-Finger Exterior Wrap is mechanical form closure!
     has_deep_collar = p.collar_walls is not None and p.cavity_depth_m >= 0.036
@@ -914,6 +927,7 @@ class DexterousShoePolicy(StrategyGraspPolicy):
         self._synergy = cand["synergy"]
         self._s_pre = cand["pre_s"].copy()
         self._attempted_families.add(str(cand["family"]))
+        self._attempted_strategies.add(str(cand["strategy"]))
         self.last_plan_meta = {
             "perceived_state": p.state,
             "family": cand["family"],
@@ -975,6 +989,7 @@ class DexterousShoePolicy(StrategyGraspPolicy):
         self._synergy = cand["synergy"]
         self._s_pre = cand["pre_s"].copy()
         self._attempted_families.add(str(cand["family"]))
+        self._attempted_strategies.add(str(cand["strategy"]))
         self.last_plan_meta = {
             "perceived_state": p.state,
             "family": cand["family"],

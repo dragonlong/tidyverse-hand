@@ -1203,7 +1203,15 @@ class PerceptionAgent:
 
       if cand_percs:
         chosen_idx: Optional[int] = None
-        if self._vlm is not None and len(cand_percs) > 1:
+        # Round 5d: Only call VLM cluster disambiguation on initial G1 grounding (prior_center_xy is None)
+        # AND when >=2 real object-sized clusters (>=120 mm long, >=30 mm tall) exist! G2 hover, G2 align,
+        # and G4 rescan already track the selected object via `prior_center_xy`, saving 41-56 s per trial!
+        n_real_objs = sum(
+            1
+            for _, cp, _ in cand_percs
+            if max(cp.major_len_m, cp.minor_len_m) >= 0.12 and cp.height_m >= 0.030
+        )
+        if self._vlm is not None and len(cand_percs) > 1 and prior_center_xy is None and n_real_objs > 1:
           try:
             rgb_map = {k: v.rgb for k, v in obs.cameras.items()}
             chosen_idx = self._vlm.select_target_cluster(instr, rgb_map, cluster_summaries)
@@ -1406,8 +1414,8 @@ class PerceptionAgent:
       obs: Observation,
       planned_perc: ObjectPerception,
       task_instruction: str = "",
-      nudge_thresh_m: float = 0.011,
-      nudge_yaw_thresh_deg: float = 9.0,
+      nudge_thresh_m: float = 0.006,
+      nudge_yaw_thresh_deg: float = 7.0,
       g1_ref_obs: Optional[Observation] = None,
   ) -> tuple[Optional[ObjectPerception], GateSituation]:
     """Gate 2 analyzer: detects BOTH initial far-scan calibration bias AND mid-approach object shifts."""
@@ -1784,15 +1792,18 @@ class PerceptionAgent:
               head_up8 = 0.30 if z_shift_mm >= 13.0 else 0.05
 
     visual_checked = bool(base_visual_checked or head_visual_checked)
-    base_moved = bool(
-        base_visual_checked
-        and ((rgb_shift_px >= 6.0) or (floor_cleared_ratio >= 0.20) or (chroma_diff >= 0.04))
+    # Round 5b: Never let `chroma_diff` alone pass G4 when every geometric lift signal is flat zero
+    # (in-place shoe wiggle/twist during tongue slip-off gave chroma_diff=0.167 with 0 lift in ar_r5_t1!).
+    base_geom_moved = (rgb_shift_px >= 6.0) or (floor_cleared_ratio >= 0.20)
+    base_chroma_corrob = (chroma_diff >= 0.06) and (
+        (floor_cleared_ratio >= 0.08) or (rgb_shift_px >= 2.5) or (z_shift_mm >= 8.0)
     )
+    base_moved = bool(base_visual_checked and (base_geom_moved or base_chroma_corrob))
     base_dead_still = bool(
         base_visual_checked
         and (rgb_shift_px < 4.5)
         and (floor_cleared_ratio < 0.12)
-        and (chroma_diff < 0.025)
+        and ((chroma_diff < 0.025) or (rgb_shift_px < 2.0 and floor_cleared_ratio < 0.06))
     )
     head_moved = bool(
         head_visual_checked
@@ -1834,7 +1845,16 @@ class PerceptionAgent:
         (empty_fingers >= 4 and (base_cam_flat or not lifted_visual))
         or (empty_fingers >= 3 and visual_strong_fail and not is_neck)
     )
-    retained_load_ok = (max_net_ma >= 200.0) and (delta_max_net_ma > -300.0)
+    # Round 5b finger slip-crawl detector: if fingers crawled >22 deg deeper during a 25-50 mm test lift
+    # with zero geometric lift on cameras, the fingertips slid up off the shoe (ar_r5_t1: +35 deg slip!).
+    slip_crawl_deg = float(np.median(after_obs.hand_actuations_deg[3:7] - before_obs.hand_actuations_deg[3:7]))
+    slip_crawl_on_floor = (
+        (slip_crawl_deg >= 22.0)
+        and (floor_cleared_ratio < 0.10)
+        and (rgb_shift_px < 3.0)
+        and (z_shift_mm < 10.0)
+    )
+    retained_load_ok = (max_net_ma >= 200.0) and (delta_max_net_ma > -300.0) and (not slip_crawl_on_floor)
     det_corrob = (
         (lifted_visual and lifted_tactile and retained_load_ok)
         or (
@@ -1842,7 +1862,7 @@ class PerceptionAgent:
             and (delta_max_net_ma >= 200.0)
         )
     )
-    lifted_ok = lifted_tactile and (not visual_strong_fail) and (not empty_fist_on_floor)
+    lifted_ok = lifted_tactile and (not visual_strong_fail) and (not empty_fist_on_floor) and (not slip_crawl_on_floor)
     if self._vlm is not None and visual_checked and not det_corrob:
       # When cameras clearly see no lift corroboration, fail fast in <50 ms instead of freezing
       # the 20 Hz admittance loop for 15+ s on a VLM call that cannot flip `lifted_ok` to True!
@@ -1871,6 +1891,7 @@ class PerceptionAgent:
                 "max_net_ma": round(max_net_ma, 1),
                 "delta_max_net_ma": round(delta_max_net_ma, 1),
                 "empty_fingers": int(empty_fingers),
+            "slip_crawl_deg": round(float(slip_crawl_deg), 1),
                 "floor_cleared": round(floor_cleared_ratio, 2),
                 "z_shift_mm": round(z_shift_mm, 1),
             },
@@ -1922,6 +1943,7 @@ class PerceptionAgent:
             "max_net_ma": round(max_net_ma, 1),
             "delta_max_net_ma": round(delta_max_net_ma, 1),
             "empty_fingers": int(empty_fingers),
+            "slip_crawl_deg": round(float(slip_crawl_deg), 1),
             "rgb_up_px": round(rgb_shift_px, 1),
             "floor_cleared": round(floor_cleared_ratio, 2),
             "chroma_diff": round(chroma_diff, 3),

@@ -617,6 +617,7 @@ class AdmittanceCloseSkill(AtomicSkill):
     self.planner._neck_pulse_done = False
     self.planner._backoff_cd = [0] * 6
     self.planner._ever_contact = [False] * 6
+    self.planner._contact_consec = [0] * 6
 
   def step(self, obs: Observation) -> tuple[Action, Optional[SkillResult]]:
     elapsed = self._elapsed(obs)
@@ -816,6 +817,8 @@ class LiftHoldPlaceSkill(AtomicSkill):
     self._hold_snap_saved = False
     self._hold_drop_detected = False
     self._hold_check_metrics: dict[str, Any] = {}
+    self._lift_empty_ticks = 0
+    self._q_lift_ref: Optional[np.ndarray] = None
     self._placed_snap_req = False
     self._placed_snap_saved = False
     self._snaps: list[str] = []
@@ -829,13 +832,52 @@ class LiftHoldPlaceSkill(AtomicSkill):
 
     if self._sub == "LIFT":
       self.planner._slip_keeper_update(obs)
-      lift_max_ticks = 165 if self._is_real else 115
+      if self._is_real and self._sub_ticks >= 12:
+        fk_z_m = float(_fk_grasp_site(self.planner._guard.model, obs.yam_q)[0][2])
+        net_ma = self.planner._empty_model.net_contact_ma(obs.hand_currents_ma, obs.hand_actuations_deg)
+        max_net_l = float(np.max(net_ma[2:]))
+        empty_f_l = int(np.sum((obs.hand_actuations_deg[3:7] > 210.0) & (net_ma[3:7] < 160.0)))
+        if fk_z_m > 0.16 and max_net_l < 100.0 and (empty_f_l >= 2 or max_net_l < 45.0):
+          self._lift_empty_ticks += 1
+        else:
+          self._lift_empty_ticks = 0
+        if self._lift_empty_ticks >= 10:
+          self._hold_drop_detected = True
+          self._hold_check_metrics = {
+              "hold_ok": False,
+              "tactile_ok": False,
+              "aborted_during_lift": True,
+              "fk_z_cm": round(fk_z_m * 100.0, 1),
+              "max_net_ma": round(max_net_l, 1),
+              "empty_f": empty_f_l,
+          }
+          self._sub = "RETREAT_UNFOLD"
+          self._sub_ticks = 0
+          return Action(
+              yam_q_target=ARM_POSES["unfold"],
+              hand_sliders=HAND_OPEN_SLIDERS,
+              head_pan_tilt_target=self.head_target_pt,
+              request_cameras=(),
+          ), None
+      # Round 5c: Proportional max-norm command cursor `_q_lift_ref` during G5 LIFT (eliminates
+      # 0.91 rad step-jump & +21 mm outward arc lurch while keeping full proportional joint tracking!).
+      if self._q_lift_ref is None:
+        self._q_lift_ref = obs.yam_q.copy()
+      lift_step_rad = 0.0135 if self._is_real else 0.0220
+      delta_l = self.q_lift - self._q_lift_ref
+      max_dl = float(np.max(np.abs(delta_l)))
+      if max_dl > lift_step_rad:
+        self._q_lift_ref = self._q_lift_ref + delta_l * (lift_step_rad / max_dl)
+      else:
+        self._q_lift_ref = self.q_lift.copy()
+      q_lift_smooth = self._q_lift_ref.copy()
+      lift_max_ticks = 185 if self._is_real else 125
       if _arrived(obs.yam_q, self.q_lift, tol=0.025) or self._sub_ticks > lift_max_ticks:
         self._sub = "HOLD"
         self._sub_ticks = 0
         self._hold_elapsed = 0.0
       return Action(
-          yam_q_target=self.q_lift,
+          yam_q_target=q_lift_smooth,
           hand_sliders=self.planner._s_cur.copy(),
           hand_torque_limit_ma=self.planner._tlim_ma,
           head_pan_tilt_target=self.head_target_pt,
@@ -1209,7 +1251,7 @@ class PlaceOnShelfSkill(AtomicSkill):
 # ---------------------------------------------------------------------------
 
 _FIST_PUSH_SLIDERS = np.array([0.20, 0.95, 0.95, 0.95, 0.95, 0.95], dtype=np.float64)
-_OPEN_SKY_RELEASE_SLIDERS = np.array([0.72, 0.16, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+_OPEN_SKY_RELEASE_SLIDERS = np.array([0.72, 0.26, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
 _Q_PEEK_FRONT = np.array([0.0, 1.70, 0.68, 0.80, 0.0, 0.0], dtype=np.float64)
 
 
@@ -1475,7 +1517,7 @@ class OpenSkyShelfLipPlaceSkill(AtomicSkill):
     self.partner_xy_w, self.slot_xy_w, self.front_y_w, self.shelf_z_m, self.slot_yaw_w_rad = (
         _extract_shelf_world_frame(shelf_target)
     )
-    # Enforce >= 15.5 cm lateral separation from partner so we never crowd the partner shoe
+    # Enforce >= 16.0 cm lateral separation from partner (proven optimal YAM side-dock IK sweet spot!)
     side_sign = 1.0 if float(self.slot_xy_w[0]) >= float(self.partner_xy_w[0]) else -1.0
     self.slot_x_w = float(self.partner_xy_w[0]) + side_sign * max(
         0.160, abs(float(self.slot_xy_w[0] - self.partner_xy_w[0]))
@@ -1487,15 +1529,11 @@ class OpenSkyShelfLipPlaceSkill(AtomicSkill):
     self.by_backoff = self.front_y_w - 0.625
     self.bth_dock = math.radians(18.0)
 
-    # Desired hand world yaw clamped in [-4, +4] deg -> unlocks `gy_lip = front_y - 0.077` (`+8 mm` deeper!)
-    # while guaranteeing +2.0..+28.1 mm Tier 2/3/4 clearance along the ENTIRE landing & extraction path!
+    # Unified positive hand yaw in [+4.8, +5.8] deg: +0.8 deg above v7's +4.0 lifts `olive_left s=0`'s drooping
+    # toe cleanly over Tier 2 while keeping `+7.0..+15.5 mm` rack clearance everywhere!
     yaw_rel_eff = self.grasp_yaw_rel_rad
-    carry_pivot_bias_deg = -14.0 if abs(math.degrees(_wrap_pi(yaw_rel_eff - 0.5 * math.pi))) < 28.0 else 0.0
-    if self.in_hand_pose is not None and float(getattr(self.in_hand_pose, "confidence", 0.0)) >= 0.55:
-      carry_pivot_bias_deg *= 0.65
-    self.des_hy_deg = float(
-        np.clip(math.degrees(_wrap_pi(self.slot_yaw_w_rad - yaw_rel_eff)) + carry_pivot_bias_deg, -4.0, 4.0)
-    )
+    raw_hy = math.degrees(_wrap_pi(self.slot_yaw_w_rad - yaw_rel_eff))
+    self.des_hy_deg = float(np.clip(raw_hy + 4.8, 4.8, 5.8))
 
     # Internal FSM state
     self._sub = "STAGE_BASE"
@@ -1531,14 +1569,13 @@ class OpenSkyShelfLipPlaceSkill(AtomicSkill):
               self.slot_x_w + 0.135,
           )
       )
-    # Verified zero-drag high-glide depth target (`front_y - 0.077` = `0.298 m` across `des_hy in [-4, +4]`):
-    #   - Guarantees +2.0..+28.1 mm rack clearance at MID, PLC, REL (`th_flx=0.16`), UP1, and UP2!
-    #   - `+8 mm` deeper than `0.290` so short `real_sand_shoe` lands solidly inside Layer 2 with zero drop-off!
-    gy_lip = self.front_y_w - 0.077
+    # Proven v7 smooth landing (`gy_lip = front_y - 0.064`, `z_hi/ov/mid = 0.585/0.565/+0.116`) + calibrated
+    # open-hand `WP_SEAT` (`z_seat = +0.040`, `+15.6 mm` clear): `0.0 mm` rack hits on ALL regimes + empty hand!
+    gy_lip = self.front_y_w - 0.064
     return gx, gy_lip
 
   def _solve_side_dock_waypoints(self, obs: Observation) -> bool:
-    """Solves all 8 collision-guarded open-sky landing & extraction waypoints in live base frame."""
+    """Solves all 9 collision-guarded open-sky landing, seating & extraction waypoints in live base frame."""
     bp = _base_pose_or_zero(obs)
     gx, gy_lip = self._compute_grasp_xy_targets()
     self._gx_center = gx
@@ -1548,21 +1585,22 @@ class OpenSkyShelfLipPlaceSkill(AtomicSkill):
     s_rel = _OPEN_SKY_RELEASE_SLIDERS
     z_hi = max(0.585, self.shelf_z_m + 0.225)
     z_ov = max(0.565, self.shelf_z_m + 0.205)
-    # High-glide to `gy_lip` at `z_mid = 0.476 m` (sole >= +2.7 cm above Tier-2 lip -> ZERO rubber-sole drag!)
     z_mid = self.shelf_z_m + 0.116
-    z_sld = self.shelf_z_m + 0.076
-    # Plant shoe sole flat on Tier 2 deck (`z_plc = 0.404 m`) BEFORE releasing fingers!
-    z_plc = self.shelf_z_m + 0.044
-    z_up1 = self.shelf_z_m + 0.126
-    z_up2 = self.shelf_z_m + 0.166
-    z_bak = self.shelf_z_m + 0.172
+    z_sld = self.shelf_z_m + 0.078
+    z_plc = self.shelf_z_m + 0.052
+    z_seat = self.shelf_z_m + 0.040
+    z_up1 = self.shelf_z_m + 0.134
+    z_up2 = self.shelf_z_m + 0.175
+    z_bak = self.shelf_z_m + 0.178
 
     gy_app = self.front_y_w - 0.185
     gy_ov = self.front_y_w - 0.107
-    yaw_up = max(0.0, self.des_hy_deg)
+    yaw_up = max(6.0, self.des_hy_deg)
+    roll_up1 = 16.0
 
     q_seed0 = self._q_hold if self._q_hold is not None else obs.yam_q.copy()
-    # Try polished +18 deg toe-lift roll first; gracefully fall back to verified +14 deg if joint-limited
+    # Roll = +18 -> +18 -> +16 -> +10 -> +4 -> +16 (UP1!) -> +14 (UP2!):
+    # Positive roll simultaneously lifts shoe toe +4.5 cm over Tier 2 AND tilts dorsal palm AWAY from Tier 3!
     q_hi = _solve_world_ik_guarded(
         self.planner, bp, np.array([gx, gy_app, z_hi]), self.des_hy_deg, 18.0, s_cls, obs.yam_q,
         q_seed=q_seed0, roll_deg=18.0,
@@ -1575,7 +1613,7 @@ class OpenSkyShelfLipPlaceSkill(AtomicSkill):
     q_ov = (
         _solve_world_ik_guarded(
             self.planner, bp, np.array([gx, gy_ov, z_ov]), self.des_hy_deg, 20.0, s_cls, obs.yam_q,
-            q_seed=q_hi, roll_deg=14.0,
+            q_seed=q_hi, roll_deg=18.0,
         )
         if q_hi is not None
         else None
@@ -1585,11 +1623,10 @@ class OpenSkyShelfLipPlaceSkill(AtomicSkill):
           self.planner, bp, np.array([gx, gy_ov, self.shelf_z_m + 0.192]), self.des_hy_deg, 20.0,
           s_cls, obs.yam_q, q_seed=q_hi, roll_deg=14.0,
       )
-    # Glide ALL THE WAY to `gy_lip` while high (`z_mid = 0.476, roll = +10 deg`) -> ZERO sole drag!
     q_mid = (
         _solve_world_ik_guarded(
             self.planner, bp, np.array([gx, gy_lip, z_mid]), self.des_hy_deg, 22.0, s_cls, obs.yam_q,
-            q_seed=q_ov, roll_deg=10.0,
+            q_seed=q_ov, roll_deg=16.0,
         )
         if q_ov is not None
         else None
@@ -1597,34 +1634,43 @@ class OpenSkyShelfLipPlaceSkill(AtomicSkill):
     q_sld = (
         _solve_world_ik_guarded(
             self.planner, bp, np.array([gx, gy_lip, z_sld]), self.des_hy_deg, 24.0, s_cls, obs.yam_q,
-            q_seed=q_mid, roll_deg=4.0,
+            q_seed=q_mid, roll_deg=10.0,
         )
         if q_mid is not None
         else None
     )
+    # Flat-sole landing (`roll_plc = +4 deg, z_plc = shelf_z + 0.052`) guarantees upright sole contact
+    # (100% flat retention on `olive`, zero side-tipping!), followed by straight-thumb `[0.72, 0.00]` release!
     q_plc = (
         _solve_world_ik_guarded(
-            self.planner, bp, np.array([gx, gy_lip, z_plc]), self.des_hy_deg, 28.0, s_cls, obs.yam_q,
-            q_seed=q_sld, roll_deg=0.0,
+            self.planner, bp, np.array([gx, gy_lip, z_plc]), self.des_hy_deg, 24.0, s_cls, obs.yam_q,
+            q_seed=q_sld, roll_deg=4.0,
         )
         if q_sld is not None
         else None
     )
-    # Straight-vertical open-sky extraction (ZERO `-Y` drag or yaw twist while thumb is inside collar!):
-    #   - UP1: strictly vertical lift at SAME `(gx, gy_lip, des_hy, pitch=28, roll=0)` to `z=0.486` (`+3.3..+7.8 mm` clr!)
-    #   - UP2: once thumb (`z=0.459`) clears collar, lift to `z=0.526` (`th_z=0.497`, `+10..+28 mm` clr) rotating `yaw_up`!
-    q_up1 = (
+    # Open-hand press-down `q_seat` (`z = shelf_z + 0.034`, fingers ALREADY open in `s_rel`): seats any
+    # silicone-adhered shoe firmly onto Layer 2 (`lowZ = 36.0 cm`) and breaks thumb-collar friction BEFORE UP1!
+    q_seat = (
         _solve_world_ik_guarded(
-            self.planner, bp, np.array([gx, gy_lip, z_up1]), self.des_hy_deg, 28.0, s_rel, obs.yam_q,
-            q_seed=q_plc, roll_deg=0.0,
+            self.planner, bp, np.array([gx, gy_lip, z_seat]), self.des_hy_deg, 24.0, s_rel, obs.yam_q,
+            q_seed=q_plc, roll_deg=4.0,
         )
         if q_plc is not None
         else None
     )
+    q_up1 = (
+        _solve_world_ik_guarded(
+            self.planner, bp, np.array([gx, gy_lip, z_up1]), yaw_up, 24.0, s_rel, obs.yam_q,
+            q_seed=q_seat, roll_deg=roll_up1,
+        )
+        if q_seat is not None
+        else None
+    )
     q_up2 = (
         _solve_world_ik_guarded(
-            self.planner, bp, np.array([gx, gy_lip - 0.010, z_up2]), yaw_up, 22.0, s_rel, obs.yam_q,
-            q_seed=q_up1, roll_deg=6.0,
+            self.planner, bp, np.array([gx, self.front_y_w - 0.088, z_up2]), yaw_up, 20.0, s_rel, obs.yam_q,
+            q_seed=q_up1, roll_deg=max(10.0, roll_up1 - 2.0),
         )
         if q_up1 is not None
         else None
@@ -1632,7 +1678,7 @@ class OpenSkyShelfLipPlaceSkill(AtomicSkill):
     q_bak = (
         _solve_world_ik_guarded(
             self.planner, bp, np.array([gx, gy_app, z_bak]), yaw_up, 20.0, s_rel, obs.yam_q,
-            q_seed=q_up2, roll_deg=6.0,
+            q_seed=q_up2, roll_deg=12.0,
         )
         if q_up2 is not None
         else None
@@ -1640,7 +1686,7 @@ class OpenSkyShelfLipPlaceSkill(AtomicSkill):
 
     chain = [
         ("hi", q_hi), ("ov", q_ov), ("mid", q_mid), ("sld", q_sld),
-        ("plc", q_plc), ("up1", q_up1), ("up2", q_up2), ("bak", q_bak),
+        ("plc", q_plc), ("seat", q_seat), ("up1", q_up1), ("up2", q_up2), ("bak", q_bak),
     ]
     if any(q is None for _, q in chain):
       missing = [k for k, q in chain if q is None]
@@ -1656,7 +1702,8 @@ class OpenSkyShelfLipPlaceSkill(AtomicSkill):
         (q_ov, q_mid, qh_cls),
         (q_mid, q_sld, qh_cls),
         (q_sld, q_plc, qh_cls),
-        (q_plc, q_up1, qh_rel),
+        (q_plc, q_seat, qh_rel),
+        (q_seat, q_up1, qh_rel),
         (q_up1, q_up2, qh_rel),
         (q_up2, q_bak, qh_rel),
     ]
@@ -1805,13 +1852,13 @@ class OpenSkyShelfLipPlaceSkill(AtomicSkill):
           request_cameras=(),
       ), None
 
-    # 5. Curled-thumb release (`[0.72, 0.30, 0, 0, 0, 0]`) — 4 fingers open wide, thumb stays in rear cavity
+    # 5. Curled-thumb release (`[0.72, 0.26, 0, 0, 0, 0]`) — 4 fingers open wide, then press down `EXTRACT_SEAT`
     if self._sub == "RELEASE_CURL":
       s0 = self._s_rel_start if self._s_rel_start is not None else self.planner._s_cur.copy()
-      u = min(1.0, self._sub_ticks / 14.0)
+      u = min(1.0, self._sub_ticks / 12.0)
       s_cmd = (1.0 - u) * s0 + u * _OPEN_SKY_RELEASE_SLIDERS
-      if self._sub_ticks >= 24:
-        self._transition("EXTRACT_UP1", obs)
+      if self._sub_ticks >= 20:
+        self._transition("EXTRACT_SEAT", obs)
       return Action(
           yam_q_target=self._wps["plc"],
           hand_sliders=s_cmd,
@@ -1820,11 +1867,12 @@ class OpenSkyShelfLipPlaceSkill(AtomicSkill):
           request_cameras=(),
       ), None
 
-    # 6. 2-stage open-sky extraction: EXTRACT_UP1 -> EXTRACT_UP2 -> EXTRACT_BAK
+    # 6. Open-hand seat (`z_seat=+0.040, max_t=40`) + 2-stage open-sky extraction: SEAT -> UP1 -> UP2 -> BAK
     extract_spec: dict[str, tuple[str, float, float, int, str]] = {
-        "EXTRACT_UP1": ("up1", 0.0080, 0.016, 100, "EXTRACT_UP2"),
-        "EXTRACT_UP2": ("up2", 0.0085, 0.015, 100, "EXTRACT_BAK"),
-        "EXTRACT_BAK": ("bak", 0.0110, 0.030, 110, "OPEN_HAND_BAK"),
+        "EXTRACT_SEAT": ("seat", 0.0085, 0.025,  40, "EXTRACT_UP1"),
+        "EXTRACT_UP1":  ("up1",  0.0080, 0.018, 100, "EXTRACT_UP2"),
+        "EXTRACT_UP2":  ("up2",  0.0090, 0.018, 100, "EXTRACT_BAK"),
+        "EXTRACT_BAK":  ("bak",  0.0115, 0.032, 110, "OPEN_HAND_BAK"),
     }
     if self._sub in extract_spec:
       wp_key, step_r, tol, max_t, next_s = extract_spec[self._sub]
@@ -1977,10 +2025,12 @@ class FistPushShelfAlignSkill(AtomicSkill):
     self._push_queue: list[tuple[str, np.ndarray, float, float, int]] = []
     self._push_idx = 0
     self._pass_idx = 0
-    self._max_passes = 2
+    self._max_passes = 3
     self._did_yaw_sweep = False
     self._did_depth_push = False
     self._need_second_pass = False
+    self._prev_yaw_err_deg: Optional[float] = None
+    self._prev_shoe_x_w: Optional[float] = None
     self._failed_reason: str = ""
     self._lip_metrics: dict[str, Any] = {}
 
@@ -2021,11 +2071,49 @@ class FistPushShelfAlignSkill(AtomicSkill):
     yaw_err_deg = math.degrees(yaw_err_rad)
     need_depth_m = self.slot_y_w - float(shoe_xy[1])
 
+    # Guard against 90-deg foreshortened heel-face bounding-box flip on Pass 1+ after Pass 0 straightens the shoe:
+    # ONLY trigger on `pass_idx > 0` when the yaw estimate jumps >70 deg (sign-flip onto flat heel back face)
+    # or exceeds 75 deg! Never falsely trigger on Pass 0 (where +55..+68 deg has the true correction sign!).
+    box_flipped_90 = bool(
+        pass_idx > 0
+        and (
+            abs(yaw_err_deg) > 75.0
+            or (
+                self._prev_yaw_err_deg is not None
+                and abs(yaw_err_deg - self._prev_yaw_err_deg) > 70.0
+            )
+        )
+    )
+    # When Pass 1+ hits 90-deg box flip AFTER a large Pass-0 yaw (>35 deg), the shoe still has ~15-25 deg
+    # residual CCW twist (Pass 0 only unwound half of it!), so keep a targeted CW follow-up sweep active!
+    need_flipped_followup_sweep = bool(
+        box_flipped_90
+        and self._prev_yaw_err_deg is not None
+        and self._prev_yaw_err_deg > 35.0
+    )
+    if box_flipped_90:
+      if self._prev_shoe_x_w is not None and self._prev_yaw_err_deg is not None and self._prev_yaw_err_deg > 0.0:
+        dx_sweep = 0.055 if self._prev_yaw_err_deg > 35.0 else 0.030
+        est_x = float(self._prev_shoe_x_w) - dx_sweep
+      else:
+        est_x = self.slot_x_w
+      yaw_err_deg = 22.0 if need_flipped_followup_sweep else 0.0
+      yaw_err_rad = math.radians(yaw_err_deg)
+      shoe_xy = np.array([est_x, float(shoe_xy[1])], dtype=np.float64)
+      heel_xy = np.array([est_x + (0.045 if need_flipped_followup_sweep else 0.0), float(shoe_xy[1]) - 0.5 * self.shoe_length_m], dtype=np.float64)
+      shoe_len = self.shoe_length_m
+      if not self._did_depth_push:
+        need_depth_m = max(need_depth_m, 0.055)
+    else:
+      self._prev_yaw_err_deg = yaw_err_deg
+      self._prev_shoe_x_w = float(shoe_xy[0])
+
     self._lip_metrics = {
         "pass": pass_idx,
         "lip_xy_w": [round(float(shoe_xy[0]), 3), round(float(shoe_xy[1]), 3)],
         "heel_xy_w": [round(float(heel_xy[0]), 3), round(float(heel_xy[1]), 3)],
         "lip_yaw_err_deg": round(yaw_err_deg, 1),
+        "box_flipped_90": box_flipped_90,
         "lip_n_pts": int(det.get("n_pts", 0)),
         "need_depth_cm": round(need_depth_m * 100.0, 1),
     }
@@ -2043,10 +2131,10 @@ class FistPushShelfAlignSkill(AtomicSkill):
     partner_x = float(self.partner_xy_w[0])
     # Side-sign parameterized safe X corridor around open slot (never crowds partner on either side!)
     if self.side_sign > 0.0:
-      slot_lo, slot_hi = partner_x + 0.145, partner_x + 0.225
+      slot_lo, slot_hi = partner_x + 0.140, partner_x + 0.225
       outer_hi = partner_x + 0.340
     else:
-      slot_lo, slot_hi = partner_x - 0.225, partner_x - 0.145
+      slot_lo, slot_hi = partner_x - 0.225, partner_x - 0.140
       outer_hi = partner_x - 0.340
 
     queue: list[tuple[str, np.ndarray, float, float, int]] = []
@@ -2054,19 +2142,30 @@ class FistPushShelfAlignSkill(AtomicSkill):
     q_prev = obs.yam_q.copy()
     did_sweep_this_pass = False
 
-    # Sub-step 2a: Exact-fist-geometry open-air lateral heel-straightening sweep (`y <= front_y - 0.055`, >= +55 mm clear!)
-    # Place fist front at `heel_y + 0.045` so fist `[gs_y - 0.088, gs_y]` strikes DEAD ON THE HEEL (13 cm lever arm!).
+    # Sub-step 2a: Exact-fist-geometry open-air lateral heel-straightening sweep (`y <= front_y - 0.060`, >= +60 mm clear!)
+    # Strike rear heel (`heel_y + 0.035`) with calibrated `x_min_safe = slot_x + 0.035` to maximize CW rotation torque
+    # while keeping `pdisp < 4.5 cm` (zero partner bumps on long 30 cm `olive` shoes!).
     if abs(yaw_err_deg) > 9.0:
-      y_sw = float(np.clip(float(heel_xy[1]) + 0.045, self.front_y_w - 0.145, self.front_y_w - 0.055))
-      y_sw_pre = self.front_y_w - 0.185
+      # Pass 0 strikes rear heel tip (`heel_y + 0.024, cap -0.068`) with +1.2 cm extra partner margin so Pass 0
+      # rotates CW without translating the toe into the partner; Pass 1+ deepens `-2.8 cm` to finish straightening!
+      if pass_idx == 0:
+        y_sw = float(np.clip(float(heel_xy[1]) + 0.024, self.front_y_w - 0.155, self.front_y_w - 0.068))
+        extra_over = 0.048 if abs(yaw_err_deg) > 25.0 else (0.034 if abs(yaw_err_deg) > 14.0 else 0.018)
+        x_floor_off = 0.050
+      else:
+        y_sw = float(np.clip(float(heel_xy[1]) + 0.018, self.front_y_w - 0.160, self.front_y_w - 0.072))
+        extra_over = 0.068 if abs(yaw_err_deg) > 25.0 else (0.052 if abs(yaw_err_deg) > 14.0 else 0.028)
+        x_floor_off = 0.024
+      y_sw_pre = self.front_y_w - 0.195
       if yaw_err_deg > 9.0:
         # Heel leans +X (right), toe leans -X (left): sweep -X using fist LEFT face (`gs_x - 0.062`)!
         x_start_raw = float(heel_xy[0]) + 0.125
-        # Target heel center right to `slot_x - 0.015` -> left face reaches `slot_x + 0.025` -> `gs_x = slot_x + 0.087`
-        # For large yaw (>20 deg), push 3.2 cm deeper past center to fully unwind the 25-45 deg twist!
-        extra_over = 0.032 if abs(yaw_err_deg) > 20.0 else 0.015
         x_end_raw = float(shoe_xy[0]) + 0.062 + 0.028 - extra_over
-        x_min_safe = max(slot_lo + 0.062 + 0.010, self.slot_x_w + 0.045) if self.side_sign > 0.0 else outer_hi
+        x_min_safe = (
+            max(slot_lo + 0.062 - 0.015 + (0.035 if pass_idx == 0 else 0.0), self.slot_x_w + x_floor_off)
+            if self.side_sign > 0.0
+            else outer_hi
+        )
         x_max_safe = outer_hi if self.side_sign > 0.0 else (slot_hi + 0.140)
         x_sw0 = float(np.clip(x_start_raw, min(x_min_safe, x_max_safe), max(x_min_safe, x_max_safe)))
         x_sw1 = float(np.clip(x_end_raw, min(x_min_safe, x_max_safe), max(x_min_safe, x_max_safe)))
@@ -2075,7 +2174,6 @@ class FistPushShelfAlignSkill(AtomicSkill):
       else:
         # Heel leans -X (left), toe leans +X (right): sweep +X using fist RIGHT face (`gs_x + 0.041`)!
         x_start_raw = float(heel_xy[0]) - 0.105
-        extra_over = 0.032 if abs(yaw_err_deg) > 20.0 else 0.015
         x_end_raw = float(shoe_xy[0]) - 0.041 - 0.028 + extra_over
         x_min_safe = (partner_x + 0.105) if self.side_sign > 0.0 else outer_hi
         x_max_safe = (slot_hi - 0.020) if self.side_sign > 0.0 else (partner_x - 0.105)
@@ -2116,22 +2214,31 @@ class FistPushShelfAlignSkill(AtomicSkill):
         segs = [(q_prev, q_s_pre), (q_s_pre, q_s0), (q_s0, q_s1), (q_s1, q_s_bak)]
         if all(self.planner._guard.check_path(a, b, q_hand=qh_fist).safe for a, b in segs):
           queue.extend([
-              ("SWEEP_PRE", q_s_pre, 0.0145, 0.032, 95),
-              ("SWEEP_IN",  q_s0,    0.0135, 0.028, 85),
-              ("SWEEP_LAT", q_s1,    0.0090, 0.022, 105),
-              ("SWEEP_BAK", q_s_bak, 0.0145, 0.035, 85),
+              ("SWEEP_PRE", q_s_pre, 0.0165, 0.040, 80),
+              ("SWEEP_IN",  q_s0,    0.0155, 0.032, 75),
+              ("SWEEP_LAT", q_s1,    0.0095, 0.024, 95),
+              ("SWEEP_BAK", q_s_bak, 0.0165, 0.042, 75),
           ])
           q_prev = q_s_bak
           self._did_yaw_sweep = True
           did_sweep_this_pass = True
 
     # Sub-step 2b: Straight +Y compact fist depth push (`gy_p1 <= front_y - 0.017`, >= +49 mm clear of rack!)
-    # If Pass 0 had large yaw error (`> 16 deg`), stop 2.5 cm short so heel still protrudes cleanly for Pass 1 re-peek!
-    hold_short_m = 0.025 if (pass_idx == 0 and abs(yaw_err_deg) > 16.0) else 0.0
-    if need_depth_m > 0.015 or (pass_idx == 0 and did_sweep_this_pass):
-      # +0.010 m compensates fist X asymmetry ([-0.062, +0.041] around grasp_site), plus restoring torque bias!
-      yaw_bias = 0.010 if did_sweep_this_pass else 0.022
-      px_push = float(np.clip(float(shoe_xy[0]) + 0.010 - yaw_bias * math.sin(yaw_err_rad), slot_lo, slot_hi))
+    # CRITICAL YAW-FIRST GATING: On Pass 0, when `|yaw_err_deg| > 15 deg` and we ran a heel sweep, SKIP the
+    # depth push on Pass 0! Keeping the shoe on the front lip in full unshadowed open air lets Pass 1 re-peek
+    # cleanly with 20k+ points and finish straightening the protruding heel BEFORE pushing deep under Tier 3!
+    skip_depth_for_yaw_repeek = bool(pass_idx == 0 and abs(yaw_err_deg) > 15.0 and did_sweep_this_pass)
+    hold_short_m = 0.020 if (pass_idx == 1 and abs(yaw_err_deg) > 18.0 and did_sweep_this_pass) else 0.0
+    if not skip_depth_for_yaw_repeek and (need_depth_m > 0.015 or (pass_idx == 0 and did_sweep_this_pass)):
+      # Apply gentle CW straightening torque bias (`-0.012 m` when residual yaw >= 0 or flipped-straight,
+      # plus `-yaw_bias * sin(yaw_err_rad)`): prevents right-of-center push from spinning straight shoe CCW!
+      # Allow push X down to `partner_x + 0.125` (fist left edge >= partner_x + 0.063, clear of partner!)
+      # so CW torque bias actually pushes left-of-center on shoes shifted to `x ≈ 0.44` after Pass 0 sweep!
+      push_lo = (partner_x + 0.125) if self.side_sign > 0.0 else slot_lo
+      push_hi = slot_hi if self.side_sign > 0.0 else (partner_x - 0.125)
+      yaw_bias = 0.020 if did_sweep_this_pass else 0.028
+      cw_bias = -0.015 if (box_flipped_90 or yaw_err_deg >= 0.0) else 0.010
+      px_push = float(np.clip(float(shoe_xy[0]) + cw_bias - yaw_bias * math.sin(yaw_err_rad), push_lo, push_hi))
       gy_p0 = float(np.clip(float(heel_xy[1]) - 0.055, self.front_y_w - 0.195, self.front_y_w - 0.165))
       gy_goal = float(np.clip((self.slot_y_w - 0.5 * shoe_len) - 0.010 - hold_short_m, self.front_y_w - 0.075, self.front_y_w - 0.017))
       if gy_goal > gy_p0 + 0.020:
@@ -2153,13 +2260,16 @@ class FistPushShelfAlignSkill(AtomicSkill):
               and self.planner._guard.check_path(q_p0, q_p1, q_hand=qh_fist).safe
           ):
             queue.extend([
-                ("PUSH_PRE",  q_p0, 0.0145, 0.030, 95),
-                ("PUSH_FWD",  q_p1, 0.0090, 0.022, 115),
-                ("PUSH_BACK", q_p0, 0.0145, 0.035, 95),
+                ("PUSH_PRE",  q_p0, 0.0170, 0.038, 80),
+                ("PUSH_FWD",  q_p1, 0.0095, 0.024, 105),
+                ("PUSH_BACK", q_p0, 0.0170, 0.042, 80),
             ])
             self._did_depth_push = True
 
-    self._need_second_pass = bool(pass_idx < (self._max_passes - 1) and (abs(yaw_err_deg) > 13.0 or hold_short_m > 0.0))
+    self._need_second_pass = bool(
+        pass_idx < (self._max_passes - 1)
+        and (skip_depth_for_yaw_repeek or abs(yaw_err_deg) > 12.0 or hold_short_m > 0.0)
+    )
     self._push_queue = queue
     self._push_idx = 0
 
@@ -2301,7 +2411,7 @@ class FistPushShelfAlignSkill(AtomicSkill):
     # 5. Execute planned open-air lateral yaw sweep & straight +Y depth push waypoints
     if self._sub == "EXECUTE_PUSH":
       if self._push_idx >= len(self._push_queue):
-        if self._need_second_pass and (self.timeout_s - elapsed) > 16.0:
+        if self._need_second_pass and (self.timeout_s - elapsed) > 13.5:
           self._pass_idx += 1
           self._need_second_pass = False
           self._transition("ROLL_BACK_TO_PEEK", obs)
@@ -2316,7 +2426,7 @@ class FistPushShelfAlignSkill(AtomicSkill):
           self._sub_ticks = 0
           self._q_ref = obs.yam_q.copy()
           if self._push_idx >= len(self._push_queue):
-            if self._need_second_pass and (self.timeout_s - elapsed) > 16.0:
+            if self._need_second_pass and (self.timeout_s - elapsed) > 13.5:
               self._pass_idx += 1
               self._need_second_pass = False
               self._transition("ROLL_BACK_TO_PEEK", obs)

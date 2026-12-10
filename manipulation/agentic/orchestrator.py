@@ -37,6 +37,7 @@ from manipulation.api import (
     hand_target_rot,
     solve_yam_ik_guarded,
 )
+from manipulation.agentic.base_skills import DockBaseForGraspSkill
 from manipulation.agentic.perception_agent import (
     GateSituation,
     InHandShoePose,
@@ -49,17 +50,23 @@ from manipulation.agentic.skills import (
     AimHeadCamSkill,
     AtomicSkill,
     DescendContactWatchSkill,
+    FistPushShelfAlignSkill,
     LiftHoldPlaceSkill,
     LookAndScanSkill,
     MicroNudgeSkill,
     MovePregraspSkill,
+    OpenSkyShelfLipPlaceSkill,
     PlaceOnShelfSkill,
     RecoverLocalSkill,
     SkillResult,
     TestLiftCheckSkill,
 )
 from manipulation.policies.dexterous_shoe_policy import DexterousShoePolicy
-from manipulation.policies.perception import ObjectPerception
+from manipulation.policies.perception import (
+    ObjectPerception,
+    base_to_world_xy,
+    world_to_base_xy,
+)
 
 
 def _shift_perception(
@@ -173,6 +180,15 @@ class AgenticGraspPolicy:
     self._shelf_in_hand_obs: Optional[Observation] = None
     self._shelf_in_hand_captured: bool = False
 
+    # Round 2 Mobile Manipulation & Open-Sky Layer-2 state
+    self._allow_base: bool = False
+    self._use_open_sky_shelf: bool = False
+    self._floor_docked: bool = False
+    self._spawn_xy_world: Optional[np.ndarray] = None
+    self._pick_grasp_yaw_rel_rad: float = 0.5 * math.pi
+    self._pick_grasp_off_shoe_local: Optional[np.ndarray] = None
+    self._pick_shoe_len_m: float = 0.285
+
     # Replayable structured gate log & efficiency metrics
     self.gate_events: list[dict[str, Any]] = []
     self._total_tokens_est: int = 0
@@ -189,6 +205,13 @@ class AgenticGraspPolicy:
     self._shelf_pair_mode = bool(
         self._env_info.get("task_mode") == "shelf_pair"
         or any(k in txt_l for k in ("shelf", "rack", "partner", "pair"))
+    )
+    self._allow_base = bool(self._env_info.get("allow_base", False))
+    self._use_open_sky_shelf = bool(
+        self._shelf_pair_mode
+        and self._allow_base
+        and self._robot_version == "v03"
+        and self._env_info.get("shelf_asset", "auto") == "real"
     )
 
     req_ver = self._env_info.get("robot_version", self._robot_version)
@@ -383,6 +406,82 @@ class AgenticGraspPolicy:
         head_target_pt=self._head_target_pt,
         timeout_s=8.5 if self._is_real_env() else 7.5,
     )
+
+  def _rack_spec_from_shelf(self) -> Optional[dict[str, Any]]:
+    if self._pre_shelf_partner is None:
+      return None
+    fpt_w, n_w, t_w, _, _ = self._pre_shelf_partner.world_geometry()
+    # Note sign: ShelfPartnerTarget.shelf_normal_world points INTO shelf (+Y);
+    # check_base_obb_rack_clear expects outward normal pointing toward robot (-Y)!
+    return {
+        "front_pt_w": fpt_w,
+        "normal_w": -np.asarray(n_w, dtype=np.float64),
+        "tangent_w": t_w,
+        "half_w": 0.43,
+        "depth": 0.26,
+        "margin": 0.04,
+    }
+
+  def _record_pick_invariants(self, perc: ObjectPerception) -> None:
+    """Stores rigid hand-frame invariants at pick time (base-motion invariant, strictly camera-only)."""
+    meta = self._planner.last_plan_meta
+    fwd_pick = np.asarray(meta.get("fwd", [1.0, 0.0, 0.0]), dtype=np.float64)
+    yaw_hand_pick = math.atan2(float(fwd_pick[1]), float(fwd_pick[0]))
+    # Resolve heel->toe shoe axis strictly from perceived heel/cavity vs center
+    yaw_shoe_pick = float(perc.major_yaw_rad)
+    ref_heel = perc.heel_xy if perc.heel_xy is not None else perc.cavity_xy
+    if ref_heel is not None:
+      ht = np.asarray(perc.center_xy[:2], dtype=np.float64) - np.asarray(ref_heel[:2], dtype=np.float64)
+      if float(np.linalg.norm(ht)) > 0.015:
+        axis = np.array([math.cos(yaw_shoe_pick), math.sin(yaw_shoe_pick)], dtype=np.float64)
+        if float(np.dot(axis, ht)) < 0.0:
+          yaw_shoe_pick = float((yaw_shoe_pick + math.pi + math.pi) % (2.0 * math.pi) - math.pi)
+    self._pick_grasp_yaw_rel_rad = float(
+        (yaw_shoe_pick - yaw_hand_pick + math.pi) % (2.0 * math.pi) - math.pi
+    )
+    grp_pick = np.asarray(
+        meta.get("grasp_pt", [perc.center_xy[0], perc.center_xy[1], 0.072]),
+        dtype=np.float64,
+    )
+    diff_xy = np.asarray(perc.center_xy[:2], dtype=np.float64) - grp_pick[:2]
+    ch, sh = math.cos(-yaw_hand_pick), math.sin(-yaw_hand_pick)
+    self._pick_grasp_off_shoe_local = np.array([
+        ch * float(diff_xy[0]) - sh * float(diff_xy[1]),
+        sh * float(diff_xy[0]) + ch * float(diff_xy[1]),
+    ], dtype=np.float64)
+    self._pick_shoe_len_m = float(np.clip(perc.major_len_m, 0.24, 0.33))
+
+  def _plan_for_current_mode(self, perc: ObjectPerception, obs: Observation) -> bool:
+    """Dispatches planning cleanly between real-shelf Open-Sky side grasp and general floor planner."""
+    if self._use_open_sky_shelf:
+      sh_pt_b = None
+      sh_out_n_b = None
+      rack_front_y_w = 0.375
+      if self._pre_shelf_partner is not None:
+        fpt_w, _, _, _, _ = self._pre_shelf_partner.world_geometry()
+        rack_front_y_w = float(fpt_w[1])
+        tgt_b = self._pre_shelf_partner.to_base_frame(obs.base_pose_world)
+        if tgt_b.front_pt_base is not None and tgt_b.shelf_normal_base is not None:
+          sh_pt_b = np.asarray(tgt_b.front_pt_base, dtype=np.float64)[:2]
+          # Note sign: ShelfPartnerTarget.shelf_normal_base points INTO shelf;
+          # plan_real_shelf_side_grasp expects outward normal toward robot!
+          sh_out_n_b = -np.asarray(tgt_b.shelf_normal_base, dtype=np.float64)[:2]
+      ok = self._planner.plan_real_shelf_side_grasp(
+          perc,
+          shelf_front_pt_base=sh_pt_b,
+          shelf_normal_base=sh_out_n_b,
+          base_pose_world=obs.base_pose_world,
+          rack_front_y_world=rack_front_y_w,
+      )
+      if not ok:
+        ok = self._planner._plan_for_perception(perc, attempt=self._attempt)
+      if ok:
+        self._record_pick_invariants(perc)
+      return ok
+    ok = self._planner._plan_for_perception(perc, attempt=self._attempt)
+    if ok:
+      self._record_pick_invariants(perc)
+    return ok
 
   def _is_real_env(self) -> bool:
     return str(self._env_info.get("regime", "")).startswith("real")
@@ -785,6 +884,8 @@ class AgenticGraspPolicy:
         self._log_event("G1_shelf_peek", res_w, sit=sit_w, t_s=obs.timestamp_s)
         if partner_w is not None:
           self._pre_shelf_partner = partner_w
+          if self._allow_base and partner_w.bay_clear_h_m < 0.24:
+            self._use_open_sky_shelf = True
         # Proceed directly to top-down floor scan!
         self._stage = "G1_SCAN"
         q_scan = np.array([0.00, 1.66, 1.42, -0.76, 0.00, 0.00], dtype=np.float64) if self._robot_version == "v03" else self._planner._scan_pose()
@@ -844,10 +945,87 @@ class AgenticGraspPolicy:
             (float(self._perc.major_yaw_rad) if self._perc is not None else 0.0)
             + (yaw_hand_cur - yaw_hand_pick)
         )
-        in_hand_pose = self._agent.estimate_in_hand_shoe_pose(in_hand_src, pred_shoe_yaw_rad=pred_shoe_yaw)
+        in_hand_pose = self._agent.estimate_in_hand_shoe_pose(
+            in_hand_src,
+            pred_shoe_yaw_rad=pred_shoe_yaw,
+            shelf_target=self._pre_shelf_partner,
+        )
+
+        # Track B Open-Sky 2-Step Layer-2 Solver (mobile base ON + tight 17 cm real rack bay)
+        if self._use_open_sky_shelf and self._pre_shelf_partner is not None:
+          partner_tgt = self._pre_shelf_partner
+          self._shelf_partner = partner_tgt
+          yaw_rel_use = float(self._pick_grasp_yaw_rel_rad)
+          if in_hand_pose is not None and float(getattr(in_hand_pose, "confidence", 0.0)) >= 0.65:
+            yaw_rel_ih = float(
+                (in_hand_pose.shoe_yaw_rad - yaw_hand_cur + math.pi) % (2.0 * math.pi) - math.pi
+            )
+            dy_ih = float((yaw_rel_ih - yaw_rel_use + math.pi) % (2.0 * math.pi) - math.pi)
+            if abs(dy_ih) <= math.radians(26.0):
+              yaw_rel_use = float((yaw_rel_use + 0.5 * dy_ih + math.pi) % (2.0 * math.pi) - math.pi)
+          sit_os = GateSituation(
+              gate="G5_shelf_partner_scan",
+              status="ok",
+              target_label="open_sky_layer2_slot",
+              perceived_state="upright_shoe",
+              center_xyz_m=[
+                  round(float(partner_tgt.slot_xy[0]), 4),
+                  round(float(partner_tgt.slot_xy[1]), 4),
+                  round(float(partner_tgt.shelf_z_m), 4),
+              ],
+              dims_m=[round(partner_tgt.partner_len_m, 3), round(partner_tgt.partner_width_m, 3), round(partner_tgt.bay_clear_h_m, 3)],
+              yaw_deg=round(math.degrees(partner_tgt.slot_yaw_rad), 1),
+              note="open_sky_track_b_mobile_l2",
+          )
+          metrics_os: dict[str, Any] = {
+              "tokens": sit_os.estimate_tokens(),
+              "yaw_rel_deg": round(math.degrees(yaw_rel_use), 1),
+          }
+          if in_hand_pose is not None:
+            metrics_os["in_hand_yaw_deg"] = round(math.degrees(in_hand_pose.shoe_yaw_rad), 1)
+            metrics_os["in_hand_conf"] = round(float(getattr(in_hand_pose, "confidence", 1.0)), 2)
+          self._log_event(
+              "G5_shelf_partner_scan",
+              SkillResult(
+                  skill="open_sky_shelf_prepare",
+                  status="done",
+                  reason="open_sky_track_b_mobile_l2",
+                  duration_s=self._shelf_scan_ticks * 0.05,
+                  metrics=metrics_os,
+                  situation=sit_os,
+              ),
+              sit=sit_os,
+              t_s=obs.timestamp_s,
+          )
+          self._stage = "G5_OPEN_SKY_LIP_PLACE"
+          self._skill = OpenSkyShelfLipPlaceSkill(
+              planner=self._planner,
+              shelf_target=partner_tgt,
+              grasp_yaw_rel_rad=yaw_rel_use,
+              grasp_off_shoe_local=self._pick_grasp_off_shoe_local,
+              shoe_length_m=self._pick_shoe_len_m,
+              hold_sliders=self._planner._s_cur.copy(),
+              hand_pre_sliders=self._planner._s_pre.copy(),
+              head_target_pt=self._head_target_pt,
+              perception_agent=self._agent,
+              in_hand_pose=in_hand_pose,
+              i_latch_ma=float(self._env_info.get("i_latch_ma", 1500.0)),
+              timeout_s=75.0,
+          )
+          return Action(
+              yam_q_target=q_lift,
+              hand_sliders=self._planner._s_cur.copy(),
+              hand_torque_limit_ma=self._planner._tlim_ma,
+              head_pan_tilt_target=self._head_target_pt,
+              request_cameras=(),
+          ), "running"
 
         if self._pre_shelf_partner is not None:
-          partner_tgt = self._pre_shelf_partner
+          partner_tgt = (
+              self._pre_shelf_partner.to_base_frame(obs.base_pose_world)
+              if obs.base_pose_world is not None
+              else self._pre_shelf_partner
+          )
           sit_sh = GateSituation(
               gate="G5_shelf_partner_scan",
               status="ok",
@@ -1082,14 +1260,128 @@ class AgenticGraspPolicy:
       self._planner._perception = perc
       self._planner.last_perception = perc
       self._update_head_target_for_perc(perc)
+      if self._spawn_xy_world is None:
+        self._spawn_xy_world = base_to_world_xy(perc.center_xy, obs.base_pose_world)
 
-      if not self._planner._plan_for_perception(perc, attempt=self._attempt):
+      # Mobile Base Sweet-Spot & Chirality Docking (allow_base=True, strictly camera-only!)
+      if (
+          self._allow_base
+          and obs.base_pose_world is not None
+          and not self._floor_docked
+          and perc.state in ("upright_shoe", "side_shoe", "flipped_shoe")
+      ):
+        self._floor_docked = True
+        self._g1_ref_obs = None
+        max_lin = float(self._env_info.get("max_base_lin_vel", 0.15))
+        max_ang = float(self._env_info.get("max_base_ang_vel", 0.45))
+        if self._use_open_sky_shelf:
+          # Tuck arm safely to unfold while docking near rack posts; re-scan cleanly at docked pose!
+          self._stage = "G1_DOCK_GRASP"
+          self._skill = DockBaseForGraspSkill(
+              perception=perc,
+              mode="shelf_side",
+              is_real_shelf=True,
+              arm_target_q=ARM_POSES["unfold"],
+              head_target_pt=self._head_target_pt,
+              rack_spec=self._rack_spec_from_shelf(),
+              max_lin_vel=max_lin,
+              max_ang_vel=max_ang,
+              wait_for_arm=True,
+              request_cameras_on_done=(),
+              timeout_s=18.0,
+          )
+        else:
+          # Floor mode: keep arm at crisp q_scan during polar orbit -> zero extra scan transit!
+          self._stage = "G1_DOCK_GRASP"
+          self._skill = DockBaseForGraspSkill(
+              perception=perc,
+              mode="auto",
+              is_real_shelf=False,
+              arm_target_q=obs.yam_q.copy(),
+              head_target_pt=self._head_target_pt,
+              max_lin_vel=max_lin,
+              max_ang_vel=max_ang,
+              wait_for_arm=False,
+              request_cameras_on_done=("wrist_cam", "head_cam", "base_cam"),
+              timeout_s=14.0,
+          )
+        return action, "running"
+
+      if not self._plan_for_current_mode(perc, obs):
         self._enter_safe_park()
         return action, "running"
 
-      # Fly through unbiased close-up z=0.31m hover on the way down to q_approach
-      # (cancels +-15..25 mm far-scan bias & mid-approach shifts while keeping full q_scan geometry!)
-      self._enter_g2_move(use_pre_transit=True, do_closeup_hover=True)
+      # Skip redundant G2_HOVER_CHECK when already mobile-docked & scanned crisply with wrist_cam (saves ~4.5 s!)
+      self._enter_g2_move(use_pre_transit=True, do_closeup_hover=(not self._allow_base))
+      return action, "running"
+
+    if self._stage == "G1_DOCK_GRASP":
+      self._log_event("G1_dock_grasp", res, t_s=obs.timestamp_s)
+      self._g1_ref_obs = None
+      q_scan = (
+          np.array([0.00, 1.66, 1.42, -0.76, 0.00, 0.00], dtype=np.float64)
+          if self._robot_version == "v03"
+          else self._planner._scan_pose()
+      )
+      if self._use_open_sky_shelf:
+        # Arm was tucked at unfold near rack -> capture crisp top-down wrist_cam scan at docked pose
+        self._stage = "G1_SCAN"
+        self._skill = LookAndScanSkill(
+            perception_agent=self._agent,
+            cams=("wrist_cam", "head_cam", "base_cam"),
+            hint=self._task_instruction,
+            move_arm_if_needed=True,
+            scan_pose=q_scan,
+            head_target_pt=self._head_target_pt,
+            gate_label="G1_grounding",
+            timeout_s=6.0,
+        )
+        return action, "running"
+
+      # Floor mode: arm stayed at q_scan and fresh cameras arrived with the final dock tick!
+      perc_d, sit_d = self._agent.perceive_scene(
+          obs=obs,
+          task_instruction=self._task_instruction,
+          gate="G1_grounding",
+          exclude_self_hand=True,
+      )
+      if perc_d is not None:
+        self._perc = perc_d
+        self._g1_ref_obs = obs
+        self._planner._perception = perc_d
+        self._planner.last_perception = perc_d
+        self._update_head_target_for_perc(perc_d)
+        self._log_event(
+            "G1_grounding",
+            SkillResult(
+                skill="post_dock_rescan",
+                status="done",
+                reason=sit_d.note,
+                duration_s=0.05,
+                metrics={"tokens": sit_d.estimate_tokens()},
+                situation=sit_d,
+            ),
+            sit=sit_d,
+            t_s=obs.timestamp_s,
+        )
+        if self._plan_for_current_mode(perc_d, obs):
+          self._enter_g2_move(use_pre_transit=True, do_closeup_hover=False)
+          return action, "running"
+        self._enter_safe_park()
+        return action, "running"
+
+      # Fallback if post-dock camera frame missed object
+      self._stage = "G1_SCAN"
+      self._skill = LookAndScanSkill(
+          perception_agent=self._agent,
+          cams=("wrist_cam", "head_cam", "base_cam"),
+          hint=self._task_instruction,
+          move_arm_if_needed=True,
+          scan_pose=q_scan,
+          head_target_pt=self._head_target_pt,
+          gate_label="G1_grounding",
+          timeout_s=5.5,
+      )
       return action, "running"
 
     if self._stage == "G1_REFINED_AIM":
@@ -1128,7 +1420,7 @@ class AgenticGraspPolicy:
             or (self._perc.major_len_m > 0.145 and live_perc.major_len_m >= 0.72 * self._perc.major_len_m)
         )
         if good_dim and err_xy <= 0.090:
-          if err_xy >= 0.011 or abs(dyaw) >= 9.0:
+          if err_xy >= 0.006 or abs(dyaw) >= 7.0:
             self._g2_nudges += 1
             sit_h.status = "need_adjust"
             sit_h.note = "closeup_hover_bias_or_shift_corrected"
@@ -1163,10 +1455,15 @@ class AgenticGraspPolicy:
 
       if need_plan:
         saved_fams = set(self._planner._attempted_families)
+        saved_strats = set(getattr(self._planner, "_attempted_strategies", set()))
         self._planner._attempted_families = set()
+        if hasattr(self._planner, "_attempted_strategies"):
+          self._planner._attempted_strategies = set()
         ok_p = self._planner._plan_for_perception(use_perc, attempt=self._attempt)
         if not ok_p:
           self._planner._attempted_families = saved_fams
+          if hasattr(self._planner, "_attempted_strategies"):
+            self._planner._attempted_strategies = saved_strats
           if self._planner._q_approach is None:
             self._enter_safe_park()
             return action, "running"
@@ -1189,11 +1486,12 @@ class AgenticGraspPolicy:
       )
       self._log_event("G2_pregrasp_align", res, sit=sit_g2, t_s=obs.timestamp_s)
 
+      g2_nudge_t_lim = 40.0 if self._use_open_sky_shelf else 22.0
       if (
           sit_g2.status == "need_adjust"
           and sit_g2.align_delta is not None
           and self._g2_nudges < 2
-          and obs.timestamp_s < 22.0
+          and obs.timestamp_s < g2_nudge_t_lim
       ):
         dx = float(sit_g2.align_delta["dx_mm"]) / 1000.0
         dy = float(sit_g2.align_delta["dy_mm"]) / 1000.0
@@ -1225,10 +1523,13 @@ class AgenticGraspPolicy:
             self._planner._s_pre.copy(),
             dict(self._planner.last_plan_meta),
         )
-        # Allow replanning with same preferred family (don't penalize already-chosen family during G2 align)
+        # Allow replanning with same preferred family/strategy during G2 align
         saved_fams = set(self._planner._attempted_families)
+        saved_strats = set(getattr(self._planner, "_attempted_strategies", set()))
         self._planner._attempted_families = set()
-        replan_ok = self._planner._plan_for_perception(updated_perc, attempt=self._attempt)
+        if hasattr(self._planner, "_attempted_strategies"):
+          self._planner._attempted_strategies = set()
+        replan_ok = self._plan_for_current_mode(updated_perc, check_obs)
         if not replan_ok:
           (
               self._planner._q_pre_transit,
@@ -1244,6 +1545,8 @@ class AgenticGraspPolicy:
               self._planner.last_plan_meta,
           ) = saved_chain
           self._planner._attempted_families = saved_fams
+          if hasattr(self._planner, "_attempted_strategies"):
+            self._planner._attempted_strategies = saved_strats
           self._enter_g3_descend()
           return action, "running"
 
@@ -1308,7 +1611,7 @@ class AgenticGraspPolicy:
     if self._stage == "G3_DESCEND":
       self._log_event("G3_descend_close", res, t_s=obs.timestamp_s)
       if res.status == "need_adjust":
-        bump_t_lim = 40.0 if self._is_real_env() else 24.0
+        bump_t_lim = 40.0 if self._is_real_env() else (45.0 if self._use_open_sky_shelf else 24.0)
         if self._g3_bump_retries < 1 and obs.timestamp_s < bump_t_lim:
           self._g3_bump_retries += 1
           self._stage = "G3_BUMP_RECOVER"
@@ -1351,7 +1654,11 @@ class AgenticGraspPolicy:
     if self._stage == "G4_TEST_LIFT":
       self._log_event("G4_test_lift", res, t_s=obs.timestamp_s)
       is_real = self._is_real_env()
-      retry_t_lim = (55.0 if self._shelf_pair_mode else 45.0) if is_real else (30.0 if self._shelf_pair_mode else 23.0)
+      retry_t_lim = (
+          (55.0 if self._shelf_pair_mode else 45.0)
+          if is_real
+          else (50.0 if self._use_open_sky_shelf else (30.0 if self._shelf_pair_mode else 23.0))
+      )
       if res.status == "need_adjust" and self._g4_retries < 1 and obs.timestamp_s < retry_t_lim:
         self._g4_retries += 1
         self._attempt = 1
@@ -1393,7 +1700,7 @@ class AgenticGraspPolicy:
           prefer_close_wrist=True,
       )
       if perc_new is not None:
-        # Preserve rich collar_walls / cavity geometry if close-up rescan clipped slightly while shifting XY
+        # Preserve rich collar_walls / cavity geometry if close-up rescan clipped slightly while shifting XY & yaw
         if (
             self._perc is not None
             and self._perc.collar_walls
@@ -1401,7 +1708,8 @@ class AgenticGraspPolicy:
             and np.linalg.norm(perc_new.center_xy - self._perc.center_xy) < 0.08
         ):
           dxy_r = perc_new.center_xy - self._perc.center_xy
-          perc_new = _shift_perception(self._perc, dx_m=float(dxy_r[0]), dy_m=float(dxy_r[1]))
+          dyaw_r = float(((math.degrees(perc_new.major_yaw_rad - self._perc.major_yaw_rad) + 90.0) % 180.0) - 90.0)
+          perc_new = _shift_perception(self._perc, dx_m=float(dxy_r[0]), dy_m=float(dxy_r[1]), dyaw_deg=dyaw_r)
         self._perc = perc_new
         self._planner._perception = perc_new
         self._planner.last_perception = perc_new
@@ -1414,12 +1722,35 @@ class AgenticGraspPolicy:
         if prev_fam in ("com_ortho_wrap", "adaptive_waist_wrap") and self._perc.collar_walls:
           self._planner._attempted_families.add("com_ortho_wrap")
           self._planner._attempted_families.add("adaptive_waist_wrap")
-      if self._perc is not None and self._planner._plan_for_perception(self._perc, attempt=self._attempt):
+      if self._perc is not None and self._plan_for_current_mode(self._perc, rescan_obs):
         self._g2_nudges = 0
         self._enter_g2_move(use_pre_transit=False)
         return action, "running"
       self._enter_safe_park()
       return action, "running"
+
+    if self._stage == "G5_OPEN_SKY_LIP_PLACE":
+      self._log_event("G5_open_sky_lip_place", res, t_s=obs.timestamp_s)
+      if res.status == "done" and self._pre_shelf_partner is not None:
+        self._stage = "G5_FIST_PUSH_ALIGN"
+        self._skill = FistPushShelfAlignSkill(
+            planner=self._planner,
+            perception_agent=self._agent,
+            shelf_target=self._pre_shelf_partner,
+            shoe_length_m=self._pick_shoe_len_m,
+            head_target_pt=self._head_target_pt,
+            peek_camera="wrist_cam",
+            timeout_s=55.0,
+        )
+        return action, "running"
+      self._enter_safe_park()
+      return action, "running"
+
+    if self._stage == "G5_FIST_PUSH_ALIGN":
+      self._log_event("G5_fist_push_align", res, t_s=obs.timestamp_s)
+      final_st_os: Literal["succeeded", "failed"] = "succeeded" if res.status == "done" else "failed"
+      self._flush_log(final_st_os)
+      return action, final_st_os
 
     if self._stage == "G5_LIFT_PLACE":
       self._log_event("G5_lift_hold_place", res, t_s=obs.timestamp_s)

@@ -215,6 +215,10 @@ def _run_real(args: argparse.Namespace, policy: GraspPolicy) -> int:
   print(f"  Max YAM vel : {min(args.max_vel, 0.22):.2f} rad/s | Base: OFF (stationary)")
   print(f"  Dry run     : {args.dry_run}")
 
+  recorder = None
+  status = "running"
+  t0 = time.monotonic()
+
   with RealDragonbotEnv(
       bridge_host=args.bridge_host,
       bridge_port=args.bridge_port,
@@ -231,10 +235,30 @@ def _run_real(args: argparse.Namespace, policy: GraspPolicy) -> int:
     print(f"  Bridge mode : {env_info}")
     policy.reset(args.task, env_info)
 
+    if args.record and args.log_dir is not None:
+      from manipulation.agentic.autoresearch_recorder import RealTrialRecorder
+
+      recorder = RealTrialRecorder(
+          out_dir=args.log_dir,
+          model=env.model,
+          empty_model=env.empty_model,
+          camera_host=args.camera_host,
+          camera_port=args.camera_port,
+          record_fps=args.record_fps,
+          enable_cam_thread=(not args.dry_run),
+      )
+      recorder.start()
+      print(f"  Auto-Rec    : ON ({recorder.cams} @ {recorder.record_fps:.1f} fps -> {args.log_dir})")
+
     if args.dry_run:
       # Execute one guarded step cycle to verify API contract & safety gates offline
       action, status = policy.act(obs)
       obs2, info2 = env.step(action, duration_s=0.05)
+      if recorder is not None:
+        st_name = str(getattr(policy, "_stage", policy.name))
+        sk_obj = getattr(policy, "_skill", None)
+        sk_name = str(getattr(sk_obj, "skill_name", "step")) if sk_obj is not None else "step"
+        recorder.record_tick(obs2, action, info2, stage=st_name, skill=sk_name)
       print(
           f"[REAL DRY-RUN OK] status={status} collision_blocked={info2.collision_blocked} "
           f"min_clear={info2.min_clearance_m*1000:.1f}mm yam_q={obs2.yam_q.round(3).tolist()}"
@@ -243,10 +267,14 @@ def _run_real(args: argparse.Namespace, policy: GraspPolicy) -> int:
 
     t0 = time.monotonic()
     dt = 0.05
-    status = "running"
     while (time.monotonic() - t0) < args.max_time:
       action, status = policy.act(obs)
       obs, info = env.step(action, duration_s=dt)
+      if recorder is not None:
+        st_name = str(getattr(policy, "_stage", policy.name))
+        sk_obj = getattr(policy, "_skill", None)
+        sk_name = str(getattr(sk_obj, "skill_name", "step")) if sk_obj is not None else "step"
+        recorder.record_tick(obs, action, info, stage=st_name, skill=sk_name)
       if info.collision_blocked:
         print(f"[SAFETY] CollisionGuard blocked step: {info.safety_event}")
       if obs.hand_latched:
@@ -257,7 +285,13 @@ def _run_real(args: argparse.Namespace, policy: GraspPolicy) -> int:
         break
 
     print(f"[REAL DONE] policy={policy.name} status={status} elapsed={time.monotonic()-t0:.1f}s")
-    return 0 if status == "succeeded" else 1
+
+  # Strictly AFTER env.safe_park() & env.close(): render MP4, keyframes contact sheet, and telemetry plot!
+  if recorder is not None:
+    arts = recorder.finalize(status=status)
+    print(f"[AUTO-REC SAVED] {json.dumps(arts)}")
+
+  return 0 if status == "succeeded" else 1
 
 
 def main() -> int:
@@ -296,6 +330,8 @@ def main() -> int:
   p.add_argument("--camera-host", type=str, default="127.0.0.1")
   p.add_argument("--camera-port", type=int, default=18775)
   p.add_argument("--dry-run", action="store_true", help="Offline RealDragonbotEnv safety dry-run")
+  p.add_argument("--record", action="store_true", help="Record 20 Hz trajectory + 3-cam rollout MP4 + keyframes sheet + telemetry plot into --log-dir (encoded strictly after safe_park)")
+  p.add_argument("--record-fps", type=float, default=4.0, help="Background RGB recording FPS for --record (default 4.0)")
   args = p.parse_args()
 
   policy = _build_policy(

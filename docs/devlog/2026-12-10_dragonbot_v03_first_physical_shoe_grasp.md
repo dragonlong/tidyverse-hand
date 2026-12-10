@@ -1,7 +1,11 @@
-# 2026-12-10 — DragonBot V0.3 First Physical Closed-Loop Shoe Grasp Trials (`real_shoe_01..09`)
+# 2026-12-10 — Agentic Round 1: DragonBot V0.3 Real-World Closed-Loop Shoe Grasp (`real_shoe_01..10`, DONE)
+
+> **Real-World Experiment Naming Convention:**
+> - **Open-Loop Round 1 (`2026-12-07`):** Previous DragonBot V0.2 fixed-wrist open-loop shoe & bottle grasping (`tier0_grasp`, `shoe_collar_grasp1..2`, `bottle_side_grasp1..10`).
+> - **Agentic Round 1 (`2026-12-10`, this round — DONE):** First DragonBot V0.3 closed-loop 5-Gate agentic + live `flash` VLM real-world shoe grasping (`real_shoe_01..10`, 10 Base-OFF trials, bare PLA fingertips).
 
 ## 1. Objective & Safety Envelope
-Execute the first live physical manipulation trials on calibrated **DragonBot V0.3** (`--env real --robot v03 --head-mode fixed_down --policy agentic --vlm subagent`) against the upright olive-green ASICS sneaker (`~300 g`) on the garage floor with **Base OFF**, bare PLA fingertips, `--max-vel 0.16 rad/s`, dual `DragonbotCollisionGuard`, and live Antigravity `flash` VLM gate grounder.
+Execute **Agentic Round 1** on calibrated **DragonBot V0.3** (`--env real --robot v03 --head-mode fixed_down --policy agentic --vlm subagent`) against the upright olive-green ASICS sneaker (`~300 g`) on the garage floor with **Base OFF**, bare PLA fingertips, `--max-vel 0.16 rad/s`, dual `DragonbotCollisionGuard`, and live Antigravity `flash` VLM gate grounder.
 
 ---
 
@@ -14,17 +18,18 @@ Execute the first live physical manipulation trials on calibrated **DragonBot V0
 
 ---
 
-## 3. Physical Trial Progression (9 Live Base-OFF Trials, 0 Collisions)
+## 3. Physical Trial Progression (Agentic Round 1: 10 Live Base-OFF Trials, 0 Collisions)
 - **Trials 01–04 (`logs/agentic/real_shoe_01..04`):** Verified zero-collision end-to-end V0.3 pipeline, `1–2 px` dual-cam grounding (`xy=(0.61–0.65, -0.06), h=94–98 mm`), live `g2_micro_nudges=1` (`12–16 mm` bias correction), and `100%` accurate `flash` VLM slip detection (`0.97–0.99` conf), isolating the HTTP slowdown, `25 mm` guard, and YAM `J2` PD lag.
 - **Trial 05 (`logs/agentic/real_shoe_05`, first `i_trim` run):** Attempt 1 physically lifted the sneaker's entire **forefoot & arch ~6–8 cm off the floor** before heel-pivot slip; live **Gate-4 closed-loop recovery (`08_G4_rescan`)** fired on hardware for the first time; Attempt 2 tripped the `2300 mA` latch (`2496 mA`) cleanly and drop-proof parked YAM (`33–35 °C`).
 - **Trials 06–09 (`logs/agentic/real_shoe_06..09`, merged Real2Sim perception + `i_trim` + `allow_torque_limit=False`):**
   - Trial 09 achieved **`err_xy = 1.7 mm` (`q_err = 0.0125 rad`)**, **`descended_clean` in `2.76 s` (`dz_rem = 8.5 mm`)**, thumb seated **deep inside the hollow collar cavity with zero left-rim collision**, live **`g4_lift_retries = 1`**, **`max_net_ma = 1217.7 mA, peak_total_ma = 1293.5 mA, empty_fingers = 0`**, **0 collisions, 0 latches**, and Aero Hand cool at **`28–33 °C`**.
-  - **Remaining Physical Gap for Full Lift:** On bare PLA fingertips (`μ ≈ 0.30`) at far reach `x = 0.72–0.75 m` (past `0.70 m` sweet spot where `+30°` yaw is IK-limited), IK fell back to `~0°` yaw so only thumb + index pinched the shoe while middle/ring/pinky hung wide — a 2-digit thumb+index pinch on bare plastic cannot hold a `~300 g` compressible mesh sneaker firmly; **full 5-finger contact** (thumb + all 4 fingers on the exterior wall) is required.
+- **Trial 10 (`logs/agentic/real_shoe_10`, Agentic Round 1 Finale — fixed `yaw_off_abs` scoring bug in `dexterous_shoe_policy.py:371`):**
+  - Achieved **`q_err = 0.009 rad` (`0.5°`)**, **`descended_clean`**, **full 5-finger wrap around the sneaker** (thumb deep inside collar + all 4 fingers tucked flush against the right exterior wall, **`empty_fingers = 0` at both close & test-lift**!), peak load `3718 mA` brief pulse, **0 collisions, 0 latches**, cool **`28–31 °C`**.
+  - **Remaining Physical Gap for Agentic Round 2:** Bare PLA fingertips (`μ ≈ 0.30`) still slip against the soft compressible mesh collar under the `~300 g` lift load; fitting thin silicone fingertip pads (`2–3×` friction) + activating hardware `/right/torque_limit` on Robot PC (`aero_hand_open` rebuild) is the clean next step for **Agentic Round 2**.
 
 ---
 
-## 4. Next Immediate Steps
-1. Ensure **full 5-finger contact** on the sneaker exterior: place the shoe inside `x ∈ [0.56, 0.66] m` (or enable Mobile Base positioning) so `+30°` `thumb_in_cav_front` (or side-wall wrap) solves cleanly via IK and engages index + middle + ring + pinky together against the thumb.
-2. Fit thin **silicone fingertip pads** (`2–3×` friction) on the Aero Hand.
-3. Run `git pull && colcon build` on Robot PC to activate hardware `/right/torque_limit` in `aero_hand_open`.
-4. Re-run `run_grasp_policy.py --env real --robot v03 --head-mode fixed_down --policy agentic --vlm subagent --max-vel 0.16`.
+## 4. Next Immediate Steps (Agentic Round 2)
+1. Fit thin **silicone fingertip pads** (`2–3×` friction) on the Aero Hand.
+2. Run `git pull && colcon build` on Robot PC to activate hardware `/right/torque_limit` in `aero_hand_open`.
+3. Keep the sneaker inside `x ∈ [0.56, 0.66] m` (or enable Mobile Base positioning) and re-run `run_grasp_policy.py --env real --robot v03 --head-mode fixed_down --policy agentic --vlm subagent --max-vel 0.16`.

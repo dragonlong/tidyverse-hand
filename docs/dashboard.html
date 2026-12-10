@@ -452,7 +452,7 @@
     {
       "id": "tier0_grasp",
       "phase": "Manipulation",
-      "title": "Tier 0: Real-Hardware Grasp Characterization, 3D Workspace Explorer & Sim2Real Benchmark Spec",
+      "title": "Open-Loop Round 1 (V0.2): Real-Hardware Grasp Characterization, 3D Workspace Explorer & Sim2Real Spec",
       "status": "done",
       "date": "2026-12-07",
       "notes": "Mapped 10k-pose CollisionGuard 3D operating range in MuJoCo Studio (floor sweet spot x=[0.54,0.70]m, |y|<=0.14m), characterized Aero Hand return-spring current baseline (empty_v2, thumb_cmc_flex<=15 deg), verified mm-accurate bottle & shoe alignment on real hardware (Base OFF), diagnosed lift-slip & 1500 mA bridge-latch bottleneck, and authored docs/SIM2REAL_BENCHMARK_SPEC.md."
@@ -524,10 +524,10 @@
     {
       "id": "task9_v03_first_real_shoe",
       "phase": "DragonBot V0.3",
-      "title": "Task 9: First Physical V0.3 Closed-Loop Shoe Grasp Bring-Up (9 Base-OFF Trials)",
-      "status": "in_progress",
+      "title": "Agentic Round 1 (V0.3): Real-World Closed-Loop Shoe Grasp Bring-Up (10 Base-OFF Trials)",
+      "status": "done",
       "date": "2026-12-10",
-      "notes": "Ran 9 live Base-OFF trials on DragonBot V0.3 (--policy agentic --vlm subagent flash, --max-vel 0.16) against the olive-green ASICS sneaker (0 collisions). Fixed 5 real-hardware gaps: RealDragonbotEnv relative monotonic clock + V0.3 empty curves + parallel cam fetch pacing + 3-sample inrush median filter + honest allow_torque_limit=False; yam_safe_controller V0.3 robot_xml + 8.0 mm floor margin + bounded i_trim (5.6x tighter tracking: 0.041->0.0073 rad, dz 12.1->3.9 mm); thumb_in_cav_front +30 deg / l_off=-0.064 + 54-tick settle. Trial 5 lifted forefoot 6-8 cm & triggered live Gate-4 recovery; Trial 9 achieved 1.7 mm align, descended_clean (2.76 s), deep thumb-in-collar entry, live g4_lift_retries=1, 0 latches (28-33 C). Next: enforce full 5-finger exterior contact (shoe inside x=[0.56,0.66]m or side-wall wrap) + silicone pads + Robot-PC aero_hand_open rebuild."
+      "notes": "Completed Agentic Round 1 (10 live Base-OFF trials on DragonBot V0.3, --policy agentic --vlm subagent flash, --max-vel 0.16, bare PLA fingertips, 0 collisions; supersedes V0.2 Open-Loop Round 1). Fixed 5 real-hardware gaps: RealDragonbotEnv relative monotonic clock + V0.3 empty curves + parallel cam fetch pacing + 3-sample inrush median filter + honest allow_torque_limit=False; yam_safe_controller V0.3 robot_xml + 8.0 mm floor margin + bounded i_trim (5.6x tighter tracking: 0.041->0.0073 rad, dz 12.1->3.9 mm); thumb_in_cav_front +30 deg full 5-finger wrap scoring + l_off=-0.064 + 54-tick settle. Trial 5 lifted forefoot 6-8 cm & triggered live Gate-4 recovery; Trial 9 achieved 1.7 mm align & live g4_lift_retries=1; Trial 10 achieved q_err=0.009 rad (0.5 deg), descended_clean, full 5-finger contact (empty_fingers=0 at close & lift, deep collar entry), 0 latches (28-31 C). Next (Agentic Round 2): fit silicone fingertip pads + Robot-PC aero_hand_open rebuild."
     }
   ],
   "calibration_params": [
@@ -638,9 +638,9 @@
     {
       "id": "2026-12-10-dragonbot-v03-first-physical-shoe-grasp",
       "date": "2026-12-10",
-      "title": "DragonBot V0.3 First Physical Closed-Loop Shoe Grasp Bring-Up (9 Base-OFF Trials)",
+      "title": "Agentic Round 1 (V0.3): Real-World Closed-Loop Shoe Grasp (10 Base-OFF Trials, DONE)",
       "doc": "docs/devlog/2026-12-10_dragonbot_v03_first_physical_shoe_grasp.md",
-      "summary": "Executed 9 live Base-OFF closed-loop trials on physical DragonBot V0.3 with live flash VLM subagent (0 collisions). Isolated & fixed 5 real-hardware sim2real gaps (RealDragonbotEnv epoch clock, 4x HTTP cam slowdown, 25->8 mm Robot-PC floor guard, YAM J2 DM4340 PD lag via bounded i_trim cutting error 5.6x, and Feetech inrush spikes). Trial 5 lifted forefoot 6-8 cm; Trial 9 achieved 1.7 mm align, descended_clean (2.76 s), deep collar entry, and live Gate-4 retry with 0 latches. Identified need for full 5-finger exterior contact + silicone pads to complete full 300 g lift."
+      "summary": "Completed Agentic Round 1 (10 live Base-OFF trials on physical DragonBot V0.3 with live flash VLM subagent, 0 collisions; supersedes V0.2 Open-Loop Round 1). Fixed 5 real-hardware gaps (RealDragonbotEnv clock/cam pacing/inrush filter, Robot-PC 8 mm floor guard + YAM J2 i_trim 5.6x gain, and +30 deg full-hand wrap scoring). Trial 5 lifted forefoot 6-8 cm; Trial 9 achieved 1.7 mm align & live Gate-4 retry; Trial 10 achieved 0.5 deg tracking, deep collar entry, full 5-finger exterior contact (empty_fingers=0), and 0 latches (28-31 C). Ready for Agentic Round 2 with silicone fingertip pads."
     },
     {
       "id": "2026-12-10-aero-hand-zero-marker-calibration",

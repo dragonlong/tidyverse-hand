@@ -368,7 +368,15 @@ class DexterousShoePolicy(StrategyGraspPolicy):
                 "synergy": "power_wrap",
                 "require_place_ik": (wname == "rear" and not is_real_shelf),
                 "yaw_deg": yd,
-                "yaw_off_abs": abs(yd_off) if wname not in ("front", "rear") else (0.0 if yd_off in (0.0, -25.0, 20.0, 25.0) else 10.0),
+                "yaw_off_abs": (
+                    abs(yd_off)
+                    if wname not in ("front", "rear")
+                    else (
+                        (0.0 if yd_off in (30.0, 22.0, 25.0, 35.0, 38.0) else 10.0)
+                        if wname == "front"
+                        else (0.0 if yd_off in (0.0, -22.0, 22.0) else 10.0)
+                    )
+                ),
                 "z_opt_idx": 0 if pitch_d == p_list[0][0] else 1,
                 "is_diag": False,
                 "is_neg_diag": False,

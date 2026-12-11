@@ -288,8 +288,8 @@ class ViewerPlugin(plugin.ViewerPlugin):
   ui_base: list[float] = [0.0, 0.0, 0.0]
   ui_sm_enabled: bool = True
   ui_sm_deadman: bool = True
-  ui_sm_max_xy: float = 0.20
-  ui_sm_max_wz: float = 0.60
+  ui_sm_max_xy: float = 0.12
+  ui_sm_max_wz: float = 0.40
   ui_q3_arm_scale: float = 1.50
   _initialized_from_sim: bool = False
   _click_ts: dict[str, float] = {}
@@ -330,6 +330,10 @@ class ViewerPlugin(plugin.ViewerPlugin):
     if snapshot.bridge_armed:
       self.ui_q3_arm_scale = float(snapshot.q3_arm_scale)
       self.ui_real_arm_max_vel = float(snapshot.real_arm_max_vel)
+    if snapshot.send_base_real:
+      self.ui_sm_deadman = bool(snapshot.sm_require_deadman)
+      self.ui_sm_max_xy = float(snapshot.sm_max_xy)
+      self.ui_sm_max_wz = float(snapshot.sm_max_wz)
     if snapshot.q3_active and snapshot.q3_drive_arm:
       self.ui_ee_pos = list(snapshot.ee_pos_base)
       self.ui_ee_rpy = list(snapshot.ee_rpy_deg)
@@ -569,19 +573,57 @@ class ViewerPlugin(plugin.ViewerPlugin):
         self.viewer.send_to_sim(user_messages.BridgeAction(action="reset_hand"))
         self._initialized_from_sim = False
 
-      # Live 2-DOF Pinch Parallel-Gripper Closure Gauge right in top bar!
+      # Live 2-DOF Pinch Parallel-Gripper Closure Gauge + Dry-Run Bend [0..1] tester right in top bar!
       if s.hand_control_mode == "pinch_2dof":
-        p_col = (0.20, 0.90, 0.48, 1.0) if s.q3_drive_hand else (0.55, 0.62, 0.70, 0.85)
+        p_col = (0.20, 0.90, 0.48, 1.0) if (s.q3_drive_hand or s.dry_run_active) else (0.55, 0.62, 0.70, 0.85)
         imgui.PushStyleColor(imgui.Col.PlotHistogram, imgui.Vec4(*p_col))
         try:
-          st_lbl = "LIVE" if s.q3_drive_hand else "STANDBY (Tap [X])"
+          if s.dry_run_active:
+            st_lbl = s.dry_run_phase or "DRY-RUN"
+          elif s.q3_drive_hand:
+            st_lbl = "LIVE"
+          else:
+            st_lbl = "STANDBY (Tap [X])"
+          cur_txt = (
+              f" | Th:{s.hand_thumb_current_ma:.0f}mA 4F:{s.hand_f4_current_ma:.0f}mA"
+              if s.has_real_hand
+              else ""
+          )
           imgui.ProgressBar(
               float(s.pinch_closure_01),
               imgui.Vec2(-1.0, 16.0),
-              f"2-DOF Parallel Jaw: {s.pinch_closure_01*100:.0f}% [{st_lbl}]  (d={s.pinch_curr_mm:.0f} / ref {s.pinch_open_ref_mm:.0f} mm)",
+              f"2-DOF Jaw u={s.pinch_closure_01:.2f} [{st_lbl}]{cur_txt}",
           )
         finally:
           imgui.PopStyleColor(1)
+        if _toggle_button(
+            "Stop Dry-Run" if s.dry_run_active else "Dry-Run 0->1->0",
+            "top_dry_run",
+            s.dry_run_active,
+            (0.18, 0.70, 0.42),
+        ):
+          self.viewer.send_to_sim(user_messages.Quest3Action(action="toggle_dry_run"))
+        imgui.SameLine()
+        imgui.TextUnformatted("Hold:")
+        for hold_s in (2.0, 5.0, 10.0, 20.0):
+          imgui.SameLine()
+          if _toggle_button(
+              f"{int(hold_s)}s",
+              f"top_hold_{int(hold_s)}",
+              abs(float(s.dry_run_hold_s) - hold_s) < 0.5,
+              (0.20, 0.58, 0.72),
+          ):
+            self.viewer.send_to_sim(
+                user_messages.Quest3Action(action="set_dry_run_hold", dry_run_hold_s=hold_s)
+            )
+        for u_lbl, u_val, wid in (("u=0.0", 0.0, "u0"), ("u=0.5", 0.5, "u5"), ("u=1.0", 1.0, "u1")):
+          if _action_button(u_lbl, f"top_{wid}", self._click_ts, (0.24, 0.46, 0.66), alpha=0.90):
+            self.viewer.send_to_sim(user_messages.Quest3Action(action="set_pinch_u", pinch_u=u_val))
+          imgui.SameLine()
+        imgui.SetNextItemWidth(140.0)
+        u_ch, u_new = imgui.SliderFloat("##top_pinch_u", float(s.pinch_closure_01), 0.0, 1.0, "u=%.2f")
+        if u_ch:
+          self.viewer.send_to_sim(user_messages.Quest3Action(action="set_pinch_u", pinch_u=float(u_new)))
 
       # ── 2. Self-Collision Guard Status ────────────────────────────────────
       imgui.Separator()

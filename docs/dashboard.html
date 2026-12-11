@@ -697,6 +697,26 @@
   "devlog": [
     {
       "date": "2026-12-10",
+      "title": "Real-World Quest 3 Teleop, 2-DOF Parallel Claw (92 deg Coupled Safety) & Escape-Only Guard (V0.3)",
+      "file": "devlog/2026-12-10_quest3_real_world_teleop_and_2dof_claw.md",
+      "tags": [
+        "quest3",
+        "teleop",
+        "real-world",
+        "parallel-claw",
+        "safety",
+        "mcap",
+        "v03"
+      ],
+      "highlights": [
+        "Completed staged real-world DragonBot V0.3 YAM + Aero Hand teleop (Stage 0 preflight, Stage 2 Hand-Only 273 mA / 31-33 C, Stage 3 full arm+hand 2,676f @ 29 Hz, Stage 4 drop-proof park to [0..0])",
+        "Built default Reduced 2-DOF Parallel-Gripper Pinch Control with direct 170 deg thumb_mcp+ip TX, 92 deg parallel-opposed thumb_abd (dynamic coupled act[1] <= 34.0 deg cap), Per-Jaw Soft-Clamp, and Dry-Run 0->1->0 (Hold 2/5/10/20s + Th/4F mA gauge)",
+        "Fixed dear_imgui camera strip segfault (240x180 @ 5 fps + 4-frame GC buffer pin + Sim/Real :18775 toggle) and CollisionGuard Boundary Trap via Escape-Only Recovery in collision_guard.py + yam_safe_controller.py (8/8 tests PASS)",
+        "Fixed 04_mobile_base.sh ROS2 Humble sourcing & logged TidyBot2 base low-battery cutoff (11.28 V < 11.5 V — needs recharge before powered base teleop)"
+      ]
+    },
+    {
+      "date": "2026-12-10",
       "title": "Headless Quest 3 Multimodal Teleop, Two-Tier Floor Scoop, 3-Axis Parallel-Gripper & Native MCAP (V0.3)",
       "file": "devlog/2026-12-10_quest3_multimodal_v03_teleop.md",
       "tags": [
@@ -1062,6 +1082,18 @@
   "lessons": [
     {
       "date": "2026-12-10",
+      "subsystem": "CollisionGuard Boundary Trap & Armed Hot-Reload Safety",
+      "symptom": "Physical YAM arm reaching floor (J2=3.134 rad) froze and ignored lift commands; external park bounced back after 0.02 rad",
+      "fix": "Added Escape-Only Recovery to collision_guard.py (project_safe_target) & yam_safe_controller.py (always permit strictly clearance-increasing escape moves while blocking deeper penetration); never hot-reload Studio while armed near limits; always disarm bridge before external recovery."
+    },
+    {
+      "date": "2026-12-10",
+      "subsystem": "Real Quest 3 2-DOF Claw, 92 deg Coupled Thumb & ImGui Segfault",
+      "symptom": "Studio segfaulted streaming 320x240@15fps cameras; real thumb felt weak/under-bent & 74 deg abduction was not parallel enough; global soft-clamp froze thumb when 4 fingers touched first; 04_mobile_base.sh missed rclpy",
+      "fix": "Lowered camera strip to 240x180@5fps + 4-frame GC pin + Sim/Real toggle; switched real hand TX to direct 170 deg thumb_mcp+ip + 92 deg thumb_abd with coupled act[1] <= 34.0 deg cap (cmc <= 6.08 deg) + Per-Jaw Soft-Clamp + Dry-Run 0->1->0 (Hold 2/5/10/20s); sourced ROS2 Humble in 04_mobile_base.sh."
+    },
+    {
+      "date": "2026-12-10",
       "subsystem": "Quest 3 Headless Multimodal WebXR & V0.3 Teleop IK",
       "symptom": "Quest 3 slept off-head; Left Controller dropped bare Right Hand tracking; stale v1 browser tab blocked inputSources; Euler RPY clipping + bare-hand 1.8 Hz controller filter + 0.35x scale made arm laggy; Twin MCP stuck at 75-90 deg on reopen",
       "fix": "Automate prox_close + guardian_pause=1 + am force-stop com.oculus.browser + adb reverse :8766; request tracked-sources & poll inputSources+trackedSources (90-91 Hz simultaneous); pure SO(3) 90 Hz SVD IK + 6 Hz IMU controller filter + 1.5x agile SIM scale (0.40 rad/s real cap preserved); Twin-only MCP spring polish (open_mcp=0.016 rad)",
@@ -1353,7 +1385,8 @@
         "Real2Sim Round 2 Full Mobile Manipulation (allow_base=True, <=0.15 m/s, <=0.45 rad/s, hardened base/crane/head/rack graders, 24/24 IRLS outsole-normal chirality, Track B Open-Sky Layer-2 + fist push-in): Floor 48-ep jumped 45.8% -> 83.3% PASS (>80% MET!) / 97.9% LIFT; Real 4-Tier Shelf L2 jumped 0.0% -> 45.8% PASS (8/8=100% s0) / 87.5% LIFT; rack hits 21 -> 0 (0.00 mm), latches 4 -> 0/72 (report: docs/real2sim_round2_report.html).",
         "Zero-Marker 5-Digit Aero Hand Tendon/Spring & Hysteresis Calibration (71 multi-view frames, zero tape): cut 4-finger RMS 21-24 -> 2.25-3.30 deg and thumb_flex 20.6 -> 6.8 deg (pixel-locked 45/65/85%), switched right_hand_wrist.xml to unilateral pull-only tendons [-115, 0], added 3.5-6.8x directional hysteresis to EmptyCurrentModel, and updated scene_v03.xml keyframes to calibrated q_head=[0,0].",
         "Headless Quest 3 Multimodal Teleop & V0.3 Digital Twin Cockpit (90-91 Hz SIM + live Quest 3 verified): USB WebXR tracked-sources + hand-tracking bridge, 3-Axis Parallel-Gripper Soft-3D poses (+X Forward Shoe, +-Y Lateral, +Z Bottle cycled on [Y] tap), Two-Tier Floor Scoop guard (20 mm rigid wrist/D435, -5 mm compliant fingertips), reactive real arm cap (0.50-1.50 rad/s), floating calibrated camera feeds, and native MCAP recorder (mcap_recorder.py).",
-        "Dec 10 EOD Context Audit & Repo Hygiene: updated stale V0.3 'sim-first' / V0.2 Task 4C notes in AGENTS.md, KNOWLEDGE_BASE.md & entries.json, repaired dashboard schema bugs (devlog file/highlights, lesson cause, conversation grp/outcome), gitignored 59 MB of generated catchup/r2 media (docs/assets/catchup/, docs/assets/real2sim_r2/, 4.3 MB docs/v03_agentic_shoe_catchup.html), and standardized all 9 new Antigravity conversations into groups 01-06."
+        "Dec 10 EOD Context Audit & Repo Hygiene: updated stale V0.3 'sim-first' / V0.2 Task 4C notes in AGENTS.md, KNOWLEDGE_BASE.md & entries.json, repaired dashboard schema bugs (devlog file/highlights, lesson cause, conversation grp/outcome), gitignored 59 MB of generated catchup/r2 media (docs/assets/catchup/, docs/assets/real2sim_r2/, 4.3 MB docs/v03_agentic_shoe_catchup.html), and standardized all 9 new Antigravity conversations into groups 01-06.",
+        "REAL-WORLD QUEST 3 MULTIMODAL TELEOP & 2-DOF PARALLEL CLAW VERIFIED (Stages 0, 2, 3, 4 PASS): verified Hand-Only (273 mA, 31-33 C, 0 latches) & Full YAM+Aero Hand teleop (2,676f @ 29 Hz), fixed dear_imgui camera segfault (5 fps + 4-frame GC pin + Sim/Real :18775), built 3-Axis Stick Parallel-Gripper Soft-3D (+X/+-Y/+Z, 1x [Y] cycle), default Reduced 2-DOF Pinch Claw with direct 170 deg thumb bend + 92 deg coupled-safe thumb_abd (act[1] <= 34.0 deg) + Per-Jaw Soft-Clamp + Dry-Run 0->1->0 (Hold 2/5/10/20s), fixed CollisionGuard Boundary Trap via Escape-Only Recovery (8/8 tests PASS), and completed clean drop-proof park to [0..0]."
       ],
       "new_modules": [
         "manipulation/agentic/base_skills.py — Holonomic polar-orbit DockBaseForGraspSkill & 2D SAT rack OBB safety",
@@ -1752,6 +1785,12 @@
   },
   "blockers": [
     {
+      "severity": "medium",
+      "title": "TidyBot2 Base Battery Low (11.28 V < 11.5 V Cutoff)",
+      "detail": "Passive CAN-FD preflight verified all 8 TalonFX + 4 CANcoders online (can0 mtu=72), but base_controller.py refused startup at 11.28 V (< 11.5 V LiFePO4 protection). Charge TidyBot2 base battery before powered SpaceMouse driving.",
+      "owner": "Hardware"
+    },
+    {
       "id": "blk_bare_pla_friction_ceiling",
       "prio": "P0",
       "title": "Bare-PLA Fingertip Friction Ceiling (mu ~ 0.25-0.35) on Smooth Beveled EVA & Leather Footwear",
@@ -1831,18 +1870,18 @@
   ],
   "conversations": [
     {
+      "grp": "04",
+      "date": "Dec 10",
+      "id": "32688714",
+      "title": "04_Teleop_Quest3 Real-World Staged Teleop & 2-DOF Parallel Claw_V0.3",
+      "outcome": "Verified Stages 0/2/3/4 real-world Quest 3 YAM+Aero Hand teleop, built 3-Axis 2-DOF Parallel Claw (92 deg coupled act[1]<=34 deg, Per-Jaw Soft-Clamp, Dry-Run 2/5/10/20s), fixed ImGui segfault & CollisionGuard Boundary Trap (Escape-Only Recovery, 8/8 PASS), clean park [0..0]."
+    },
+    {
       "grp": "06",
       "date": "Dec 10",
       "id": "4a0ef4ea",
       "title": "06_Infra_EOD review & check-in_V0.3",
       "outcome": "Dec 10 EOD audit: fixed stale V0.3 context & dashboard schema bugs, gitignored 59 MB generated media, renamed 9 new conversations, lean local check-in."
-    },
-    {
-      "grp": "05",
-      "date": "Dec 10",
-      "id": "32688714",
-      "title": "05_Teleop_Quest3 real-world & claw_V0.3",
-      "outcome": "Two-Tier Floor Scoop guard, reactive real arm cap, quick Hand Reset, native MCAP recorder & 3-Axis Parallel-Gripper Soft-3D poses (+X/+-Y/+Z)."
     },
     {
       "grp": "05",

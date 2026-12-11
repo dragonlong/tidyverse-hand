@@ -1,5 +1,5 @@
 {
-  "project": "Dragonbot V0.2 / V0.3 — TidyVerse",
+  "project": "Dragonbot V0.2 / V0.3 \u2014 TidyVerse",
   "last_updated": "2026-12-10",
   "robot_host": "dragonx@dragonx-MINI-S.local",
   "ros_domain_id": 15,
@@ -50,7 +50,7 @@
       "title": "Task 1: Closed-Loop Mobile Base Drift & Caster Magnet Offsets (Vive 3D)",
       "status": "done",
       "date": "2026-12-05",
-      "notes": "Verified 2x wireless Vive base fusion (0.26 mm baseline err @ 102.9 Hz), real 550x510x375 mm Kinova dimensions, and calibrated ENCODER_MAGNET_OFFSETS=[1706,-1027,1848,1437]/4096: -0.37 deg/m settled straight drift (26x reduction), +0.88% linear scale, -0.17% angular scale across ±180/+360 deg, +0.42 deg holonomic loop closure."
+      "notes": "Verified 2x wireless Vive base fusion (0.26 mm baseline err @ 102.9 Hz), real 550x510x375 mm Kinova dimensions, and calibrated ENCODER_MAGNET_OFFSETS=[1706,-1027,1848,1437]/4096: -0.37 deg/m settled straight drift (26x reduction), +0.88% linear scale, -0.17% angular scale across \u00b1180/+360 deg, +0.42 deg holonomic loop closure."
     },
     {
       "id": "task2",
@@ -82,7 +82,7 @@
       "title": "Task 4A: Close-to-Real Grasp Benchmark & Contact-Rich Sim2Real Policy (75% Bare-1500 / 74.3% 2x2)",
       "status": "done",
       "date": "2026-12-07",
-      "notes": "Implemented unified Sim/Real API (manipulation/api.py, real_env.py, sim_env.py), close-to-real dragonbot_grasp_bench (100/100 state perception + 20/20 neck detection), and contact-rich ResidualGraspPolicy (proportional current-admittance + anti-windup, 5-digit diagonal bottle cage, chirality-selective floating-neck form closure, right-hand negative-diagonal far-edge chirality, 10.5 KB multi-regime Ridge-RBF residual): jumped 400-ep held-out 2x2 matrix from 32.3% (169 latches) -> 74.3% (1 latch) — bare_1500 0%->75% (10/10 on 520g upright bottle, 0 collisions!), silicone_1500 6%->72% (0 latches, 0 collisions), bare_2300 42%->76% (10/10 on 520g upright), silicone_2300 74% (95% lift)."
+      "notes": "Implemented unified Sim/Real API (manipulation/api.py, real_env.py, sim_env.py), close-to-real dragonbot_grasp_bench (100/100 state perception + 20/20 neck detection), and contact-rich ResidualGraspPolicy (proportional current-admittance + anti-windup, 5-digit diagonal bottle cage, chirality-selective floating-neck form closure, right-hand negative-diagonal far-edge chirality, 10.5 KB multi-regime Ridge-RBF residual): jumped 400-ep held-out 2x2 matrix from 32.3% (169 latches) -> 74.3% (1 latch) \u2014 bare_1500 0%->75% (10/10 on 520g upright bottle, 0 collisions!), silicone_1500 6%->72% (0 latches, 0 collisions), bare_2300 42%->76% (10/10 on 520g upright), silicone_2300 74% (95% lift)."
     },
     {
       "id": "task4b_cad_shoes",
@@ -218,7 +218,7 @@
     },
     {
       "name": "Hand Mounting (dragonbot.xml)",
-      "value": "wrist_adapter=41mm effective stack, aero_hand_mount=(0.009, 0.006, 0.052) quat=(0,0,0,1) — dual-cam locked <=1 px (supersedes nominal 35mm / 0.046)",
+      "value": "wrist_adapter=41mm effective stack, aero_hand_mount=(0.009, 0.006, 0.052) quat=(0,0,0,1) \u2014 dual-cam locked <=1 px (supersedes nominal 35mm / 0.046)",
       "status": "verified",
       "updated": "2026-12-06"
     },
@@ -230,7 +230,7 @@
     },
     {
       "name": "TidyBot2 Kinova Outer Frame",
-      "value": "550mm (L) x 510mm (W) x 378.7mm (H, Vive deck top), h_x=±0.19015m, h_y=±0.17015m, r=0.0508m (+0.88% lin, -0.17% ang)",
+      "value": "550mm (L) x 510mm (W) x 378.7mm (H, Vive deck top), h_x=\u00b10.19015m, h_y=\u00b10.17015m, r=0.0508m (+0.88% lin, -0.17% ang)",
       "status": "verified",
       "updated": "2026-12-06"
     },
@@ -266,7 +266,7 @@
     },
     {
       "name": "Sim2Real Grasp Benchmark (2x2 Matrix)",
-      "value": "Contact-rich ResidualGraspPolicy (10.5 KB Ridge-RBF, 100/100 perception): 297/400 (74.3%) across all 4 regimes (1 latch vs 169 before) — bare_1500=75% (10/10 on 520g upright PET), silicone_1500=72%, bare_2300=76%, silicone_2300=74% (95% lift)",
+      "value": "Contact-rich ResidualGraspPolicy (10.5 KB Ridge-RBF, 100/100 perception): 297/400 (74.3%) across all 4 regimes (1 latch vs 169 before) \u2014 bare_1500=75% (10/10 on 520g upright PET), silicone_1500=72%, bare_2300=76%, silicone_2300=74% (95% lift)",
       "status": "verified",
       "updated": "2026-12-07"
     },
@@ -316,6 +316,26 @@
   "devlog": [
     {
       "date": "2026-12-10",
+      "title": "Real-World Quest 3 Teleop, 2-DOF Parallel Claw (92 deg Coupled Safety) & Escape-Only Guard (V0.3)",
+      "file": "devlog/2026-12-10_quest3_real_world_teleop_and_2dof_claw.md",
+      "tags": [
+        "quest3",
+        "teleop",
+        "real-world",
+        "parallel-claw",
+        "safety",
+        "mcap",
+        "v03"
+      ],
+      "highlights": [
+        "Completed staged real-world DragonBot V0.3 YAM + Aero Hand teleop (Stage 0 preflight, Stage 2 Hand-Only 273 mA / 31-33 C, Stage 3 full arm+hand 2,676f @ 29 Hz, Stage 4 drop-proof park to [0..0])",
+        "Built default Reduced 2-DOF Parallel-Gripper Pinch Control with direct 170 deg thumb_mcp+ip TX, 92 deg parallel-opposed thumb_abd (dynamic coupled act[1] <= 34.0 deg cap), Per-Jaw Soft-Clamp, and Dry-Run 0->1->0 (Hold 2/5/10/20s + Th/4F mA gauge)",
+        "Fixed dear_imgui camera strip segfault (240x180 @ 5 fps + 4-frame GC buffer pin + Sim/Real :18775 toggle) and CollisionGuard Boundary Trap via Escape-Only Recovery in collision_guard.py + yam_safe_controller.py (8/8 tests PASS)",
+        "Fixed 04_mobile_base.sh ROS2 Humble sourcing & logged TidyBot2 base low-battery cutoff (11.28 V < 11.5 V \u2014 needs recharge before powered base teleop)"
+      ]
+    },
+    {
+      "date": "2026-12-10",
       "title": "Headless Quest 3 Multimodal Teleop, Two-Tier Floor Scoop, 3-Axis Parallel-Gripper & Native MCAP (V0.3)",
       "file": "devlog/2026-12-10_quest3_multimodal_v03_teleop.md",
       "tags": [
@@ -329,7 +349,7 @@
       "highlights": [
         "Built wear-free (neck-mounted) Quest 3 WebXR Multimodal cockpit over USB adb reverse :8766 (scripts/teleop/quest3_webxr_adb.sh, quest3_webxr_bridge.py, quest3_hand.py, audio_feedback.py, camera_feeds.py) streaming simultaneous Left Touch Plus Controller + bare Right Hand at 90-91 Hz with vibration haptics and floating draggable/resizable calibrated wrist_cam + base_cam feeds.",
         "Added Two-Tier Floor Scoop CollisionGuard (20 mm rigid wrist/D435, -5 mm compliant fingertips), reactive real arm velocity cap (0.50-1.50 rad/s live slider), quick Hand Reset, and native MCAP episode recorder (mcap_recorder.py) across Digital Twin and Robot-PC yam_safe_controller.",
-        "Added 3 Canonical Stick-Axis Parallel-Gripper Soft-3D Oracle Modes (+X Forward Shoe, +-Y Lateral Base, +Z Vertical Bottle — cycled on 1x Left [Y] tap, 1x Yaw + 0.35x Tilt, coplanar 5-tip floor plane, claw_open/claw_clamp presets); verified 6/6 tests in test_digital_twin.py."
+        "Added 3 Canonical Stick-Axis Parallel-Gripper Soft-3D Oracle Modes (+X Forward Shoe, +-Y Lateral Base, +Z Vertical Bottle \u2014 cycled on 1x Left [Y] tap, 1x Yaw + 0.35x Tilt, coplanar 5-tip floor plane, claw_open/claw_clamp presets); verified 6/6 tests in test_digital_twin.py."
       ]
     },
     {
@@ -505,7 +525,7 @@
       ],
       "highlights": [
         "Designed DragonCrane v2.1 zero-cut rear 2020 H-frame (2x 1220mm + 4x 500mm, all-90-deg brackets) + 2-DOF SO-101 Pan-Tilt head (2x STS3215: 12.4% Pan / 3.7% Tilt stall peak, 0/520 collisions, flat rear 95mm M4 D455 yoke leaving bottom-right USB-C open).",
-        "Ran 360-deg MuJoCo occlusion & contact sweep around the Aero Hand wrist: proved top/side mounts are 50-90% occluded by the 7-servo housing/thumb; designed a 2-piece M5x10 + 2020 T-nut split-clamp palm mount (+8, +55.5, +26 mm, 0 deg roll, -2 deg pitch, +11 deg inward yaw) with drop-in 1.0/1.8mm shims (Ø62.2-68.0mm) capturing full 5-digit contact at 12.1 cm.",
+        "Ran 360-deg MuJoCo occlusion & contact sweep around the Aero Hand wrist: proved top/side mounts are 50-90% occluded by the 7-servo housing/thumb; designed a 2-piece M5x10 + 2020 T-nut split-clamp palm mount (+8, +55.5, +26 mm, 0 deg roll, -2 deg pitch, +11 deg inward yaw) with drop-in 1.0/1.8mm shims (\u00d862.2-68.0mm) capturing full 5-digit contact at 12.1 cm.",
         "Packaged standalone DragonBot V0.3 MJCF (simulation/dragonbot/dragonbot_v03.xml & scene_v03.xml, qpos[0:25] 1:1 with V0.2 + qpos[25:27] head pan/tilt), upgraded DragonbotCollisionGuard (PASS all poses + direct home->ready), and exported 3 watertight Bambu 256x256mm print plates."
       ]
     },
@@ -637,7 +657,7 @@
         "Re-solved all 3 re-adjusted Vive Base Stations (<5s using cached OOTX) to 0.004-0.008 mm static std-dev and 0.26 mm dual-tracker baseline error @ 102.9 Hz.",
         "Verified real TidyBot++ Kinova outer base dimensions (550 x 510 x 375 mm) across BOM, photos, and Vive metrology; updated dragonbot.xml & garage_layout.py (CollisionGuard verified safe).",
         "Built base_calib_server.py, spacemouse_base_teleop.py, and geofenced calibrate_base_vive.py with 100 Hz Studio UDP :19877 mirror and automated scale/drift analyzer.",
-        "Calibrated ENCODER_MAGNET_OFFSETS to [1706, -1027, 1848, 1437] / 4096 -> cut straight-line drift 26x (-9.51 to -0.37 deg/m), +0.88% linear scale, -0.17% angular scale (±180/+360 deg), +0.42 deg 4-turn holonomic closure."
+        "Calibrated ENCODER_MAGNET_OFFSETS to [1706, -1027, 1848, 1437] / 4096 -> cut straight-line drift 26x (-9.51 to -0.37 deg/m), +0.88% linear scale, -0.17% angular scale (\u00b1180/+360 deg), +0.42 deg 4-turn holonomic closure."
       ]
     },
     {
@@ -679,6 +699,18 @@
     }
   ],
   "lessons": [
+    {
+      "date": "2026-12-10",
+      "subsystem": "CollisionGuard Boundary Trap & Armed Hot-Reload Safety",
+      "symptom": "Physical YAM arm reaching floor (J2=3.134 rad) froze and ignored lift commands; external park bounced back after 0.02 rad",
+      "fix": "Added Escape-Only Recovery to collision_guard.py (project_safe_target) & yam_safe_controller.py (always permit strictly clearance-increasing escape moves while blocking deeper penetration); never hot-reload Studio while armed near limits; always disarm bridge before external recovery."
+    },
+    {
+      "date": "2026-12-10",
+      "subsystem": "Real Quest 3 2-DOF Claw, 92 deg Coupled Thumb & ImGui Segfault",
+      "symptom": "Studio segfaulted streaming 320x240@15fps cameras; real thumb felt weak/under-bent & 74 deg abduction was not parallel enough; global soft-clamp froze thumb when 4 fingers touched first; 04_mobile_base.sh missed rclpy",
+      "fix": "Lowered camera strip to 240x180@5fps + 4-frame GC pin + Sim/Real toggle; switched real hand TX to direct 170 deg thumb_mcp+ip + 92 deg thumb_abd with coupled act[1] <= 34.0 deg cap (cmc <= 6.08 deg) + Per-Jaw Soft-Clamp + Dry-Run 0->1->0 (Hold 2/5/10/20s); sourced ROS2 Humble in 04_mobile_base.sh."
+    },
     {
       "date": "2026-12-10",
       "subsystem": "Quest 3 Headless Multimodal WebXR & V0.3 Teleop IK",
@@ -802,7 +834,7 @@
       "date": "2026-12-05",
       "subsystem": "HTC Vive Re-Solve",
       "symptom": "Deleting config.json stalled >25s waiting for OOTX; stale PositionSet=1 caused 9.4 mm distortion",
-      "cause": "Factory fcal* OOTX parameters never change when moving tripods — only PositionSet does",
+      "cause": "Factory fcal* OOTX parameters never change when moving tripods \u2014 only PositionSet does",
       "fix": "Keep cached fcal* + OOTXSet=1 and reset only PositionSet=0 on moved lighthouse(s) for <5s 0.005 mm re-solve"
     },
     {
@@ -810,7 +842,7 @@
       "subsystem": "TidyBot2 Caster Zeroing",
       "symptom": "Straight-line drift (-9.51 deg/m); --zero-offsets after backward roll read -178 deg",
       "cause": "0.9-3.1 deg caster zero errors (+1.34 deg front-rear diff); -X roll aligns casters to 180 deg (inverting b_x if blindly applied)",
-      "fix": "Always preview --zero-offsets before --apply; calibrate via 0-torque alignment + Vive ±X differential trim -> [1706,-1027,1848,1437]/4096 (-0.37 deg/m)"
+      "fix": "Always preview --zero-offsets before --apply; calibrate via 0-torque alignment + Vive \u00b1X differential trim -> [1706,-1027,1848,1437]/4096 (-0.37 deg/m)"
     },
     {
       "date": "2026-12-05",
@@ -972,47 +1004,48 @@
         "Real2Sim Round 2 Full Mobile Manipulation (allow_base=True, <=0.15 m/s, <=0.45 rad/s, hardened base/crane/head/rack graders, 24/24 IRLS outsole-normal chirality, Track B Open-Sky Layer-2 + fist push-in): Floor 48-ep jumped 45.8% -> 83.3% PASS (>80% MET!) / 97.9% LIFT; Real 4-Tier Shelf L2 jumped 0.0% -> 45.8% PASS (8/8=100% s0) / 87.5% LIFT; rack hits 21 -> 0 (0.00 mm), latches 4 -> 0/72 (report: docs/real2sim_round2_report.html).",
         "Zero-Marker 5-Digit Aero Hand Tendon/Spring & Hysteresis Calibration (71 multi-view frames, zero tape): cut 4-finger RMS 21-24 -> 2.25-3.30 deg and thumb_flex 20.6 -> 6.8 deg (pixel-locked 45/65/85%), switched right_hand_wrist.xml to unilateral pull-only tendons [-115, 0], added 3.5-6.8x directional hysteresis to EmptyCurrentModel, and updated scene_v03.xml keyframes to calibrated q_head=[0,0].",
         "Headless Quest 3 Multimodal Teleop & V0.3 Digital Twin Cockpit (90-91 Hz SIM + live Quest 3 verified): USB WebXR tracked-sources + hand-tracking bridge, 3-Axis Parallel-Gripper Soft-3D poses (+X Forward Shoe, +-Y Lateral, +Z Bottle cycled on [Y] tap), Two-Tier Floor Scoop guard (20 mm rigid wrist/D435, -5 mm compliant fingertips), reactive real arm cap (0.50-1.50 rad/s), floating calibrated camera feeds, and native MCAP recorder (mcap_recorder.py).",
-        "Dec 10 EOD Context Audit & Repo Hygiene: updated stale V0.3 'sim-first' / V0.2 Task 4C notes in AGENTS.md, KNOWLEDGE_BASE.md & entries.json, repaired dashboard schema bugs (devlog file/highlights, lesson cause, conversation grp/outcome), gitignored 59 MB of generated catchup/r2 media (docs/assets/catchup/, docs/assets/real2sim_r2/, 4.3 MB docs/v03_agentic_shoe_catchup.html), and standardized all 9 new Antigravity conversations into groups 01-06."
+        "Dec 10 EOD Context Audit & Repo Hygiene: updated stale V0.3 'sim-first' / V0.2 Task 4C notes in AGENTS.md, KNOWLEDGE_BASE.md & entries.json, repaired dashboard schema bugs (devlog file/highlights, lesson cause, conversation grp/outcome), gitignored 59 MB of generated catchup/r2 media (docs/assets/catchup/, docs/assets/real2sim_r2/, 4.3 MB docs/v03_agentic_shoe_catchup.html), and standardized all 9 new Antigravity conversations into groups 01-06.",
+        "REAL-WORLD QUEST 3 MULTIMODAL TELEOP & 2-DOF PARALLEL CLAW VERIFIED (Stages 0, 2, 3, 4 PASS): verified Hand-Only (273 mA, 31-33 C, 0 latches) & Full YAM+Aero Hand teleop (2,676f @ 29 Hz), fixed dear_imgui camera segfault (5 fps + 4-frame GC pin + Sim/Real :18775), built 3-Axis Stick Parallel-Gripper Soft-3D (+X/+-Y/+Z, 1x [Y] cycle), default Reduced 2-DOF Pinch Claw with direct 170 deg thumb bend + 92 deg coupled-safe thumb_abd (act[1] <= 34.0 deg) + Per-Jaw Soft-Clamp + Dry-Run 0->1->0 (Hold 2/5/10/20s), fixed CollisionGuard Boundary Trap via Escape-Only Recovery (8/8 tests PASS), and completed clean drop-proof park to [0..0]."
       ],
       "new_modules": [
-        "manipulation/agentic/base_skills.py — Holonomic polar-orbit DockBaseForGraspSkill & 2D SAT rack OBB safety",
-        "simulation/dragonbot_digital_twin/{quest3_webxr_bridge,quest3_hand,camera_feeds,audio_feedback,mcap_recorder}.py — Headless 90 Hz Multimodal Quest 3 Teleop, 3-Axis Claw Soft-3D & Native MCAP",
-        "scripts/teleop/{quest3_webxr_adb.sh,quest3_headless_adb.sh} — Automated USB adb reverse + prox_close + guardian_pause",
-        "scripts/calibration/calibrate_aero_hand.py & config/aero_hand_calib.json — Zero-marker 5-digit unilateral tendon/spring & hysteresis sysid",
-        "simulation/dragonbot_grasp_bench/real2sim_assets.py & scripts/manipulation/run_real2sim_benchmark.py — Reusable real-shoe + 4-tier rack Real2Sim suite",
-        "simulation/dragonbot_v03_studio/{messages,sim_plugin,viewer_plugin}.py — Calibrated V0.3 showcase & camera frustum Studio animation mode",
-        "docs/real2sim_round2_report.html & docs/prompts/round2_mobile_real2sim_prompt.md — 5-min interactive Round 2 Mobile Real2Sim report"
+        "manipulation/agentic/base_skills.py \u2014 Holonomic polar-orbit DockBaseForGraspSkill & 2D SAT rack OBB safety",
+        "simulation/dragonbot_digital_twin/{quest3_webxr_bridge,quest3_hand,camera_feeds,audio_feedback,mcap_recorder}.py \u2014 Headless 90 Hz Multimodal Quest 3 Teleop, 3-Axis Claw Soft-3D & Native MCAP",
+        "scripts/teleop/{quest3_webxr_adb.sh,quest3_headless_adb.sh} \u2014 Automated USB adb reverse + prox_close + guardian_pause",
+        "scripts/calibration/calibrate_aero_hand.py & config/aero_hand_calib.json \u2014 Zero-marker 5-digit unilateral tendon/spring & hysteresis sysid",
+        "simulation/dragonbot_grasp_bench/real2sim_assets.py & scripts/manipulation/run_real2sim_benchmark.py \u2014 Reusable real-shoe + 4-tier rack Real2Sim suite",
+        "simulation/dragonbot_v03_studio/{messages,sim_plugin,viewer_plugin}.py \u2014 Calibrated V0.3 showcase & camera frustum Studio animation mode",
+        "docs/real2sim_round2_report.html & docs/prompts/round2_mobile_real2sim_prompt.md \u2014 5-min interactive Round 2 Mobile Real2Sim report"
       ],
       "metrics": [
         {
           "label": "Physical Pick-Up",
           "value": "PASS (41.9 cm)",
-          "sub": "3.52 s hold · bare PLA · 0 col"
+          "sub": "3.52 s hold \u00b7 bare PLA \u00b7 0 col"
         },
         {
           "label": "Mobile Floor R2",
           "value": "83.3% PASS",
-          "sub": "97.9% LIFT (48 eps · >80% MET)"
+          "sub": "97.9% LIFT (48 eps \u00b7 >80% MET)"
         },
         {
           "label": "Real Shelf L2 R2",
           "value": "45.8% PASS",
-          "sub": "8/8=100% s0 · 0 rack hits"
+          "sub": "8/8=100% s0 \u00b7 0 rack hits"
         },
         {
           "label": "Auto-Research R3-7",
           "value": "0% False / 65 s",
-          "sub": "13 trials · 0 col · 0/8 latch"
+          "sub": "13 trials \u00b7 0 col \u00b7 0/8 latch"
         },
         {
           "label": "4-Finger Hand Calib",
-          "value": "2.25-3.30°",
-          "sub": "8-10x tighter · unilateral [-115,0]"
+          "value": "2.25-3.30\u00b0",
+          "sub": "8-10x tighter \u00b7 unilateral [-115,0]"
         },
         {
           "label": "Quest 3 Multimodal",
           "value": "90-91 Hz",
-          "sub": "3-Axis Soft-3D · Two-Tier Scoop"
+          "sub": "3-Axis Soft-3D \u00b7 Two-Tier Scoop"
         }
       ]
     },
@@ -1023,32 +1056,32 @@
       "version": "V0.3",
       "highlights": [
         "Physically upgraded DragonBot to V0.3 (DragonCrane v2.1 rear 2020 H-frame + split-clamp 08a+08b wrist D435) and completed end-to-end hand-eye recalibration: head_cam 0.264 px BA / 0.328 px LOOCV (20/20 ECC, 53.43 deg tilt), wrist_cam 1-3 px fingertip lock / 2.79 mm depth / 3.10 mm stationarity / 2.24 px J6 flex / 7.5 mm loop closure, T0/1/2 0 FAILs, and touch-demo +50 mm hover PASS.",
-        "Authored hardware/cad/dragon_crane_v2/BOM.md with STL-verified fastener counts (62x M5x10 mm + 62x 2020 M5 T-nuts, zero M6 bolts — 1x 100-pack covers both DragonCrane v2.1 and split-clamp wrist D435) and exact floor assembly dimensions (304 mm post pitch, 355 mm crossbar spacing, 294 mm buttress offset).",
+        "Authored hardware/cad/dragon_crane_v2/BOM.md with STL-verified fastener counts (62x M5x10 mm + 62x 2020 M5 T-nuts, zero M6 bolts \u2014 1x 100-pack covers both DragonCrane v2.1 and split-clamp wrist D435) and exact floor assembly dimensions (304 mm post pitch, 355 mm crossbar spacing, 294 mm buttress offset).",
         "Rendered 4-panel floor_assembly_blueprint.png (277 KB) covering flat 2x 1220 mm rail overview with 100 mm ticks, top-down plan, boom-tip servo/D455 closeup, and 45-deg knee/T-saddle/90-deg bracket joints.",
         "Upgraded simulation/dragonbot_head_gantry/ (messages.py, sim_plugin.py, viewer_plugin.py) with hot-reloading Floor Assembly (Flat) <-> Mounted on DragonBot toggle, 4 assembly inspection cameras, and live STS3215 pan/tilt + Zero 0d check.",
         "Completed Dec 9 context & repo audit: fixed stale M4x25 / [-15,+58,+24] wrist-clamp specs in hardware/cad/dragon_crane_v2/README.md, updated AGENTS.md, KNOWLEDGE_BASE.md, entries.json & dashboard.html (0 date drift, 0 new files > 2 MB)."
       ],
       "new_modules": [
-        "config/cameras_v02.{yaml,json} + logs/hand_eye_v03/ — V0.2 archive & calibrated physical V0.3 hand-eye sessions + BIST overlays",
-        "hardware/cad/dragon_crane_v2/BOM.md — Complete verified V0.3 fastener BOM & step-by-step floor assembly guide",
-        "hardware/cad/dragon_crane_v2/floor_assembly_blueprint.png — 4-panel floor assembly visual blueprint (277 KB)",
-        "simulation/dragonbot_head_gantry/{messages,sim_plugin,viewer_plugin}.py — Interactive Floor Assembly (Flat) <-> Mounted Studio mode + 4 assembly cameras"
+        "config/cameras_v02.{yaml,json} + logs/hand_eye_v03/ \u2014 V0.2 archive & calibrated physical V0.3 hand-eye sessions + BIST overlays",
+        "hardware/cad/dragon_crane_v2/BOM.md \u2014 Complete verified V0.3 fastener BOM & step-by-step floor assembly guide",
+        "hardware/cad/dragon_crane_v2/floor_assembly_blueprint.png \u2014 4-panel floor assembly visual blueprint (277 KB)",
+        "simulation/dragonbot_head_gantry/{messages,sim_plugin,viewer_plugin}.py \u2014 Interactive Floor Assembly (Flat) <-> Mounted Studio mode + 4 assembly cameras"
       ],
       "metrics": [
         {
           "label": "V0.3 head_cam BA",
           "value": "0.264 px",
-          "sub": "0.328 px LOOCV · 20/20 ECC"
+          "sub": "0.328 px LOOCV \u00b7 20/20 ECC"
         },
         {
           "label": "V0.3 wrist_cam BIST",
           "value": "3.10 mm",
-          "sub": "Stationarity · 2.79 mm depth · 2.24 px J6"
+          "sub": "Stationarity \u00b7 2.79 mm depth \u00b7 2.24 px J6"
         },
         {
           "label": "XML <-> JSON Parity",
           "value": "0.00 mm",
-          "sub": "T0.1 PASS · 2-DOF pan-tilt intact"
+          "sub": "T0.1 PASS \u00b7 2-DOF pan-tilt intact"
         },
         {
           "label": "Touch Hover Demo",
@@ -1069,18 +1102,18 @@
         "Audited & repaired project context (AGENTS.md, CLAUDE.md, KNOWLEDGE_BASE.md, entries.json, dashboard.html), renamed all 13 conversations into groups 01-06, upgraded permanent daily review dashboard + sync_dashboard.py, and checked in Dec 7-8 code cleanly (excluding 288 MB logs/)."
       ],
       "new_modules": [
-        "manipulation/policies/dexterous_shoe_policy.py — 3-wall thumb-in-cavity + CoM/waist wrap (default --policy dexterous)",
-        "manipulation/agentic/{skills,perception_agent,orchestrator}.py — 10 bounded skills, <=143 tok/gate perception, 5-gate orchestrator",
-        "simulation/dragonbot/{dragonbot_v03.xml,scene_v03.xml} — Official V0.3 MJCF asset",
-        "simulation/dragonbot_grasp_bench/{cad_shoes.py,shelf_assets.py} — 6 multi-convex-hull CAD shoes + 3-layer wooden rack",
-        "hardware/cad/dragon_crane_v2/ — 15 watertight STLs + Bambu PLATE_1..3 + generators",
-        "scripts/utils/sync_dashboard.py — Permanent file:// dashboard sync & repo hygiene checker"
+        "manipulation/policies/dexterous_shoe_policy.py \u2014 3-wall thumb-in-cavity + CoM/waist wrap (default --policy dexterous)",
+        "manipulation/agentic/{skills,perception_agent,orchestrator}.py \u2014 10 bounded skills, <=143 tok/gate perception, 5-gate orchestrator",
+        "simulation/dragonbot/{dragonbot_v03.xml,scene_v03.xml} \u2014 Official V0.3 MJCF asset",
+        "simulation/dragonbot_grasp_bench/{cad_shoes.py,shelf_assets.py} \u2014 6 multi-convex-hull CAD shoes + 3-layer wooden rack",
+        "hardware/cad/dragon_crane_v2/ \u2014 15 watertight STLs + Bambu PLATE_1..3 + generators",
+        "scripts/utils/sync_dashboard.py \u2014 Permanent file:// dashboard sync & repo hygiene checker"
       ],
       "metrics": [
         {
           "label": "6-CAD-Shoe Winner",
           "value": "50.0% PASS / 69.2% LIFT",
-          "sub": "720-ep H2H · 0 latches"
+          "sub": "720-ep H2H \u00b7 0 latches"
         },
         {
           "label": "V0.3 Agentic Safety",
@@ -1113,20 +1146,20 @@
       "new_modules": [
         "manipulation/{api.py,real_env.py} & manipulation/policies/{perception,strategy_policy,residual_policy}.py",
         "simulation/dragonbot_grasp_bench/{sim_env,hand_physics,assets,grader,runner}.py",
-        "simulation/dragonbot_workspace/ — 10k-pose workspace mapper + Studio plugin",
+        "simulation/dragonbot_workspace/ \u2014 10k-pose workspace mapper + Studio plugin",
         "scripts/manipulation/{run_grasp_policy,run_full_2x2_benchmark,test_sim2real_contracts,tier0_characterize}.py",
-        "ros2/.../{dragonbot_mac_bridge.py,aero_hand_node.py} — 48 C thermal latch & /right/torque_limit"
+        "ros2/.../{dragonbot_mac_bridge.py,aero_hand_node.py} \u2014 48 C thermal latch & /right/torque_limit"
       ],
       "metrics": [
         {
           "label": "bare_1500 (Unmodified)",
           "value": "0% -> 75%",
-          "sub": "10/10 on 520g PET · 0 col"
+          "sub": "10/10 on 520g PET \u00b7 0 col"
         },
         {
           "label": "400-Ep 2x2 Matrix",
           "value": "74.3% PASS",
-          "sub": "89.3% LIFT · latches 169->1"
+          "sub": "89.3% LIFT \u00b7 latches 169->1"
         },
         {
           "label": "Camera Perception",
@@ -1158,7 +1191,7 @@
         {
           "label": "T_base_yam RMS",
           "value": "1.87 mm",
-          "sub": "2.24 mm LOOCV · J4=-5.50 deg"
+          "sub": "2.24 mm LOOCV \u00b7 J4=-5.50 deg"
         },
         {
           "label": "3-Cam Loop Closure",
@@ -1237,35 +1270,35 @@
         "before": 0,
         "now": 75,
         "lift": 83,
-        "note": "10/10 on 520g bottle · 0 col · 80->1 latch"
+        "note": "10/10 on 520g bottle \u00b7 0 col \u00b7 80->1 latch"
       },
       {
         "label": "silicone_1500",
         "before": 6,
         "now": 72,
         "lift": 86,
-        "note": "0 col · 89->0 latches"
+        "note": "0 col \u00b7 89->0 latches"
       },
       {
         "label": "bare_2300 (bridge patch)",
         "before": 42,
         "now": 76,
         "lift": 93,
-        "note": "10/10 on 520g bottle · 0 latches"
+        "note": "10/10 on 520g bottle \u00b7 0 latches"
       },
       {
         "label": "silicone_2300 (full upgrade)",
         "before": 81,
         "now": 74,
         "lift": 95,
-        "note": "95% lift · 0 latches"
+        "note": "95% lift \u00b7 0 latches"
       },
       {
         "label": "Overall 400 Held-Out Eps",
         "before": 32.3,
         "now": 74.3,
         "lift": 89.3,
-        "note": "2.3x pass jump · latches 169->1"
+        "note": "2.3x pass jump \u00b7 latches 169->1"
       }
     ],
     "v02_shoes": [
@@ -1273,19 +1306,19 @@
         "label": "residual (baseline)",
         "pass": 41.7,
         "lift": 59.2,
-        "note": "100/240 PASS · 1 latch"
+        "note": "100/240 PASS \u00b7 1 latch"
       },
       {
         "label": "dexterous_learned (10.7 KB)",
         "pass": 43.8,
         "lift": 67.9,
-        "note": "105/240 PASS · 0 latches"
+        "note": "105/240 PASS \u00b7 0 latches"
       },
       {
         "label": "dexterous_code (WINNER)",
         "pass": 50.0,
         "lift": 69.2,
-        "note": "120/240 PASS · 78.3% sil_2300 lift · 5/5 460g boot"
+        "note": "120/240 PASS \u00b7 78.3% sil_2300 lift \u00b7 5/5 460g boot"
       },
       {
         "label": "dexterous_code (interior s0..s3)",
@@ -1301,7 +1334,7 @@
         "agLift": 97.9,
         "dexPass": 45.8,
         "agPass": 83.3,
-        "note": "allow_base=True: +37.5 pp PASS (>80% MET!) · 0 latches · 24/24 outsole chirality"
+        "note": "allow_base=True: +37.5 pp PASS (>80% MET!) \u00b7 0 latches \u00b7 24/24 outsole chirality"
       },
       {
         "label": "Real 4-Tier Shelf L2 17cm Bay (24 eps, R0->R3)",
@@ -1309,7 +1342,7 @@
         "agLift": 87.5,
         "dexPass": 0.0,
         "agPass": 45.8,
-        "note": "Track B Open-Sky: 8/8=100% s0 · rack hits 21->0 (0.00 mm) · 0 latches"
+        "note": "Track B Open-Sky: 8/8=100% s0 \u00b7 rack hits 21->0 (0.00 mm) \u00b7 0 latches"
       },
       {
         "label": "Standard V0.3 CAD (48 eps, Base OFF)",
@@ -1317,7 +1350,7 @@
         "agLift": 85.4,
         "dexPass": 58.3,
         "agPass": 56.3,
-        "note": "Agentic: 0 col vs 5 col · sil_2300 58.3% vs 50%"
+        "note": "Agentic: 0 col vs 5 col \u00b7 sil_2300 58.3% vs 50%"
       },
       {
         "label": "Adversarial Overall (17 eps, Base OFF)",
@@ -1325,7 +1358,7 @@
         "agLift": 88.2,
         "dexPass": 35.3,
         "agPass": 52.9,
-        "note": "+41.2 pp LIFT · +17.6 pp PASS · 0 vs 7 col"
+        "note": "+41.2 pp LIFT \u00b7 +17.6 pp PASS \u00b7 0 vs 7 col"
       },
       {
         "label": "  A1: +-15-25mm Calib Bias",
@@ -1365,11 +1398,17 @@
         "agLift": 85.7,
         "dexPass": null,
         "agPass": 57.1,
-        "note": "6/7 LIFT · 4/7 PASS (ties active PT after Gate-4 empty-fist fix, 0 col)"
+        "note": "6/7 LIFT \u00b7 4/7 PASS (ties active PT after Gate-4 empty-fist fix, 0 col)"
       }
     ]
   },
   "blockers": [
+    {
+      "severity": "medium",
+      "title": "TidyBot2 Base Battery Low (11.28 V < 11.5 V Cutoff)",
+      "detail": "Passive CAN-FD preflight verified all 8 TalonFX + 4 CANcoders online (can0 mtu=72), but base_controller.py refused startup at 11.28 V (< 11.5 V LiFePO4 protection). Charge TidyBot2 base battery before powered SpaceMouse driving.",
+      "owner": "Hardware"
+    },
     {
       "id": "blk_bare_pla_friction_ceiling",
       "prio": "P0",
@@ -1450,18 +1489,18 @@
   ],
   "conversations": [
     {
+      "grp": "04",
+      "date": "Dec 10",
+      "id": "32688714",
+      "title": "04_Teleop_Quest3 Real-World Staged Teleop & 2-DOF Parallel Claw_V0.3",
+      "outcome": "Verified Stages 0/2/3/4 real-world Quest 3 YAM+Aero Hand teleop, built 3-Axis 2-DOF Parallel Claw (92 deg coupled act[1]<=34 deg, Per-Jaw Soft-Clamp, Dry-Run 2/5/10/20s), fixed ImGui segfault & CollisionGuard Boundary Trap (Escape-Only Recovery, 8/8 PASS), clean park [0..0]."
+    },
+    {
       "grp": "06",
       "date": "Dec 10",
       "id": "4a0ef4ea",
       "title": "06_Infra_EOD review & check-in_V0.3",
       "outcome": "Dec 10 EOD audit: fixed stale V0.3 context & dashboard schema bugs, gitignored 59 MB generated media, renamed 9 new conversations, lean local check-in."
-    },
-    {
-      "grp": "05",
-      "date": "Dec 10",
-      "id": "32688714",
-      "title": "05_Teleop_Quest3 real-world & claw_V0.3",
-      "outcome": "Two-Tier Floor Scoop guard, reactive real arm cap, quick Hand Reset, native MCAP recorder & 3-Axis Parallel-Gripper Soft-3D poses (+X/+-Y/+Z)."
     },
     {
       "grp": "05",

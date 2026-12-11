@@ -46,8 +46,13 @@ class TwinSnapshot(messages.Snapshot):
   pinch_open_ref_mm: float = 95.0
   pinch_curr_mm: float = 95.0
   pinch_closure_01: float = 0.0
+  dry_run_active: bool = False
+  dry_run_hold_s: float = 5.0
+  dry_run_phase: str = ""
   has_real_hand: bool = False
   hand_max_current_ma: float = 0.0
+  hand_thumb_current_ma: float = 0.0
+  hand_f4_current_ma: float = 0.0
   hand_max_temp_c: float = 0.0
   hand_latched: bool = False
   max_hand_current_ma: float = 1500.0
@@ -249,4 +254,6 @@ class SetQuest3Config(messages.Event):
 
 @dataclass
 class Quest3Action(messages.Event):
-  action: str = ""  # "anchor_wrist" | "ready_and_anchor" | "reset_shoe" | "start_record" | "stop_record" | "replay_latest" | "stop_replay" | "test_sound"
+  action: str = ""  # "anchor_wrist" | "ready_and_anchor" | "reset_shoe" | "start_record" | "stop_record" | "replay_latest" | "stop_replay" | "test_sound" | "toggle_dry_run" | "set_pinch_u" | "set_dry_run_hold"
+  pinch_u: float = -1.0
+  dry_run_hold_s: float = -1.0

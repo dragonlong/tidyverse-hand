@@ -364,8 +364,13 @@ class YamSafeController(Node):
         q_next = self._q_cmd.copy()
 
       if self._guard is not None and self._mode != "estop":
-        if not self._guard.check_pose(q_next).safe:
-          q_next = self._q_cmd.copy()
+        next_res = self._guard.check_pose(q_next)
+        if not next_res.safe:
+          # Escape-Only Recovery: if already inside a margin (e.g. gravity droop near floor),
+          # permit steps that strictly increase clearance so lifting/parking never traps!
+          cur_res = self._guard.check_pose(self._q_cmd)
+          if cur_res.safe or (float(next_res.min_clearance_m) <= float(cur_res.min_clearance_m) + 1e-4):
+            q_next = self._q_cmd.copy()
 
       self._q_cmd = q_next
       if self._arm is not None:

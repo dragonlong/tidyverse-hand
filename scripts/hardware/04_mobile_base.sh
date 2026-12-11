@@ -18,6 +18,7 @@ if [ "$MTU" -lt 72 ]; then
   exit 1
 fi
 
+source /opt/ros/humble/setup.bash
 source "$HOME/miniforge3/etc/profile.d/conda.sh"
 conda activate tidybot2
 

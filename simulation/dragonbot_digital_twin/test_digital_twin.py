@@ -407,7 +407,7 @@ def test_quest3_anti_jitter_and_occlusion_guard() -> None:
 
 
 def test_real_hand_safety_sanitizer() -> None:
-  """Verifies strict physical thumb_abd [10.5, 74 deg], thumb_cmc_flex <=15 deg & 2-DOF pinch map."""
+  """Verifies coupled act[1] <= 34 deg, thumb_abd [10.5, 92 deg] & 2-DOF parallel pinch map."""
   import math
   from sim_plugin import pinch_dist_to_parallel_sliders, sanitize_real_hand_q16
 
@@ -419,17 +419,22 @@ def test_real_hand_safety_sanitizer() -> None:
   assert abs(math.degrees(out[1]) - 15.0) < 1e-3, f"thumb_cmc_flex above 15 deg: {math.degrees(out[1])}"
   assert out[2] == 0.0 and out[3] <= 1.65 and min(out[4:]) >= 0.0 and max(out[4:]) <= 1.65
 
-  over_abd = [math.radians(95.0)] + [0.0] * 15
+  # Upper abduction cap (92 deg) + strict coupled act[1] <= 34 deg invariant (6+ deg clear of ~40 deg stop)
+  over_abd = [math.radians(98.0), math.radians(15.0)] + [0.0] * 14
   out2 = sanitize_real_hand_q16(over_abd)
-  assert abs(math.degrees(out2[0]) - 74.0) < 1e-3, f"thumb_abd above 74 deg: {math.degrees(out2[0])}"
+  abd_deg = math.degrees(out2[0])
+  cmc_deg = math.degrees(out2[1])
+  act1_deg = (2.5 * abd_deg + 12.4931 * cmc_deg) / 9.0
+  assert abs(abd_deg - 92.0) < 1e-3, f"thumb_abd above 92 deg: {abd_deg}"
+  assert act1_deg <= 34.05, f"coupled act[1] exceeded 34 deg safety cap: {act1_deg:.2f}"
 
-  # Reduced 2-DOF Parallel-Gripper Pinch mapping
+  # Reduced 2-DOF Parallel-Gripper Pinch mapping (92 deg true opposing thumb)
   u0, sl0 = pinch_dist_to_parallel_sliders(0.100, open_ref_m=0.100)
-  assert u0 == 0.0 and abs(sl0[0] - 0.74) < 1e-6 and sl0[1] == 0.0 and len(set(sl0[2:])) == 1
-  u5, sl5 = pinch_dist_to_parallel_sliders(0.061, open_ref_m=0.100)
-  assert 0.40 < u5 < 0.55 and sl5[1] > 0.35 and sl5[2] > 0.45 and len(set(sl5[2:])) == 1
-  u1, sl1 = pinch_dist_to_parallel_sliders(0.018, open_ref_m=0.100)
-  assert u1 == 1.0 and abs(sl1[0] - 0.74) < 1e-6 and sl1[1] >= 0.85 and min(sl1[2:]) >= 0.94
+  assert u0 == 0.0 and abs(sl0[0] - 0.92) < 1e-6 and sl0[1] == 0.0 and len(set(sl0[2:])) == 1
+  u5, sl5 = pinch_dist_to_parallel_sliders(0.064, open_ref_m=0.100)
+  assert 0.40 < u5 < 0.56 and sl5[1] > 0.30 and sl5[2] > 0.40 and len(set(sl5[2:])) == 1
+  u1, sl1 = pinch_dist_to_parallel_sliders(0.022, open_ref_m=0.100)
+  assert u1 == 1.0 and abs(sl1[0] - 0.92) < 1e-6 and sl1[1] >= 0.95 and min(sl1[2:]) >= 0.88
   print("[PASS] Real Aero Hand safety sanitizer + Reduced 2-DOF Parallel-Gripper Pinch controller")
 
 
@@ -451,6 +456,27 @@ def test_two_tier_floor_guard_and_mcap() -> None:
     assert "palm" not in g_scoop._geom_body_names[gid]
   # Deep crash below floor must STILL be blocked
   assert not g_scoop.check_pose(np.array([0.0, 3.55, 2.5, 0.2, 0.0, 0.0])).safe
+
+  # Escape-Only Recovery: starting inside a tight 150mm floor margin must BLOCK descending deeper,
+  # yet ALLOW lifting straight UP away from the floor (never trap the operator at the boundary!)
+  g_tight = DragonbotCollisionGuard(
+      xml_path=DRAGONBOT_V03_XML,
+      self_margin_m=0.015,
+      floor_clearance_m=0.150,
+      finger_floor_clearance_m=0.150,
+  )
+  q_low = np.array([0.45, 3.05, 1.70, -0.06, 1.06, 1.49])
+  assert not g_tight.check_pose(q_low).safe, "Test setup: q_low should violate 150mm floor margin"
+  q_up = np.array([0.45, 2.10, 1.25, -0.06, 0.50, 0.50])
+  q_esc, res_esc = g_tight.project_safe_target(q_low, q_up)
+  assert res_esc.safe and float(np.linalg.norm(q_esc - q_up)) < 1e-3, (
+      f"Escape-Only Recovery failed to lift out of floor boundary: {res_esc}"
+  )
+  q_deeper = np.array([0.45, 3.30, 1.80, -0.06, 1.06, 1.49])
+  q_blk, res_blk = g_tight.project_safe_target(q_low, q_deeper)
+  assert not res_blk.safe and float(np.linalg.norm(q_blk - q_low)) < 1e-3, (
+      f"Escape-Only Recovery must block descending deeper into floor: {res_blk}"
+  )
 
   # MCAP write + read round-trip
   with tempfile.TemporaryDirectory() as tmpdir:

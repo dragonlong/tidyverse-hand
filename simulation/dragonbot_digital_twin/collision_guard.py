@@ -329,12 +329,48 @@ class DragonbotCollisionGuard:
       q_hand: np.ndarray | None = None,
       step_rad: float = 0.05,
   ) -> tuple[np.ndarray, CollisionCheckResult]:
-    """Returns q_des if the full path is safe, else the furthest safe point along q_cur -> q_des."""
+    """Returns q_des if the full path is safe, else the furthest safe point along q_cur -> q_des.
+
+    Escape-Only Recovery: if q_cur itself already sits slightly inside a floor or self-collision
+    margin (e.g., gravity droop or tightening floor_clearance_m while near the floor), strictly
+    clearance-increasing motions away from the boundary are permitted so the arm never traps.
+    """
     qs = self.clamp_joints(q_cur)
     qe = self.clamp_joints(q_des)
     full = self.check_path(qs, qe, q_hand=q_hand, step_rad=step_rad)
     if full.safe:
       return qe, full
+
+    cur_res = self.check_pose(qs, q_hand=q_hand)
+    if not cur_res.safe:
+      # Escape-Only Recovery: walk qs -> qe as long as clearance is non-decreasing (escaping) or safe
+      max_delta = float(np.max(np.abs(qe - qs)))
+      n_steps = max(2, int(np.ceil(max_delta / max(step_rad, 0.01))))
+      best_q = qs.copy()
+      prev_clear = float(cur_res.min_clearance_m)
+      best_clear = prev_clear
+      escaped_full = True
+      for k in range(1, n_steps + 1):
+        qk = qs + (k / n_steps) * (qe - qs)
+        rk = self.check_pose(qk, q_hand=q_hand)
+        if rk.safe or (float(rk.min_clearance_m) >= prev_clear - 5e-4 and float(rk.min_clearance_m) > best_clear - 5e-4):
+          best_q = qk
+          prev_clear = float(rk.min_clearance_m)
+          best_clear = max(best_clear, prev_clear)
+        else:
+          escaped_full = False
+          break
+      if best_clear > float(cur_res.min_clearance_m) + 5e-4 or self.check_pose(best_q, q_hand=q_hand).safe:
+        end_res = self.check_pose(best_q, q_hand=q_hand)
+        if escaped_full and end_res.safe:
+          return best_q, end_res
+        return best_q, CollisionCheckResult(
+            safe=True,
+            min_clearance_m=float(end_res.min_clearance_m),
+            violation="",
+            clamped_q=best_q,
+        )
+      return qs.copy(), full
 
     # Binary search for largest safe fraction along segment
     lo, hi = 0.0, 1.0

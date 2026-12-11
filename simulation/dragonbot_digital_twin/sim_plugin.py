@@ -39,6 +39,7 @@ from manipulation.api import (
     clamp_head_pan_tilt,
     find_hand_actuator_ids,
     find_head_actuator_ids,
+    sliders_to_hand_q16,
 )
 from mcap_recorder import TeleopMcapRecorder
 import messages as user_messages
@@ -100,14 +101,16 @@ STICK_AXIS_PRESETS: dict[str, tuple[float, float, float, str, str]] = {
 }
 
 # Aero Hand slider presets: [thumb_abd, thumb_flex, index, middle, ring, pinky]
-# Canonical V0.3 thumb_abd safe bounds: [0.105, 0.740] -> [10.5 deg, 74.0 deg].
+# Parallel-Gripper thumb_abd = 0.92 (92 deg, 8 deg below 100 deg upper stop), safely paired
+# with dynamic coupled act[1] = (2.5*abd + 12.4931*cmc_flex)/9 <= 34.0 deg (well below ~40 deg stop).
+PARALLEL_THUMB_ABD_SLIDER = 0.92
 HAND_SLIDER_PRESETS = {
     "open":       [0.105, 0.00, 0.00, 0.00, 0.00, 0.00],
     "pregrasp":   [0.72,  0.00, 0.00, 0.00, 0.00, 0.00],
-    "claw_open":  [0.74,  0.00, 0.10, 0.10, 0.10, 0.10],
-    "claw_clamp": [0.74,  0.85, 0.94, 0.94, 0.94, 0.94],
-    "pinch":      [0.74,  0.72, 0.78, 0.15, 0.10, 0.10],
-    "grasp":      [0.74,  0.80, 0.85, 0.85, 0.85, 0.82],
+    "claw_open":  [0.92,  0.00, 0.08, 0.08, 0.08, 0.08],
+    "claw_clamp": [0.92,  1.00, 0.90, 0.90, 0.90, 0.90],
+    "pinch":      [0.88,  0.72, 0.78, 0.15, 0.10, 0.10],
+    "grasp":      [0.88,  0.80, 0.85, 0.85, 0.85, 0.82],
 }
 
 HAND_OPEN_CTRL = np.array([0.107446, 0.108143, 0.107442, 0.109290, 0.00, 0.038356, 0.109869])
@@ -117,54 +120,91 @@ HAND_CLOSED_CTRL = np.array([0.056, 0.056, 0.056, 0.056, 1.50, 0.0245, 0.076])
 YAM_UNFOLD_Q = np.array([0.0, 0.80, 0.85, 0.0, 0.0, 0.0], dtype=np.float64)
 
 # Hardware-verified safe Aero Hand joint bounds (rad) for /right/joint_control:
-# - thumb_cmc_abd in [10.5 deg, 74.0 deg]: stays off 0 deg hard stop and below coupled act[1] stop
-# - thumb_cmc_flex in [0.0 deg, 15.0 deg]: strictly prevents act[1] mechanical stop stall (~40 deg)
+# - thumb_cmc_abd in [10.5 deg, 92.0 deg]: off 0 deg lower stop and 8 deg below 100 deg upper stop
+# - coupled act[1] = (2.5*abd + 12.4931*cmc_flex)/9 <= 34.0 deg (6+ deg clear of ~40 deg mechanical stop!)
+#   -> at 92 deg abd, thumb_cmc_flex is automatically bounded <= 6.08 deg while act[2] (mcp+ip) drives full 170 deg bend!
 REAL_THUMB_ABD_MIN_RAD = math.radians(10.5)
-REAL_THUMB_ABD_MAX_RAD = math.radians(74.0)
+REAL_THUMB_ABD_MAX_RAD = math.radians(92.0)
 REAL_THUMB_CMC_FLEX_MAX_RAD = math.radians(15.0)
+REAL_THUMB_ACT1_MAX_DEG = 34.0
 REAL_FINGER_JOINT_MAX_RAD = 1.65
 
 
 def sanitize_real_hand_q16(q16: list[float]) -> list[float]:
-  """Strictly clamps ROS2 /right/joint_control 16-DOF vector to hardware-safe limits."""
+  """Strictly clamps ROS2 /right/joint_control 16-DOF vector with coupled act[1] <= 34 deg safety."""
   safe = [REAL_THUMB_ABD_MIN_RAD] + [0.0] * 15
   if len(q16) != 16:
     return safe
   out: list[float] = []
+  abd_deg = 10.5
   for i, raw in enumerate(q16):
     v = float(raw) if math.isfinite(float(raw)) else safe[i]
     if i == 0:
       v = float(np.clip(v, REAL_THUMB_ABD_MIN_RAD, REAL_THUMB_ABD_MAX_RAD))
+      abd_deg = math.degrees(v)
     elif i == 1:
-      v = float(np.clip(v, 0.0, REAL_THUMB_CMC_FLEX_MAX_RAD))
+      # Exact TetherIA JointsToActuationsModel coupling: act[1] = (2.5*abd + 12.4931*cmc_flex)/9 <= 34.0 deg
+      max_cmc_deg = min(
+          math.degrees(REAL_THUMB_CMC_FLEX_MAX_RAD),
+          max(0.0, (9.0 * REAL_THUMB_ACT1_MAX_DEG - 2.5 * abd_deg) / 12.4931),
+      )
+      v = float(np.clip(v, 0.0, math.radians(max_cmc_deg)))
     else:
       v = float(np.clip(v, 0.0, REAL_FINGER_JOINT_MAX_RAD))
     out.append(v)
   return out
 
 
+def _clamp_teleop_hand_sliders(sliders: np.ndarray | list[float]) -> np.ndarray:
+  """Clamps teleop sliders allowing parallel-opposed thumb_abd up to 0.92 (92 deg)."""
+  s = np.clip(np.asarray(sliders, dtype=np.float64).reshape(6), 0.0, 1.0).copy()
+  s[0] = float(np.clip(s[0], THUMB_ABD_SLIDER_MIN, PARALLEL_THUMB_ABD_SLIDER))
+  return s
+
+
+def _sliders_to_safe_real_hand_q16(sliders: np.ndarray | list[float]) -> list[float]:
+  """Maps 6 teleop sliders -> 16-DOF ROS2 /right/joint_control (rad) with coupled act[1] <= 34 deg."""
+  s = _clamp_teleop_hand_sliders(sliders)
+  t_abd = float(s[0]) * 100.0
+  t_flx = float(s[1])
+  f_idx, f_mid, f_rng, f_pnk = float(s[2]), float(s[3]), float(s[4]), float(s[5])
+  max_cmc_deg = min(15.0, max(0.0, (9.0 * REAL_THUMB_ACT1_MAX_DEG - 2.5 * t_abd) / 12.4931))
+  deg16 = [
+      t_abd,
+      t_flx * max_cmc_deg,
+      t_flx * 85.0,
+      t_flx * 85.0,
+      f_idx * 85.0, f_idx * 85.0, f_idx * 85.0,
+      f_mid * 85.0, f_mid * 85.0, f_mid * 85.0,
+      f_rng * 85.0, f_rng * 85.0, f_rng * 85.0,
+      f_pnk * 85.0, f_pnk * 85.0, f_pnk * 85.0,
+  ]
+  return sanitize_real_hand_q16([math.radians(d) for d in deg16])
+
+
 def pinch_dist_to_parallel_sliders(
     pinch_dist_m: float,
     open_ref_m: float,
-    closed_ref_m: float = 0.022,
+    closed_ref_m: float = 0.028,
 ) -> tuple[float, list[float]]:
   """Maps normalized Right-Hand Thumb-Index tip distance -> 2-DOF Parallel-Gripper sliders.
 
   Captures the operator's comfortable open thumb-index span ``open_ref_m`` as ``0.0``
-  (standby Claw Open) and pinching together (<= ``closed_ref_m``) as ``1.0`` (max-bend
-  symmetric parallel clamp). Couples all 4 fingers cleanly as Jaw A and thumb flex as
-  Jaw B while holding thumb abduction fixed at 74 deg perpendicular opposition.
+  (standby Claw Open) and pinching together (<= ``closed_ref_m``) as ``1.0`` (firm
+  symmetric parallel clamp with 92 deg opposing thumb abduction and act[1] <= 34 deg).
   """
-  ref = float(np.clip(open_ref_m, 0.060, 0.160))
+  ref = float(np.clip(open_ref_m, 0.070, 0.160))
   span = max(ref - float(closed_ref_m), 0.035)
   u = float(np.clip((ref - float(pinch_dist_m)) / span, 0.0, 1.0))
-  if u < 0.05:
+  if u < 0.04:
     u = 0.0
   else:
-    u = (u - 0.05) / 0.95
-  th_abd = float(THUMB_ABD_SLIDER_MAX)  # 0.74 -> 74 deg perpendicular opposition
-  th_bend = float(np.clip(0.88 * u, 0.0, 0.90))
-  f4_bend = float(np.clip(0.08 + 0.88 * u, 0.0, 0.98))
+    u = (u - 0.04) / 0.96
+  th_abd = float(PARALLEL_THUMB_ABD_SLIDER)  # 0.92 -> 92 deg true parallel opposition (act[1] <= 34 deg)
+  # Drive thumb bend all the way to 1.00 (thumb_mcp=85 deg + thumb_ip=85 deg = 170 deg firm opposition,
+  # while thumb_cmc_flex is dynamically capped <= 6.08 deg so coupled act[1] <= 34 deg!) and 4-finger paddle 0.08 -> 0.90.
+  th_bend = float(np.clip(1.00 * u, 0.0, 1.00))
+  f4_bend = float(np.clip(0.08 + 0.82 * u, 0.0, 0.90))
   return u, [th_abd, th_bend, f4_bend, f4_bend, f4_bend, f4_bend]
 
 HAND_JOINT_NAMES_16 = [
@@ -235,7 +275,11 @@ def _rot_err_vec(r_cur: np.ndarray, r_des: np.ndarray) -> np.ndarray:
 
 
 def _sliders_to_hand_ctrl(sliders: list[float]) -> np.ndarray:
-  return sliders_to_mj_hand_ctrl(clamp_hand_sliders(sliders))
+  s = _clamp_teleop_hand_sliders(sliders)
+  ctrl = sliders_to_mj_hand_ctrl(s)
+  # Preserve parallel-opposed thumb abduction up to 0.92 (92 deg) in MuJoCo twin too!
+  ctrl[4] = float(s[0]) * math.radians(100.0)
+  return ctrl
 
 
 class SimPlugin(plugin.SimPlugin):
@@ -262,14 +306,19 @@ class SimPlugin(plugin.SimPlugin):
   _pinch_curr_m: float = 0.095
   _pinch_closure_01: float = 0.0
   _pinch_prev_clamped: bool = False
+  _dry_run_t0: float = -1.0
+  dry_run_hold_s: float = 5.0
+  _dry_run_phase: str = ""
   _hand_curr_ema: np.ndarray = np.zeros(7, dtype=np.float64)
+  _hand_curr_hist: list[np.ndarray] = []
+  _hand_latch_clear_grace_until: float = 0.0
   base_pose_cmd: np.ndarray = np.zeros(3, dtype=np.float64)
   base_jog_vel: np.ndarray = np.zeros(3, dtype=np.float64)
   base_active_cmd_vel: np.ndarray = np.zeros(3, dtype=np.float64)
   sm_enabled: bool = True
   sm_require_deadman: bool = True
-  sm_max_xy: float = 0.20
-  sm_max_wz: float = 0.60
+  sm_max_xy: float = 0.12
+  sm_max_wz: float = 0.40
   _prev_sm_btn_right: bool = False
 
   collision_safe: bool = True
@@ -814,14 +863,27 @@ class SimPlugin(plugin.SimPlugin):
       self._preserve_pose_on_reload = True
       self.handle.reload()
 
+  def _apply_pinch_u_sliders(self, u: float) -> None:
+    """Apply exact 2-DOF Parallel-Gripper bend u in [0, 1] directly to hand_sliders."""
+    u_c = float(np.clip(u, 0.0, 1.0))
+    self._pinch_closure_01 = u_c
+    th_bend = float(np.clip(1.00 * u_c, 0.0, 1.00))
+    f4_bend = float(np.clip(0.08 + 0.82 * u_c, 0.0, 0.90))
+    self.hand_preset = "pinch_2dof"
+    self.hand_sliders = _clamp_teleop_hand_sliders([
+        PARALLEL_THUMB_ABD_SLIDER, th_bend, f4_bend, f4_bend, f4_bend, f4_bend
+    ]).tolist()
+
   @messages.handler
   def on_set_hand_preset(self, ev: user_messages.SetHandPreset) -> None:
+    self._dry_run_t0 = -1.0
     if ev.preset in HAND_SLIDER_PRESETS:
       self.hand_preset = ev.preset
       self.hand_sliders = list(HAND_SLIDER_PRESETS[ev.preset])
 
   @messages.handler
   def on_set_hand_sliders(self, ev: user_messages.SetHandSliders) -> None:
+    self._dry_run_t0 = -1.0
     if len(ev.sliders) == 6:
       self.hand_preset = "custom"
       self.hand_sliders = [float(np.clip(v, 0.0, 1.0)) for v in ev.sliders]
@@ -877,7 +939,21 @@ class SimPlugin(plugin.SimPlugin):
       return
     self.q3_drive_hand = bool(want_live)
     if self.q3_drive_hand:
-      # Smooth 0.40 s blend-in so fingers NEVER snap abruptly from open/standby!
+      self._dry_run_t0 = -1.0
+      # If Robot PC had a soft overcurrent latch (and servos are cool < 44 C), auto-clear it
+      # so tapping [X] immediately resumes control cleanly instead of getting stuck in STANDBY!
+      telem_now = self.bridge.get_telemetry() if self.bridge is not None else None
+      max_t_now = max(telem_now.hand_temps_c, default=0.0) if (telem_now and telem_now.hand_temps_c) else 0.0
+      if telem_now is not None and telem_now.connected and telem_now.hand_latched:
+        if max_t_now < 44.0:
+          self.bridge.send_mode("reset_hand")
+          self._hand_latch_clear_grace_until = time.monotonic() + 0.60
+          self.safety_guard_alert = "Auto-cleared soft hand latch on [X] entry -> 2-DOF Pinch LIVE"
+        else:
+          self.q3_drive_hand = False
+          self.safety_guard_alert = f"Hand still hot ({max_t_now:.1f} C >= 44 C) — wait to cool before [X]!"
+          return
+      # Smooth 0.30 s blend-in so fingers NEVER snap abruptly from open/standby!
       self._q3_hand_ramp_t0 = time.monotonic()
       self._q3_hand_ramp_from = np.asarray(self.hand_sliders_cmd, dtype=np.float64).copy()
       self._pinch_closure_01 = 0.0
@@ -885,7 +961,7 @@ class SimPlugin(plugin.SimPlugin):
       # Capture current Right-Hand Thumb-Index span as normalized open unit (1.0 -> 0% closed)!
       d_now = self._get_live_right_pinch_m()
       if d_now is not None and math.isfinite(d_now):
-        self._pinch_open_ref_m = float(np.clip(d_now, 0.060, 0.160))
+        self._pinch_open_ref_m = float(np.clip(d_now, 0.070, 0.160))
         self._pinch_curr_m = float(d_now)
         self._pinch_ref_pending = False
       else:
@@ -1099,7 +1175,38 @@ class SimPlugin(plugin.SimPlugin):
       if self.webxr is not None:
         self.webxr.send_haptic(0.80, 110)
     elif act == "reset_hand":
+      self._dry_run_t0 = -1.0
       self._reset_hand_open(reason="Studio: ")
+    elif act == "toggle_dry_run":
+      if self._dry_run_t0 >= 0.0:
+        self._dry_run_t0 = -1.0
+        self._dry_run_phase = ""
+        self.q3_status_msg = "Dry-Run 0->1->0 stopped"
+      else:
+        # Pause Quest 3 bare-hand drive cleanly so dry-run sweep has clean ownership of hand_sliders
+        if self.q3_drive_hand:
+          self._set_hand_live(False, reason="Dry-Run: ")
+        # Auto-clear soft overcurrent latch if cool (< 44 C) so real hand moves immediately!
+        telem_now = self.bridge.get_telemetry() if self.bridge is not None else None
+        max_t_now = max(telem_now.hand_temps_c, default=0.0) if (telem_now and telem_now.hand_temps_c) else 0.0
+        if telem_now is not None and telem_now.connected and telem_now.hand_latched and max_t_now < 44.0:
+          self.bridge.send_mode("reset_hand")
+          self._hand_latch_clear_grace_until = time.monotonic() + 0.60
+        self._dry_run_t0 = time.monotonic()
+        self._dry_run_phase = "CLOSING"
+        self._apply_pinch_u_sliders(0.0)
+        self.q3_status_msg = f"Dry-Run 0->1 (2s) | hold {self.dry_run_hold_s:.0f}s | 1->0 (2s)..."
+    elif act == "set_dry_run_hold" and ev.dry_run_hold_s > 0.0:
+      self.dry_run_hold_s = float(np.clip(ev.dry_run_hold_s, 1.0, 30.0))
+      self.q3_status_msg = f"Dry-Run hold @ 1.0 set to {self.dry_run_hold_s:.0f} s"
+    elif act == "set_pinch_u" and ev.pinch_u >= 0.0:
+      self._dry_run_t0 = -1.0
+      self._dry_run_phase = ""
+      if self.q3_drive_hand:
+        self._set_hand_live(False, reason="Manual u: ")
+      u_val = float(np.clip(ev.pinch_u, 0.0, 1.0))
+      self._apply_pinch_u_sliders(u_val)
+      self.q3_status_msg = f"Manual 2-DOF Parallel Bend u = {u_val:.2f}"
     elif act == "pick_ready_claw" or act == "pick_stick_forward":
       self._enter_pick_ready_claw(reason="Studio: ", stick_mode="forward_x")
     elif act == "pick_stick_lateral":
@@ -1147,7 +1254,21 @@ class SimPlugin(plugin.SimPlugin):
   @messages.handler
   def on_set_real_safety_gates(self, ev: user_messages.SetRealSafetyGates) -> None:
     self.send_hand_real = bool(ev.send_hand_real)
-    self.send_base_real = bool(ev.send_base_real)
+    want_base = bool(ev.send_base_real)
+    if want_base and not self.send_base_real:
+      # Mandatory Rule-1 safety: force L-Btn Deadman ON & low initial speed (<= 0.12 m/s) on first base enable
+      self.sm_require_deadman = True
+      self.sm_max_xy = min(self.sm_max_xy, 0.12)
+      self.sm_max_wz = min(self.sm_max_wz, 0.40)
+      if self.spacemouse is not None:
+        self.spacemouse.set_limits(self.sm_max_xy, self.sm_max_wz)
+      self.safety_guard_alert = (
+          f"Base Real Output ENABLED (L-Btn Deadman ON, cap {self.sm_max_xy:.2f} m/s, {self.sm_max_wz:.2f} rad/s)"
+      )
+    elif (not want_base) and self.send_base_real:
+      self.base_jog_vel[:] = 0.0
+      self.safety_guard_alert = "Base Real Output LOCKED OFF"
+    self.send_base_real = want_base
     self.real_arm_max_vel = float(np.clip(ev.real_arm_max_vel, 0.15, 0.55))
     want_arm = bool(ev.send_arm_real)
     if want_arm and not self.send_arm_real:
@@ -1308,13 +1429,16 @@ class SimPlugin(plugin.SimPlugin):
         if (telem is not None and telem.hand_temps_c and 0.0 <= telem.hand_age_s < 2.0)
         else 0.0
     )
-    if armed and telem is not None and (telem.hand_latched or max_hand_temp_live >= 45.0):
+    latch_active = bool(
+        telem is not None and telem.hand_latched and now_step >= self._hand_latch_clear_grace_until
+    )
+    if armed and telem is not None and (latch_active or max_hand_temp_live >= 45.0):
       if self.q3_drive_hand or self.hand_preset != "open":
         self.q3_drive_hand = False
         self.hand_preset = "open"
         self.hand_sliders = list(HAND_SLIDER_PRESETS["open"])
-        if telem.hand_latched:
-          self.safety_guard_alert = "HAND OVERCURRENT LATCHED OPEN on Robot PC -> Hand forced to STANDBY!"
+        if latch_active:
+          self.safety_guard_alert = "HAND OVERCURRENT LATCHED OPEN -> Tap [X] to auto-clear & resume!"
         else:
           self.safety_guard_alert = (
               f"HAND THERMAL GUARD ({max_hand_temp_live:.1f} C >= 45 C) -> Hand forced OPEN & STANDBY!"
@@ -1549,35 +1673,59 @@ class SimPlugin(plugin.SimPlugin):
         if self.hand_control_mode == "pinch_2dof" and r_pinch_m is not None:
           self.hand_preset = "pinch_2dof"
           u_raw, _ = pinch_dist_to_parallel_sliders(r_pinch_m, self._pinch_open_ref_m)
-          # Crisp low-latency smoothing on normalized pinch closure (zero jitter!)
-          self._pinch_closure_01 = 0.72 * self._pinch_closure_01 + 0.28 * u_raw
+          # Snappy low-latency smoothing on normalized pinch closure (responsive back-and-forth!)
+          self._pinch_closure_01 = 0.55 * self._pinch_closure_01 + 0.45 * u_raw
           u_s = float(np.clip(self._pinch_closure_01, 0.0, 1.0))
           # Tactile confirmation pulse in Left Controller when crossing full clamp (>= 85%)
           is_clamped = u_s >= 0.85
           if is_clamped and not self._pinch_prev_clamped and self.webxr is not None:
             self.webxr.send_haptic(0.40, 35)
           self._pinch_prev_clamped = is_clamped
-          th_bend = float(np.clip(0.88 * u_s, 0.0, 0.90))
-          f4_bend = float(np.clip(0.08 + 0.88 * u_s, 0.0, 0.98))
+          th_bend = float(np.clip(1.00 * u_s, 0.0, 1.00))
+          f4_bend = float(np.clip(0.08 + 0.82 * u_s, 0.0, 0.90))
           raw_sl = np.array(
-              [THUMB_ABD_SLIDER_MAX, th_bend, f4_bend, f4_bend, f4_bend, f4_bend],
+              [PARALLEL_THUMB_ABD_SLIDER, th_bend, f4_bend, f4_bend, f4_bend, f4_bend],
               dtype=np.float64,
           )
         elif r_sliders is not None:
           self.hand_preset = "quest3"
           raw_sl = np.asarray(r_sliders, dtype=np.float64)
           if self.claw_thumb_lock:
-            raw_sl[0] = float(np.clip(max(raw_sl[0], 0.70), THUMB_ABD_SLIDER_MIN, THUMB_ABD_SLIDER_MAX))
+            raw_sl[0] = float(np.clip(max(raw_sl[0], PARALLEL_THUMB_ABD_SLIDER), THUMB_ABD_SLIDER_MIN, PARALLEL_THUMB_ABD_SLIDER))
         else:
           raw_sl = None
 
         if raw_sl is not None:
-          blend = min(1.0, max(0.0, (now_mono - self._q3_hand_ramp_t0) / 0.40))
+          blend = min(1.0, max(0.0, (now_mono - self._q3_hand_ramp_t0) / 0.30))
           if blend < 1.0:
             blended = (1.0 - blend) * self._q3_hand_ramp_from + blend * raw_sl
-            self.hand_sliders = clamp_hand_sliders(blended).tolist()
+            self.hand_sliders = _clamp_teleop_hand_sliders(blended).tolist()
           else:
-            self.hand_sliders = clamp_hand_sliders(raw_sl).tolist()
+            self.hand_sliders = _clamp_teleop_hand_sliders(raw_sl).tolist()
+
+      # 3b) Built-in Dry-Run Bend Sweep:
+      #     0.0 -> 1.0 (2.0s), hold at 1.0 for dry_run_hold_s (default 5s; 2/5/10/20s), then 1.0 -> 0.0 (2.0s)
+      if self._dry_run_t0 >= 0.0 and not self.q3_drive_hand:
+        t_el = now_mono - self._dry_run_t0
+        t_close = 2.0
+        t_hold = float(np.clip(self.dry_run_hold_s, 1.0, 30.0))
+        t_open = 2.0
+        if t_el < t_close:
+          u_sw = t_el / t_close
+          self._dry_run_phase = "CLOSING 0->1"
+        elif t_el < (t_close + t_hold):
+          u_sw = 1.0
+          rem = (t_close + t_hold) - t_el
+          self._dry_run_phase = f"HOLD 1.0 ({rem:.1f}s)"
+        elif t_el < (t_close + t_hold + t_open):
+          u_sw = max(0.0, 1.0 - (t_el - t_close - t_hold) / t_open)
+          self._dry_run_phase = "OPENING 1->0"
+        else:
+          u_sw = 0.0
+          self._dry_run_t0 = -1.0
+          self._dry_run_phase = ""
+          self.q3_status_msg = f"Dry-Run 0->1->0 (hold {t_hold:.0f}s) complete!"
+        self._apply_pinch_u_sliders(u_sw)
 
       # 4) Arm 6-DOF EE pose + Clutch source:
       #    Priority: Physical Left Quest 3 Controller (GRIP = hold clutch, TRIGGER = ultra-fine 0.25x!)
@@ -1791,12 +1939,37 @@ class SimPlugin(plugin.SimPlugin):
         self._clear_quest3_anchor()
       self._q3_prev_clutch = False
 
-    # 3. Smoothly slew-rate limit Aero Hand sliders (fast 10/s in SIM PREVIEW, safe 1.1/s when ARMED)
+    # 3. Snappy slew-rate limit + Per-Jaw Current-Compliant Soft-Clamp for Aero Hand!
+    #    - Independent Advance-Freeze for Thumb jaw (act[0..2]) vs 4-Finger jaw (act[3..6]):
+    #      when the 4 fingers contact first, the THUMB keeps closing firmly until the thumb
+    #      itself reaches opposing clamping force! Opening (step < 0) is ALWAYS instantaneous.
     h_target = np.asarray(self.hand_sliders, dtype=np.float64)
-    max_h_step = (1.1 if armed else 10.0) * dt
-    self.hand_sliders_cmd = self.hand_sliders_cmd + np.clip(
-        h_target - self.hand_sliders_cmd, -max_h_step, max_h_step
-    )
+    max_h_step = (2.4 if armed else 10.0) * dt
+    step = np.clip(h_target - self.hand_sliders_cmd, -max_h_step, max_h_step)
+    if (
+        armed
+        and telem is not None
+        and telem.hand_currents_ma is not None
+        and len(telem.hand_currents_ma) == 7
+        and 0.0 <= telem.hand_age_s < 1.0
+    ):
+      cur_abs = np.abs(np.asarray(telem.hand_currents_ma, dtype=np.float64))
+      self._hand_curr_hist = (self._hand_curr_hist + [cur_abs])[-3:]
+      med_cur = np.median(np.stack(self._hand_curr_hist, axis=0), axis=0)
+      lim_ma = max(1200.0, float(telem.max_hand_current_ma))
+      thumb_med = float(np.max(med_cur[0:3]))
+      f4_med = float(np.max(med_cur[3:7]))
+      # Thumb jaw soft-clamp (independent of 4 fingers!)
+      if thumb_med >= 0.92 * lim_ma:
+        step[1] = min(step[1], -0.35 * dt)
+      elif thumb_med >= 0.82 * lim_ma:
+        step[1] = min(step[1], 0.0)
+      # 4-finger paddle jaw soft-clamp (independent of thumb!)
+      if f4_med >= 0.92 * lim_ma:
+        step[2:6] = np.minimum(step[2:6], -0.35 * dt)
+      elif f4_med >= 0.80 * lim_ma:
+        step[2:6] = np.minimum(step[2:6], 0.0)
+    self.hand_sliders_cmd = np.clip(self.hand_sliders_cmd + step, 0.0, 1.0)
 
     # 4. Apply commands to MuJoCo V0.3 actuators
     event.data.ctrl[0:3] = self.base_pose_cmd
@@ -1841,9 +2014,9 @@ class SimPlugin(plugin.SimPlugin):
     if self._shoe_body_id >= 0:
       self.shoe_height_cm = max(0.0, float(event.data.xpos[self._shoe_body_id][2]) * 100.0)
 
-    # Read coupled 16-DOF Aero Hand joint angles (rad) from MuJoCo for /right/joint_control
-    hand_q16 = [float(event.data.qpos[adr]) for adr in self._hand_qpos_adrs]
-    safe_hand_q16 = sanitize_real_hand_q16(hand_q16)
+    # Build canonical full-stroke 16-DOF Aero Hand joint targets (rad) directly with
+    # 92 deg parallel-opposed thumb abduction + strict coupled act[1] <= 34 deg safety!
+    safe_hand_q16 = _sliders_to_safe_real_hand_q16(self.hand_sliders_cmd)
 
     # Record native MCAP (commanded actions + real proprioception + Quest 3 + safety) at 30 Hz
     if (
@@ -1926,7 +2099,16 @@ class SimPlugin(plugin.SimPlugin):
       tx_arm_q = self.q_cmd.tolist() if self.send_arm_real else None
       tx_hand_q = (
           safe_hand_q16
-          if (self.send_hand_real and not telem.hand_latched and max_hand_temp_tx < 45.0)
+          if (
+              self.send_hand_real
+              and (not telem.hand_latched or now < self._hand_latch_clear_grace_until)
+              and max_hand_temp_tx < 45.0
+          )
+          else None
+      )
+      tx_tlim = (
+          [float(min(0.85 * max(1200.0, telem.max_hand_current_ma), 2100.0))] * 7
+          if tx_hand_q is not None
           else None
       )
       tx_base_vel = self.base_active_cmd_vel.tolist() if self.send_base_real else None
@@ -1935,6 +2117,7 @@ class SimPlugin(plugin.SimPlugin):
             arm_q=tx_arm_q,
             hand_q=tx_hand_q,
             base_vel=tx_base_vel,
+            hand_torque_limit_ma=tx_tlim,
         )
 
     # Throttle Viewer snapshot to 25 Hz
@@ -1959,8 +2142,12 @@ class SimPlugin(plugin.SimPlugin):
       # 0.25s EMA smooths single-frame 20ms Feetech acceleration transients while preserving sustained load
       self._hand_curr_ema = 0.80 * self._hand_curr_ema + 0.20 * raw_abs
       max_ma = float(np.max(self._hand_curr_ema))
+      thumb_ma = float(np.max(self._hand_curr_ema[0:3]))
+      f4_ma = float(np.max(self._hand_curr_ema[3:7]))
     else:
       max_ma = 0.0
+      thumb_ma = 0.0
+      f4_ma = 0.0
     max_temp = max(telem.hand_temps_c, default=0.0) if (has_real_hand and telem.hand_temps_c) else 0.0
 
     sm = self.spacemouse.get_state() if self.spacemouse is not None else None
@@ -2044,8 +2231,13 @@ class SimPlugin(plugin.SimPlugin):
             pinch_open_ref_mm=self._pinch_open_ref_m * 1000.0,
             pinch_curr_mm=self._pinch_curr_m * 1000.0,
             pinch_closure_01=self._pinch_closure_01,
+            dry_run_active=self._dry_run_t0 >= 0.0,
+            dry_run_hold_s=self.dry_run_hold_s,
+            dry_run_phase=self._dry_run_phase,
             has_real_hand=has_real_hand,
             hand_max_current_ma=max_ma,
+            hand_thumb_current_ma=thumb_ma,
+            hand_f4_current_ma=f4_ma,
             hand_max_temp_c=max_temp,
             hand_latched=bool(telem.hand_latched) if telem else False,
             max_hand_current_ma=float(telem.max_hand_current_ma) if telem else 1500.0,

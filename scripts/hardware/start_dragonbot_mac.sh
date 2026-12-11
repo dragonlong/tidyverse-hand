@@ -22,7 +22,7 @@ ROBOT_HOST="${ROBOT_HOST:-dragonx@dragonx-MINI-S.local}"
 ROBOT_REPO="${ROBOT_REPO:-/home/dragonx/tetheria/tidyverse-hand}"
 TUNNEL_PORT="${TUNNEL_PORT:-18765}"
 MAX_JOINT_VEL="${MAX_JOINT_VEL:-0.25}"
-MAX_HAND_CURRENT_MA="${MAX_HAND_CURRENT_MA:-1500.0}"
+MAX_HAND_CURRENT_MA="${MAX_HAND_CURRENT_MA:-2300.0}"
 
 # Default to the verified MuJoCo Studio Python venv if STUDIO_PYTHON is not set
 DEFAULT_STUDIO_PY="/Users/xiaolongli/.gemini/antigravity/brain/1826a0f9-9ae1-419c-97ff-46c0888497cb/scratch/.venv/bin/python"

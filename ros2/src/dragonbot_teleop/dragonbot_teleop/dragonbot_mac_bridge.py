@@ -78,7 +78,8 @@ class DragonbotMacBridge(Node):
     self.declare_parameter("max_arm_sync_err_rad", 0.12)
     # Feetech HLS3606M servos emit brief 20-40ms acceleration inrush pulses (1000-3500 mA)
     # during normal motion; only trip on SUSTAINED stall/overload, never on a 1-frame spike.
-    self.declare_parameter("max_hand_current_ma", 1500.0)
+    # Verified safe across 14+ physical V0.3 trials at 2300 mA (max servo temp <= 35 C vs 48 C latch).
+    self.declare_parameter("max_hand_current_ma", 2300.0)
     self.declare_parameter("hand_overcurrent_sustain_s", 0.8)
     self.declare_parameter("hard_hand_current_ma", 4500.0)
     self.declare_parameter("hand_hard_sustain_s", 0.35)

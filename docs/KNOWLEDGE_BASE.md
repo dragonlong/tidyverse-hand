@@ -141,7 +141,17 @@ $VENV scripts/manipulation/run_grasp_policy.py --env sim --robot v03 --head-mode
 $VENV scripts/manipulation/run_grasp_policy.py --env sim --robot v03 --head-mode fixed_down --policy agentic --shelf-pair --regime bare_1500 --object shoe_280g --state upright --video logs/agentic/videos/demo_shelf_pair.mp4
 $VENV scripts/manipulation/run_grasp_policy.py --env sim --robot v03 --head-mode fixed_down --policy agentic --vlm subagent --shelf-pair --regime silicone_2300 --object cad_loafer_low --log-dir logs/agentic/live_subagent
 $VENV scripts/manipulation/run_agentic_benchmark.py --seeds 2 --workers 6 --out-dir logs/agentic       # 144-ep V0.3 std+adv+shelf suite
+# DragonBot V0.3 Round 2 Full Mobile Manipulation Real2Sim Benchmark (Base ON <=0.15 m/s, <=0.45 rad/s; Floor 83.3% PASS / 97.9% LIFT; Real Shelf L2 45.8% PASS / 8/8=100% s0 / 0 rack hits / 0 latches; see docs/real2sim_round2_report.html):
+$VENV scripts/manipulation/run_real2sim_benchmark.py --suite all --allow-base --workers 6 --tag r2_mobile
+$VENV scripts/manipulation/run_grasp_policy.py --env sim --robot v03 --head-mode fixed_down --policy agentic --allow-base --shelf-pair --shelf-asset real --shelf-tier 2 --regime silicone_2300 --object real_sand_shoe_right --seed 0 --video logs/real2sim_r2/demo_shelf.mp4
 $VENV scripts/manipulation/run_grasp_policy.py --env real --policy dexterous --dry-run              # Offline real-env dry-run
 # Physical deployment (after Robot PC `git pull && colcon build`, silicone pads fitted, and `MAX_HAND_CURRENT_MA=2300.0 bash scripts/hardware/start_dragonbot_mac.sh` + `start_cameras_mac.sh`, or unmodified `bare_1500` first):
 $VENV scripts/manipulation/run_grasp_policy.py --env real --policy dexterous --max-vel 0.18
+
+# Headless (Neck-Mounted) Meta Quest 3 Multimodal Teleop & DragonBot V0.3 Digital Twin Cockpit (SIM verified @ 90-91 Hz; see docs/prompts/quest3_real_world_teleop_handoff.md):
+$VENV simulation/dragonbot_digital_twin/test_digital_twin.py                                       # 6-suite V0.3 twin, CollisionGuard & 1-Euro anti-jitter test
+$VENV /Users/xiaolongli/.gemini/config/plugins/robotics/skills/mujoco-studio-sidecar/scripts/studiod.py --workspace_dir=simulation/dragonbot_digital_twin
+bash scripts/teleop/quest3_webxr_adb.sh --start                                                    # USB adb reverse :8766 + prox_close + guardian_pause + Quest Browser v2 Multimodal
+curl -s http://127.0.0.1:8766/debug                                                                # Verify tracked-sources (Left Touch Plus Ctrl) + hand-tracking (Right Bare Hand) live
+bash scripts/teleop/quest3_webxr_adb.sh --stop                                                     # Restore normal Quest 3 wear detection & Guardian
 ```

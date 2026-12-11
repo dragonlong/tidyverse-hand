@@ -54,8 +54,75 @@ class TwinSnapshot(messages.Snapshot):
   sm_max_xy: float = 0.20
   sm_max_wz: float = 0.60
 
-  # Visualization toggles
+  # Visualization toggles & V0.3 2-DOF Pan-Tilt Head
   show_camera_frustums: bool = True
+  robot_version: str = "v03"
+  head_pan_tilt_deg: list[float] = field(default_factory=lambda: [0.0, 0.0])
+
+  # Quest 3 Dual-Hand Teleop, Clutch, Anti-Jitter & Ego Recording / Replay
+  q3_listening: bool = False
+  q3_active: bool = False
+  q3_left_active: bool = False
+  q3_right_active: bool = False
+  q3_left_hz: float = 0.0
+  q3_right_hz: float = 0.0
+  q3_transport: str = "udp"
+  q3_port: int = 9000
+  q3_side: str = "right"
+  q3_host_ip: str = "127.0.0.1"
+  q3_hz: float = 0.0
+  q3_frame_count: int = 0
+  q3_control_mode: str = "split_lr"    # "split_lr" (L=Arm+Mode, R=Hand) | "right_only"
+  q3_clutch_mode: str = "left_pinch"   # "left_pinch" | "sm_lbtn" | "always"
+  q3_clutch_engaged: bool = False
+  q3_left_pinch_mm: float = 100.0
+  q3_left_mid_pinch_mm: float = 100.0
+  q3_left_ring_pinch_mm: float = 100.0
+  q3_left_index_pinched: bool = False
+  q3_left_middle_pinched: bool = False
+  q3_left_ring_pinched: bool = False
+  q3_left_landmarks_3d: list[list[float]] = field(default_factory=list)
+  q3_drive_hand: bool = False          # Safe STANDBY by default until user arms hand!
+  q3_drive_arm: bool = True
+  q3_drive_rot: bool = True
+  q3_precision_mode: bool = False      # Agile 1.50x default (hold TRIGGER for Fine 0.40x)
+  q3_arm_scale: float = 1.50
+  q3_filter_preset: str = "balanced"
+  q3_track_state: str = "WAITING"
+  q3_glitches_rejected: int = 0
+  q3_confidence: float = 1.0
+  q3_pinch_mm: float = 100.0
+  q3_has_head: bool = False
+  q3_recording: bool = False
+  q3_rec_frames: int = 0
+  q3_rec_path: str = ""
+  q3_replaying: bool = False
+  q3_replay_progress: float = 0.0
+  q3_status_msg: str = ""
+
+  # Interactive audio feedback & live shoe contact/grasp telemetry
+  audio_enabled: bool = True
+  shoe_contact_fingers: int = 0
+  shoe_grasp_locked: bool = False
+  shoe_height_cm: float = 0.0
+
+  # WebXR Multimodal Physical Left Quest 3 Controller + Right Bare Hand + Haptics
+  xr_server_running: bool = False
+  xr_connected: bool = False
+  xr_left_ctrl_active: bool = False
+  xr_left_ctrl_hz: float = 0.0
+  xr_right_hand_active: bool = False
+  xr_right_hand_hz: float = 0.0
+  xr_lc_grip_val: float = 0.0
+  xr_lc_grip: bool = False
+  xr_lc_trigger_val: float = 0.0
+  xr_lc_trigger: bool = False
+  xr_lc_btn_x: bool = False
+  xr_lc_btn_y: bool = False
+  xr_lc_btn_stick: bool = False
+  xr_lc_stick_xy: list[float] = field(default_factory=lambda: [0.0, 0.0])
+  xr_lc_vis_pos: list[float] = field(default_factory=list)
+  xr_lc_vis_rot: list[float] = field(default_factory=list)
 
 
 @dataclass
@@ -123,3 +190,31 @@ class SetSpaceMouseConfig(messages.Event):
 @dataclass
 class SetShowCameraFrustums(messages.Event):
   show: bool = True
+
+
+@dataclass
+class SetHeadPanTilt(messages.Event):
+  pan_deg: float = 0.0
+  tilt_deg: float = 0.0
+
+
+@dataclass
+class SetQuest3Config(messages.Event):
+  enabled: bool = True
+  transport: str = "udp"
+  port: int = 9000
+  side: str = "right"
+  control_mode: str = "split_lr"
+  clutch_mode: str = "left_pinch"
+  drive_hand: bool = False
+  drive_arm: bool = True
+  drive_rot: bool = True
+  precision_mode: bool = False
+  arm_scale: float = 1.50
+  filter_preset: str = "balanced"
+  audio_enabled: bool = True
+
+
+@dataclass
+class Quest3Action(messages.Event):
+  action: str = ""  # "anchor_wrist" | "ready_and_anchor" | "reset_shoe" | "start_record" | "stop_record" | "replay_latest" | "stop_replay" | "test_sound"

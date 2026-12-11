@@ -6,13 +6,24 @@ import json
 import math
 from pathlib import Path
 import re
+import sys
 import mujoco
 import numpy as np
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_DRAGONBOT_XML = _REPO_ROOT / "simulation" / "dragonbot" / "dragonbot.xml"
+if str(_REPO_ROOT) not in sys.path:
+  sys.path.insert(0, str(_REPO_ROOT))
+
+from simulation.dragonbot_grasp_bench.assets import add_benchmark_object_to_spec
+
+_DRAGONBOT_XML = _REPO_ROOT / "simulation" / "dragonbot" / "dragonbot_v03.xml"
 _BOARD_A_TEX = _REPO_ROOT / "simulation" / "assets" / "board_A_charuco.png"
 _BIST_LOGS_DIR = _REPO_ROOT / "logs" / "calib_bist"
+
+# Default practice shoe pose right under V0.3 high-manipulability collar approach
+DEFAULT_SHOE_XY = (0.56, -0.02)
+DEFAULT_SHOE_YAW_DEG = 15.0
+SHELF_PAD_POS = (0.45, 0.35, 0.36)
 
 # Latest verified live Board A center in base_link (2026-12-07 head_cam unobstructed BIST)
 _DEFAULT_BOARD_A_POS = [0.953, -0.088, 0.016]
@@ -164,33 +175,75 @@ def build_digital_twin_spec(show_camera_frustums: bool = True) -> mujoco.MjSpec:
   floor.material = "twin_floor_mat"
   floor.friction = [0.9, 0.02, 0.005]
 
-  # Attach calibrated Dragonbot (TidyBot2 base + YAM v1 arm + calibrated Aero Hand + 3 cameras)
+  # Attach calibrated DragonBot V0.3 (TidyBot2 base + YAM v1 arm + calibrated Aero Hand
+  # + DragonCrane v2.1 2-DOF Pan-Tilt Head + compact +26 deg split-clamp wrist D435).
   # Note: right_hand_wrist.xml already provides 'hand_grasp_site' on hand_palm.
   robot_spec = mujoco.MjSpec.from_file(str(_DRAGONBOT_XML))
   if show_camera_frustums:
     frustum_cfg = {
-        "head_cam":  ("base_link", 0.72, [0.15, 0.85, 0.98, 0.55]),
-        "base_cam":  ("base_link", 0.58, [0.25, 0.92, 0.45, 0.55]),
-        "wrist_cam": ("link_6",    0.36, [1.00, 0.65, 0.15, 0.60]),
+        "head_cam":  (1.15, [0.15, 0.85, 0.98, 0.48]),
+        "base_cam":  (0.65, [0.25, 0.92, 0.45, 0.42]),
+        "wrist_cam": (0.38, [1.00, 0.65, 0.15, 0.52]),
     }
-    for cname, (bname, depth_m, rgba) in frustum_cfg.items():
-      cam = robot_spec.camera(cname)
-      parent_body = robot_spec.body(bname)
-      if cam is not None and parent_body is not None:
-        res = list(cam.resolution)
-        aspect = (float(res[0]) / float(res[1])) if (len(res) == 2 and res[1] > 0) else (640.0 / 480.0)
-        _add_camera_frustum_geoms(
-            parent_body,
-            cname,
-            np.asarray(cam.pos, dtype=np.float64),
-            np.asarray(cam.quat, dtype=np.float64),
-            float(cam.fovy),
-            aspect,
-            depth_m,
-            rgba,
-        )
+    for body in robot_spec.bodies:
+      for cam in body.cameras:
+        if cam.name in frustum_cfg:
+          depth_m, rgba = frustum_cfg[cam.name]
+          res = list(cam.resolution)
+          aspect = (float(res[0]) / float(res[1])) if (len(res) == 2 and res[1] > 0) else (640.0 / 480.0)
+          _add_camera_frustum_geoms(
+              body,
+              cam.name,
+              np.asarray(cam.pos, dtype=np.float64),
+              np.asarray(cam.quat, dtype=np.float64),
+              float(cam.fovy),
+              aspect,
+              depth_m,
+              rgba,
+          )
 
   spec.attach(robot_spec, prefix="", suffix="", site=spec.worldbody.add_site(name="robot_origin"))
+
+  # Floor manipulation sweet-spot overlay: x in [0.54, 0.70] m, y in [-0.14, +0.14] m
+  ss_mat = spec.add_material(name="v03_sweet_spot_mat", rgba=[0.15, 0.85, 0.45, 0.20])
+  ss = spec.worldbody.add_geom()
+  ss.name = "floor_sweet_spot"
+  ss.type = mujoco.mjtGeom.mjGEOM_BOX
+  ss.pos = [0.62, 0.0, 0.0012]
+  ss.size = [0.08, 0.14, 0.001]
+  ss.material = "v03_sweet_spot_mat"
+  ss.contype = 0
+  ss.conaffinity = 0
+  ss.group = 2
+  _ss_corners = [(0.54, -0.14), (0.70, -0.14), (0.70, 0.14), (0.54, 0.14)]
+  for i in range(4):
+    a, b = _ss_corners[i], _ss_corners[(i + 1) % 4]
+    eg = spec.worldbody.add_geom()
+    eg.name = f"sweet_spot_edge_{i}"
+    eg.type = mujoco.mjtGeom.mjGEOM_CAPSULE
+    eg.fromto = [a[0], a[1], 0.0025, b[0], b[1], 0.0025]
+    eg.size = [0.0028, 0.0, 0.0]
+    eg.rgba = [0.15, 0.95, 0.50, 0.80]
+    eg.contype = 0
+    eg.conaffinity = 0
+    eg.group = 2
+
+  # Fix Digital-Twin MCP return stiction: right_hand_wrist.xml has mcp_spring
+  # stiffness=6.9 N/m (~0.00001 N*m) vs frictionloss=0.02 N*m, pinning MCP at 90 deg
+  # after release. Give the 4 finger MCP joints gentle return stiffness & low stiction
+  # so the hand reopens cleanly to 0 deg without modifying the shared XML asset.
+  for jname in (
+      "hand_right_index_mcp_flex",
+      "hand_right_middle_mcp_flex",
+      "hand_right_ring_mcp_flex",
+      "hand_right_pinky_mcp_flex",
+  ):
+    j = spec.joint(jname)
+    if j is not None:
+      j.stiffness = [0.40, 0.0, 0.0]
+      j.springref = 0.0
+      j.damping = [0.05, 0.0, 0.0]
+      j.frictionloss = 0.002
 
   # Calibrated Board A floor prop (7x5 30mm ChArUco on 16mm birch slab at live measured pose)
   bx, by, bz = _latest_board_a_pos()
@@ -246,6 +299,51 @@ def build_digital_twin_spec(show_camera_frustums: bool = True) -> mujoco.MjSpec:
       xyaxes=[1.0, 0.0, 0.0, 0.0, 0.05, 0.999],
       fovy=48.0,
   )
+
+  # Realistic 285g hollow-collar running shoe on the calibrated floor sweet spot
+  add_benchmark_object_to_spec(
+      scene_spec=spec,
+      obj_name="cad_runner_asics",
+      state="upright",
+      xy=DEFAULT_SHOE_XY,
+      yaw_rad=math.radians(DEFAULT_SHOE_YAW_DEG),
+      body_name="target_shoe",
+      name_prefix="shoe_",
+  )
+
+  # Compact side shelf drop-and-place pedestal (x=0.44, y=+0.34, top z=0.36 m)
+  shelf_body = spec.worldbody.add_body(name="drop_shelf", pos=[SHELF_PAD_POS[0], SHELF_PAD_POS[1], 0.0])
+  shelf_top_h = float(SHELF_PAD_POS[2])
+  shelf_top = shelf_body.add_geom()
+  shelf_top.name = "drop_shelf_top"
+  shelf_top.type = mujoco.mjtGeom.mjGEOM_BOX
+  shelf_top.pos = [0.0, 0.0, shelf_top_h - 0.012]
+  shelf_top.size = [0.16, 0.14, 0.012]
+  shelf_top.rgba = [0.34, 0.42, 0.50, 1.0]
+  shelf_top.friction = [0.85, 0.02, 0.005]
+  shelf_top.contype = 1
+  shelf_top.conaffinity = 1
+  shelf_top.group = 2
+
+  shelf_leg = shelf_body.add_geom()
+  shelf_leg.name = "drop_shelf_leg"
+  shelf_leg.type = mujoco.mjtGeom.mjGEOM_CYLINDER
+  shelf_leg.pos = [0.0, 0.0, (shelf_top_h - 0.024) * 0.5]
+  shelf_leg.size = [0.024, (shelf_top_h - 0.024) * 0.5, 0.0]
+  shelf_leg.rgba = [0.22, 0.25, 0.30, 1.0]
+  shelf_leg.contype = 1
+  shelf_leg.conaffinity = 1
+  shelf_leg.group = 2
+
+  shelf_ring = shelf_body.add_geom()
+  shelf_ring.name = "drop_shelf_zone"
+  shelf_ring.type = mujoco.mjtGeom.mjGEOM_BOX
+  shelf_ring.pos = [0.0, 0.0, shelf_top_h + 0.0008]
+  shelf_ring.size = [0.13, 0.11, 0.0006]
+  shelf_ring.rgba = [0.20, 0.78, 0.95, 0.35]
+  shelf_ring.contype = 0
+  shelf_ring.conaffinity = 0
+  shelf_ring.group = 2
 
   # Visual mocap triad showing Cartesian EE target in 3D space
   tgt = spec.worldbody.add_body()

@@ -7,6 +7,8 @@ from pathlib import Path
 import sys
 import time
 
+import mujoco
+import numpy as np
 from mujoco.studio import messages
 from mujoco.studio import plugin
 from mujoco.studio.app import plugins as app_plugins
@@ -15,6 +17,7 @@ _DIR = Path(__file__).resolve().parent
 if str(_DIR) not in sys.path:
   sys.path.insert(0, str(_DIR))
 
+from camera_feeds import CalibratedCameraStreamer
 from collision_guard import YAM_JOINT_HIGH, YAM_JOINT_LOW
 import messages as user_messages
 
@@ -40,10 +43,169 @@ _HAND_SLIDER_LABELS = [
 
 _ARM_PRESET_Q = {
     "home":    [0.0, 0.00, 0.00,  0.00, 0.0, 0.0],
-    "ready":   [0.0, 0.80, 1.20, -0.40, 0.0, 0.0],
+    "ready":   [0.10, 1.65, 1.35, -0.35, 0.18, 0.0],
     "forward": [0.0, 1.45, 1.25,  0.20, 0.0, 0.0],
     "floor":   [0.0, 2.35, 1.15,  0.45, 0.0, 0.0],
 }
+
+# Canonical 21-landmark hand skeleton edges (OpenXR / hand-tracking-sdk JointName order)
+_HAND_BONE_EDGES: tuple[tuple[int, int], ...] = (
+    (0, 1), (1, 2), (2, 3), (3, 4),        # Thumb (tip=4)
+    (0, 5), (5, 6), (6, 7), (7, 8),        # Index (tip=8 -> BTN 1 Green)
+    (0, 9), (9, 10), (10, 11), (11, 12),   # Middle (tip=12 -> BTN 2 Cyan)
+    (0, 13), (13, 14), (14, 15), (15, 16), # Ring (tip=16 -> BTN 3 Red)
+    (0, 17), (17, 18), (18, 19), (19, 20), # Pinky (tip=20)
+    (5, 9), (9, 13), (13, 17),             # Palm knuckle arch
+)
+_EYE3_FLAT = np.eye(3, dtype=np.float64).ravel()
+
+
+def _make_sphere_geom(pos: np.ndarray, radius: float, rgba: tuple[float, float, float, float]) -> mujoco.MjvGeom:
+  g = mujoco.MjvGeom()
+  mujoco.mjv_initGeom(
+      g,
+      mujoco.mjtGeom.mjGEOM_SPHERE,
+      np.array([radius, 0.0, 0.0], dtype=np.float64),
+      np.asarray(pos, dtype=np.float64),
+      _EYE3_FLAT,
+      np.array(rgba, dtype=np.float32),
+  )
+  return g
+
+
+def _make_capsule_geom(
+    p0: np.ndarray, p1: np.ndarray, radius: float, rgba: tuple[float, float, float, float]
+) -> mujoco.MjvGeom:
+  g = mujoco.MjvGeom()
+  mujoco.mjv_initGeom(
+      g,
+      mujoco.mjtGeom.mjGEOM_CAPSULE,
+      np.zeros(3, dtype=np.float64),
+      np.zeros(3, dtype=np.float64),
+      _EYE3_FLAT,
+      np.array(rgba, dtype=np.float32),
+  )
+  mujoco.mjv_connector(
+      g,
+      mujoco.mjtGeom.mjGEOM_CAPSULE,
+      float(radius),
+      np.asarray(p0, dtype=np.float64),
+      np.asarray(p1, dtype=np.float64),
+  )
+  return g
+
+
+def _make_box_geom(
+    pos: np.ndarray, size: tuple[float, float, float], rot3x3: np.ndarray, rgba: tuple[float, float, float, float]
+) -> mujoco.MjvGeom:
+  g = mujoco.MjvGeom()
+  mujoco.mjv_initGeom(
+      g,
+      mujoco.mjtGeom.mjGEOM_BOX,
+      np.array(size, dtype=np.float64),
+      np.asarray(pos, dtype=np.float64),
+      np.asarray(rot3x3, dtype=np.float64).ravel(),
+      np.array(rgba, dtype=np.float32),
+  )
+  return g
+
+
+def _make_cylinder_geom(
+    pos: np.ndarray, radius: float, half_len: float, rot3x3: np.ndarray, rgba: tuple[float, float, float, float]
+) -> mujoco.MjvGeom:
+  g = mujoco.MjvGeom()
+  mujoco.mjv_initGeom(
+      g,
+      mujoco.mjtGeom.mjGEOM_CYLINDER,
+      np.array([radius, half_len, 0.0], dtype=np.float64),
+      np.asarray(pos, dtype=np.float64),
+      np.asarray(rot3x3, dtype=np.float64).ravel(),
+      np.array(rgba, dtype=np.float32),
+  )
+  return g
+
+
+def _render_ctrl_button_row(
+    badge: str,
+    action_desc: str,
+    pressed: bool,
+    val_01: float | None,
+    visible: bool,
+    rgb: tuple[float, float, float],
+) -> None:
+  """Draws one annotated physical Quest 3 Controller button with live click & analog bar."""
+  r, g, b = rgb
+  state_txt = "PRESSED!" if (visible and pressed) else (f"{val_01 * 100.0:.0f}%" if (visible and val_01 is not None) else ("idle" if visible else "off"))
+  btn_a = 1.0 if (visible and pressed) else (0.55 if visible else 0.25)
+  imgui.PushStyleVar(imgui.StyleVar.Alpha, btn_a)
+  imgui.PushStyleColor(imgui.Col.Button, imgui.Vec4(r, g, b, 1.0))
+  imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.Vec4(r, g, b, 1.0))
+  imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.Vec4(r, g, b, 1.0))
+  try:
+    imgui.Button(f"{'* ' if (visible and pressed) else ''}{badge} [{state_txt}]###cbtn_{badge}")
+  finally:
+    imgui.PopStyleColor(3)
+    imgui.PopStyleVar(1)
+  imgui.SameLine()
+  _colored_text(
+      action_desc,
+      (min(1.0, r + 0.25), min(1.0, g + 0.25), min(1.0, b + 0.25), 1.0)
+      if (visible and pressed)
+      else (0.86, 0.88, 0.92, 1.0),
+  )
+  if val_01 is not None:
+    bar_col = (r, g, b, 1.0) if (visible and pressed) else (r * 0.72, g * 0.72, b * 0.72, 0.85)
+    imgui.PushStyleColor(imgui.Col.PlotHistogram, imgui.Vec4(*bar_col))
+    try:
+      imgui.ProgressBar(float(val_01) if visible else 0.0, imgui.Vec2(-1.0, 12.0), f"{badge} squeeze: {state_txt}")
+    finally:
+      imgui.PopStyleColor(1)
+
+
+def _render_pinch_button_row(
+    badge: str,
+    fingers_desc: str,
+    action_desc: str,
+    dist_mm: float,
+    pressed: bool,
+    visible: bool,
+    rgb: tuple[float, float, float],
+    thresh_mm: float = 32.0,
+) -> None:
+  """Draws one annotated virtual pinch-button indicator with live distance gauge."""
+  r, g, b = rgb
+  # Proximity fill: 0.0 when >= 95 mm apart, 1.0 when <= thresh_mm (clicked!)
+  fill = max(0.0, min(1.0, (95.0 - dist_mm) / max(1.0, 95.0 - thresh_mm))) if visible else 0.0
+  state_txt = "PRESSED!" if (visible and pressed) else (f"{dist_mm:.0f} mm" if visible else "hand not seen")
+
+  # Highlighted pill badge showing exact button status
+  btn_a = 1.0 if (visible and pressed) else (0.55 if visible else 0.25)
+  imgui.PushStyleVar(imgui.StyleVar.Alpha, btn_a)
+  imgui.PushStyleColor(imgui.Col.Button, imgui.Vec4(r, g, b, 1.0))
+  imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.Vec4(r, g, b, 1.0))
+  imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.Vec4(r, g, b, 1.0))
+  try:
+    imgui.Button(f"{'* ' if pressed else ''}{badge} [{state_txt}]###pbtn_{badge}")
+  finally:
+    imgui.PopStyleColor(3)
+    imgui.PopStyleVar(1)
+
+  imgui.SameLine()
+  _colored_text(
+      f"{fingers_desc} -> {action_desc}",
+      (min(1.0, r + 0.25), min(1.0, g + 0.25), min(1.0, b + 0.25), 1.0)
+      if (visible and pressed)
+      else (0.86, 0.88, 0.92, 1.0),
+  )
+
+  # Live proximity fill bar turning bright when clicked
+  bar_col = (r, g, b, 1.0) if (visible and pressed) else (r * 0.75, g * 0.75, b * 0.75, 0.85)
+  imgui.PushStyleColor(imgui.Col.PlotHistogram, imgui.Vec4(*bar_col))
+  try:
+    overlay = f"CLICKED! ({dist_mm:.0f} mm <= {thresh_mm:.0f} mm)" if (visible and pressed) else f"Pinch proximity ({state_txt})"
+    imgui.ProgressBar(fill, imgui.Vec2(-1.0, 14.0), overlay)
+  finally:
+    imgui.PopStyleColor(1)
 
 
 def _colored_text(text: str, rgba: tuple[float, float, float, float]) -> None:
@@ -121,14 +283,33 @@ class ViewerPlugin(plugin.ViewerPlugin):
   ui_q_deg: list[float] = [0.0] * 6
   ui_ee_pos: list[float] = [0.20, 0.0, 0.55]
   ui_ee_rpy: list[float] = [0.0, 0.0, 0.0]
-  ui_hand: list[float] = [0.12, 0.0, 0.0, 0.0, 0.0, 0.0]
+  ui_hand: list[float] = [0.105, 0.0, 0.0, 0.0, 0.0, 0.0]
+  ui_head_pt_deg: list[float] = [0.0, 0.0]
   ui_base: list[float] = [0.0, 0.0, 0.0]
   ui_sm_enabled: bool = True
   ui_sm_deadman: bool = True
   ui_sm_max_xy: float = 0.20
   ui_sm_max_wz: float = 0.60
+  ui_q3_arm_scale: float = 1.50
   _initialized_from_sim: bool = False
   _click_ts: dict[str, float] = {}
+
+  # Floating draggable/resizable calibrated camera window (wrist_cam + base_cam + optional head_cam)
+  _cam_streamer: CalibratedCameraStreamer | None = None
+  _cam_strip_open: bool = True
+  _cam_snap_bottom_once: bool = False
+  _cam_live: bool = True
+  _cam_show_head: bool = False
+  _cam_tex_ids: dict[str, int] = {}
+  _cam_tex_seqs: dict[str, int] = {}
+
+  @messages.handler
+  def on_hot_reload(self, event: messages.HotReloadEvent) -> None:
+    if self in event.plugins and self._cam_streamer is not None:
+      self._cam_streamer.stop()
+      self._cam_streamer = None
+      self._cam_tex_ids.clear()
+      self._cam_tex_seqs.clear()
 
   @messages.handler
   def on_snapshot(self, snapshot: user_messages.TwinSnapshot) -> None:
@@ -138,7 +319,14 @@ class ViewerPlugin(plugin.ViewerPlugin):
       self.ui_ee_pos = list(snapshot.ee_pos_base)
       self.ui_ee_rpy = list(snapshot.ee_rpy_deg)
       self.ui_hand = list(snapshot.hand_sliders)
+      self.ui_q3_arm_scale = float(snapshot.q3_arm_scale)
       self._initialized_from_sim = True
+    elif snapshot.hand_preset in ("quest3", "ego_replay"):
+      self.ui_hand = list(snapshot.hand_sliders)
+    if snapshot.q3_active and snapshot.q3_drive_arm:
+      self.ui_ee_pos = list(snapshot.ee_pos_base)
+      self.ui_ee_rpy = list(snapshot.ee_rpy_deg)
+      self.ui_q_deg = [math.degrees(v) for v in snapshot.target_arm_q]
 
   def _sync_local_sliders(self) -> None:
     self.ui_q_deg = [math.degrees(v) for v in self.snap.target_arm_q]
@@ -147,12 +335,114 @@ class ViewerPlugin(plugin.ViewerPlugin):
     self.ui_hand = list(self.snap.hand_sliders)
 
   @messages.handler
+  def on_update(self, event: messages.UpdateEvent) -> None:
+    """Renders live 3D Left Quest 3 Controller (with glowing buttons!) OR Left Hand skeleton in MuJoCo."""
+    del event
+    if self._cam_strip_open and self._cam_live:
+      if self._cam_streamer is None:
+        cams = ("wrist_cam", "base_cam", "head_cam") if self._cam_show_head else ("wrist_cam", "base_cam")
+        self._cam_streamer = CalibratedCameraStreamer(width=320, height=240, target_hz=15.0, cameras=cams)
+        self._cam_streamer.start()
+      if self.viewer is not None and self.viewer.data is not None:
+        self._cam_streamer.update_qpos(self.viewer.data.qpos)
+    s = self.snap
+    geoms: list[mujoco.MjvGeom] = []
+
+    # 1. Physical Left Quest 3 Touch Plus Controller 3D Model (with live glowing buttons!)
+    if s.xr_left_ctrl_active and len(s.xr_lc_vis_pos) == 3 and len(s.xr_lc_vis_rot) == 9:
+      p0 = np.asarray(s.xr_lc_vis_pos, dtype=np.float64)
+      R = np.asarray(s.xr_lc_vis_rot, dtype=np.float64).reshape(3, 3)
+
+      def _w(local_xyz: tuple[float, float, float]) -> np.ndarray:
+        return p0 + R @ np.asarray(local_xyz, dtype=np.float64)
+
+      # Controller handle (dark slate; subtle emerald rim tint when GRIP clutch held)
+      body_rgba = (0.16, 0.34, 0.24, 0.95) if s.xr_lc_grip else (0.18, 0.20, 0.25, 0.95)
+      geoms.append(_make_capsule_geom(_w((-0.02, 0.0, -0.075)), _w((0.015, 0.0, 0.025)), 0.020, body_rgba))
+      # Top faceplate disc (Quest 3 Touch Plus flat top)
+      geoms.append(_make_cylinder_geom(_w((0.020, 0.0, 0.032)), 0.032, 0.008, R, (0.24, 0.27, 0.32, 0.95)))
+
+      # Live 3D Orientation Triad (Red=+X Fwd, Green=+Y Left, Blue=+Z Up)
+      geoms.append(_make_capsule_geom(p0, _w((0.095, 0.0, 0.0)), 0.003, (0.95, 0.25, 0.25, 0.85)))
+      geoms.append(_make_capsule_geom(p0, _w((0.0, 0.075, 0.0)), 0.003, (0.25, 0.95, 0.35, 0.85)))
+      geoms.append(_make_capsule_geom(p0, _w((0.0, 0.0, 0.075)), 0.003, (0.25, 0.55, 1.00, 0.85)))
+
+      # [GRIP] Side squeeze button -> GREEN (lights bright neon green & expands when held!)
+      grip_rgba = (0.20, 1.00, 0.45, 1.0) if s.xr_lc_grip else (0.16, 0.58, 0.30, 0.85)
+      grip_r = 0.014 if s.xr_lc_grip else 0.009
+      geoms.append(_make_capsule_geom(_w((0.0, -0.022, -0.045)), _w((0.012, -0.022, -0.005)), grip_r, grip_rgba))
+
+      # [TRIGGER] Front index trigger -> AMBER/ORANGE
+      trig_rgba = (1.00, 0.68, 0.15, 1.0) if s.xr_lc_trigger else (0.72, 0.48, 0.18, 0.85)
+      trig_r = 0.014 if s.xr_lc_trigger else 0.009
+      geoms.append(_make_capsule_geom(_w((0.038, 0.0, -0.015)), _w((0.046, 0.0, 0.012)), trig_r, trig_rgba))
+
+      # [X Button] Lower face button -> CYAN (Arm / Standby Right Hand)
+      x_rgba = (0.15, 0.95, 1.00, 1.0) if s.xr_lc_btn_x else (0.16, 0.58, 0.72, 0.90)
+      geoms.append(_make_sphere_geom(_w((0.010, -0.015, 0.044)), 0.012 if s.xr_lc_btn_x else 0.0075, x_rgba))
+
+      # [Y Button] Upper face button -> RED (Start / Stop Ego Record)
+      y_rgba = (1.00, 0.25, 0.35, 1.0) if s.xr_lc_btn_y else (0.72, 0.24, 0.30, 0.90)
+      geoms.append(_make_sphere_geom(_w((0.028, -0.014, 0.044)), 0.012 if s.xr_lc_btn_y else 0.0075, y_rgba))
+
+      # [Thumbstick] Physically tilts in 3D with stick_x / stick_y, glows GOLD when clicked!
+      sx = float(s.xr_lc_stick_xy[0]) if len(s.xr_lc_stick_xy) >= 2 else 0.0
+      sy = float(s.xr_lc_stick_xy[1]) if len(s.xr_lc_stick_xy) >= 2 else 0.0
+      st_base = _w((0.024, 0.012, 0.040))
+      st_top = _w((0.024 - sy * 0.014, 0.012 - sx * 0.014, 0.058))
+      st_rgba = (1.00, 0.88, 0.20, 1.0) if s.xr_lc_btn_stick else (0.85, 0.88, 0.92, 0.95)
+      geoms.append(_make_capsule_geom(st_base, st_top, 0.0045, st_rgba))
+      geoms.append(_make_sphere_geom(st_top, 0.011 if s.xr_lc_btn_stick else 0.0085, st_rgba))
+
+    # 2. Fallback: Bare Left Hand 21-joint skeleton (when using hand-tracking-streamer dual hand)
+    elif s.q3_left_active and len(s.q3_left_landmarks_3d) == 21:
+      pts = np.asarray(s.q3_left_landmarks_3d, dtype=np.float64)
+      # Skeleton bone color turns vivid green while Arm Clutch (BTN 1) is held!
+      bone_rgba = (0.20, 0.95, 0.50, 0.92) if s.q3_left_index_pinched else (0.45, 0.72, 0.96, 0.78)
+      for a, b in _HAND_BONE_EDGES:
+        if float(np.linalg.norm(pts[b] - pts[a])) > 1e-4:
+          geoms.append(_make_capsule_geom(pts[a], pts[b], 0.0045, bone_rgba))
+
+      # Joint spheres with distinct color-coded button fingertips matching the ImGui panel
+      tip_styles: dict[int, tuple[float, tuple[float, float, float, float]]] = {
+          0:  (0.011, (0.90, 0.90, 0.95, 0.90)),  # Wrist
+          4:  (0.012, (1.00, 0.88, 0.25, 1.00)),  # Thumb Tip (Gold — common button contact)
+          8:  (0.016 if s.q3_left_index_pinched else 0.011, (0.20, 1.00, 0.45, 1.00) if s.q3_left_index_pinched else (0.18, 0.78, 0.38, 0.95)),   # Index Tip = BTN 1 (Green)
+          12: (0.016 if s.q3_left_middle_pinched else 0.011, (0.15, 0.95, 1.00, 1.00) if s.q3_left_middle_pinched else (0.18, 0.72, 0.88, 0.95)), # Middle Tip = BTN 2 (Cyan)
+          16: (0.016 if s.q3_left_ring_pinched else 0.011, (1.00, 0.25, 0.35, 1.00) if s.q3_left_ring_pinched else (0.85, 0.28, 0.34, 0.95)),     # Ring Tip = BTN 3 (Red)
+          20: (0.007, (0.65, 0.68, 0.72, 0.75)),  # Pinky Tip
+      }
+      for idx in range(21):
+        rad, rgba = tip_styles.get(idx, (0.006, (0.75, 0.85, 0.95, 0.82)))
+        geoms.append(_make_sphere_geom(pts[idx], rad, rgba))
+
+      # Glowing 3D pinch-contact beams between Thumb Tip (#4) and each button fingertip!
+      for tip_idx, dist_mm, pressed, col_rgb in (
+          (8,  s.q3_left_pinch_mm,      s.q3_left_index_pinched,  (0.20, 1.00, 0.45)),
+          (12, s.q3_left_mid_pinch_mm,  s.q3_left_middle_pinched, (0.15, 0.95, 1.00)),
+          (16, s.q3_left_ring_pinch_mm, s.q3_left_ring_pinched,   (1.00, 0.25, 0.35)),
+      ):
+        if pressed or dist_mm < 65.0:
+          beam_rad = 0.0065 if pressed else 0.0028
+          beam_alpha = 1.0 if pressed else 0.48
+          if float(np.linalg.norm(pts[tip_idx] - pts[4])) > 1e-4:
+            geoms.append(_make_capsule_geom(pts[4], pts[tip_idx], beam_rad, (*col_rgb, beam_alpha)))
+          if pressed:
+            # Bright glowing contact bead right at the pinch midpoint!
+            mid = 0.5 * (pts[4] + pts[tip_idx])
+            geoms.append(_make_sphere_geom(mid, 0.013, (*col_rgb, 1.0)))
+
+    self.viewer.extra_geoms[:] = geoms
+
+  @messages.handler
   def on_build_gui(self, event: messages.BuildGuiEvent) -> None:
     del event
+    if self._cam_strip_open:
+      self._build_camera_strip_gui()
     if not self.window_open:
       return
     expanded, self.window_open = imgui.Begin(
-        "Dragonbot Digital Twin & Calibration###DragonbotDigitalTwin", self.window_open
+        "DragonBot V0.3 Digital Twin & Quest 3 Teleop###DragonbotDigitalTwin", self.window_open
     )
     try:
       if not expanded:
@@ -228,9 +518,9 @@ class ViewerPlugin(plugin.ViewerPlugin):
       imgui.SameLine()
       imgui.TextUnformatted(f"[{s.floor_clearance_mm:.0f} mm]")
 
-      # ── 2b. Calibrated Cameras (3x) & 3D FOV Frustums ─────────────────────
+      # ── 2b. Calibrated V0.3 Cameras (3x) & 2-DOF Pan-Tilt Head ──────────
       imgui.Separator()
-      imgui.TextUnformatted("Calibrated Cameras (3x)  |  Switch POV: Studio Camera menu or [ / ]")
+      imgui.TextUnformatted("DragonBot V0.3 Cameras (3x)  |  Switch POV: Camera menu or [ / ]")
       if _toggle_button(
           "3D Camera FOV Frustums",
           "cam_fov_toggle",
@@ -240,9 +530,29 @@ class ViewerPlugin(plugin.ViewerPlugin):
         self.viewer.send_to_sim(
             user_messages.SetShowCameraFrustums(show=not s.show_camera_frustums)
         )
-      _colored_text("  head_cam  (Cyan)  : RealSense D455 | 64.0 deg vFOV | 0.26 px BA", (0.35, 0.90, 1.00, 1.0))
-      _colored_text("  wrist_cam (Amber) : RealSense D435 | 43.0 deg vFOV | 1.41 px BA", (1.00, 0.74, 0.30, 1.0))
-      _colored_text("  base_cam  (Green) : Logitech C930e | 50.6 deg vFOV | 0.52 px BA", (0.40, 0.95, 0.55, 1.0))
+      imgui.SameLine()
+      if _toggle_button(
+          "Bottom Cam Strip",
+          "cam_strip_toggle",
+          self._cam_strip_open,
+          (0.18, 0.58, 0.46),
+      ):
+        self._cam_strip_open = not self._cam_strip_open
+        if self._cam_streamer is not None:
+          self._cam_streamer.set_enabled(self._cam_strip_open and self._cam_live)
+      imgui.SameLine()
+      if _action_button("Head [0, 0]", "head_zero", self._click_ts, (0.24, 0.40, 0.52)):
+        self.ui_head_pt_deg = [0.0, 0.0]
+        self.viewer.send_to_sim(user_messages.SetHeadPanTilt(pan_deg=0.0, tilt_deg=0.0))
+      hp_ch, self.ui_head_pt_deg[0] = imgui.SliderFloat("Head Pan (deg)##hpan", self.ui_head_pt_deg[0], -90.0, 90.0)
+      ht_ch, self.ui_head_pt_deg[1] = imgui.SliderFloat("Head Tilt (deg)##htilt", self.ui_head_pt_deg[1], -54.0, 68.0)
+      if hp_ch or ht_ch:
+        self.viewer.send_to_sim(
+            user_messages.SetHeadPanTilt(pan_deg=self.ui_head_pt_deg[0], tilt_deg=self.ui_head_pt_deg[1])
+        )
+      _colored_text("  head_cam  (Cyan)  : V0.3 DragonCrane D455 | 0.26 px BA", (0.35, 0.90, 1.00, 1.0))
+      _colored_text("  wrist_cam (Amber) : V0.3 +26 deg Split-Clamp D435", (1.00, 0.74, 0.30, 1.0))
+      _colored_text("  base_cam  (Green) : Logitech C930e | 0.52 px BA", (0.40, 0.95, 0.55, 1.0))
 
       # ── 3. YAM Arm Control (Joint Jog OR Cartesian IK) ───────────────────
       imgui.Separator()
@@ -381,5 +691,367 @@ class ViewerPlugin(plugin.ViewerPlugin):
         self.ui_base = [0.0, 0.0, 0.0]
         self.viewer.send_to_sim(user_messages.SetBaseJog(vx=0.0, vy=0.0, wz=0.0))
 
+      # ── 6. Solo-Operator Quest 3 Multimodal Cockpit, Shoe Grasp & Haptics ─
+      imgui.Separator()
+      lc_tag = f"L-Ctrl:{s.xr_left_ctrl_hz:.0f}Hz" if s.xr_left_ctrl_active else (
+          f"L-Hand:{s.q3_left_hz:.0f}Hz" if s.q3_left_active else "L:off"
+      )
+      rh_tag = (
+          f"R-Hand(XR):{s.xr_right_hand_hz:.0f}Hz"
+          if s.xr_right_hand_active
+          else (f"R-Hand(UDP):{s.q3_right_hz:.0f}Hz" if s.q3_right_active else "R:off")
+      )
+      any_live = s.xr_left_ctrl_active or s.xr_right_hand_active or s.q3_active
+      if any_live:
+        q3_hdr = (
+            f"Quest 3 Multimodal: LIVE ({lc_tag} | {rh_tag} | "
+            f"glitches: {s.q3_glitches_rejected})"
+        )
+        q3_col = (0.35, 0.92, 0.50, 1.0)
+      else:
+        q3_hdr = (
+            f"Quest 3 Multimodal: WAITING (WebXR :8766 {'OK' if s.xr_server_running else 'off'} | "
+            f"UDP {s.q3_host_ip}:{s.q3_port})"
+        )
+        q3_col = (0.95, 0.78, 0.30, 1.0)
+      _colored_text(q3_hdr, q3_col)
+
+      # Live Hand Gate, Arm Clutch & Tactile Shoe Contact Banners
+      if s.q3_drive_hand:
+        _colored_text("  HAND: LIVE (Right Bare Hand driving Aero Hand)", (0.30, 0.95, 0.55, 1.0))
+      else:
+        _colored_text("  HAND: STANDBY (Safe — press Left [X] or click Arm Hand when ready)", (0.98, 0.76, 0.26, 1.0))
+
+      if s.q3_clutch_engaged:
+        eff_lbl = "Fine 0.40x (Trigger)" if s.xr_lc_trigger else f"{s.q3_arm_scale:.2f}x"
+        _colored_text(f"  ARM : CLUTCH HELD -> MOVING EE ({eff_lbl}, 360 deg SO(3))", (0.30, 0.95, 0.55, 1.0))
+      else:
+        _colored_text("  ARM : HOLDING (Squeeze Left [GRIP] to move EE relative, release to rest)", (0.85, 0.82, 0.55, 1.0))
+
+      if s.shoe_grasp_locked:
+        _colored_text(
+            f"  SHOE: GRASP LOCKED! ({s.shoe_contact_fingers} digits | z={s.shoe_height_cm:.1f} cm)",
+            (0.25, 0.95, 1.00, 1.0),
+        )
+      elif s.shoe_contact_fingers > 0:
+        _colored_text(
+            f"  SHOE: TOUCHING ({s.shoe_contact_fingers} finger(s) | z={s.shoe_height_cm:.1f} cm)",
+            (0.95, 0.82, 0.30, 1.0),
+        )
+      else:
+        imgui.TextUnformatted(f"  SHOE: Floor sweet spot (z={s.shoe_height_cm:.1f} cm | 0 contacts)")
+
+      if s.q3_status_msg:
+        imgui.TextUnformatted(f"  {s.q3_status_msg}")
+
+      # Annotated Physical Left Quest 3 Controller Dashboard (matched 1-to-1 with 3D controller!)
+      imgui.Separator()
+      if s.xr_left_ctrl_active:
+        _colored_text(
+            "Left Quest 3 Controller (3D model beside robot — Haptics + Buttons LIVE):",
+            (0.95, 0.90, 0.60, 1.0),
+        )
+      elif s.xr_connected:
+        _colored_text(
+            "WebXR Browser Connected — Pick up / move Left Quest Controller to wake!",
+            (1.00, 0.72, 0.30, 1.0),
+        )
+      else:
+        _colored_text(
+            "Left Quest 3 Controller (Run quest3_webxr_adb.sh -> tap START in Quest Browser):",
+            (1.00, 0.58, 0.35, 1.0),
+        )
+
+      _render_ctrl_button_row(
+          "GRIP [Green]",
+          "Side Squeeze -> HOLD to move Arm EE (release = stop & rest)",
+          s.xr_lc_grip,
+          s.xr_lc_grip_val,
+          s.xr_left_ctrl_active,
+          (0.18, 0.78, 0.38),
+      )
+      _render_ctrl_button_row(
+          "TRIGGER [Amber]",
+          "Index Trigger -> HOLD for Fine 0.40x precision near shoe/shelf",
+          s.xr_lc_trigger,
+          s.xr_lc_trigger_val,
+          s.xr_left_ctrl_active,
+          (0.90, 0.58, 0.14),
+      )
+      _render_ctrl_button_row(
+          "X [Cyan]",
+          f"Lower Face Button -> TAP to ENTER / EXIT Right Hand Tele-Op ({'LIVE' if s.q3_drive_hand else 'STANDBY'})",
+          s.xr_lc_btn_x,
+          None,
+          s.xr_left_ctrl_active,
+          (0.16, 0.72, 0.88),
+      )
+      _render_ctrl_button_row(
+          "Y [Red]",
+          "Upper Face Button -> TAP to Reset Arm to Ready (natural hover ready to go down)",
+          s.xr_lc_btn_y,
+          None,
+          s.xr_left_ctrl_active,
+          (0.86, 0.24, 0.32),
+      )
+      sx = s.xr_lc_stick_xy[0] if len(s.xr_lc_stick_xy) >= 2 else 0.0
+      sy = s.xr_lc_stick_xy[1] if len(s.xr_lc_stick_xy) >= 2 else 0.0
+      _render_ctrl_button_row(
+          "JOYSTICK [Gold]",
+          f"Press Joystick Down -> {'STOP' if s.q3_recording else 'START'} Ego Rec (2x = Reset Shoe | x={sx:+.2f}, y={sy:+.2f})",
+          s.xr_lc_btn_stick,
+          None,
+          s.xr_left_ctrl_active,
+          (0.85, 0.74, 0.20),
+      )
+      imgui.Separator()
+
+      # Solo-Operator 1-Click Ready / Approach / Lift / Shelf / Reset Shoe Workflow Bar
+      imgui.TextUnformatted("Near-Object Assisted Flow (auto-approach -> fine teleop grasp/place):")
+      if _action_button("Reset Arm -> Ready", "wf_ready", self._click_ts, (0.20, 0.56, 0.78)):
+        self.viewer.send_to_sim(user_messages.ApplyArmPreset(preset="ready"))
+        self._initialized_from_sim = False
+      imgui.SameLine()
+      if _action_button("1. Approach Shoe", "wf_shoe", self._click_ts, (0.18, 0.56, 0.44)):
+        self.viewer.send_to_sim(user_messages.ApplyArmPreset(preset="shoe_approach"))
+        self._initialized_from_sim = False
+      imgui.SameLine()
+      if _action_button("2. Lift & Carry", "wf_lift", self._click_ts, (0.20, 0.50, 0.68)):
+        self.viewer.send_to_sim(user_messages.ApplyArmPreset(preset="lift"))
+        self._initialized_from_sim = False
+      imgui.SameLine()
+      if _action_button("3. Approach Shelf", "wf_shelf", self._click_ts, (0.24, 0.48, 0.74)):
+        self.viewer.send_to_sim(user_messages.ApplyArmPreset(preset="shelf_approach"))
+        self._initialized_from_sim = False
+      imgui.SameLine()
+      if _action_button("Reset Shoe", "wf_reset_shoe", self._click_ts, (0.48, 0.36, 0.24)):
+        self.viewer.send_to_sim(user_messages.Quest3Action(action="reset_shoe"))
+
+      def _send_q3(
+          *,
+          enabled: bool | None = None,
+          transport: str | None = None,
+          port: int | None = None,
+          side: str | None = None,
+          control_mode: str | None = None,
+          clutch_mode: str | None = None,
+          drive_hand: bool | None = None,
+          drive_arm: bool | None = None,
+          drive_rot: bool | None = None,
+          precision_mode: bool | None = None,
+          arm_scale: float | None = None,
+          filter_preset: str | None = None,
+          audio_enabled: bool | None = None,
+      ) -> None:
+        self.viewer.send_to_sim(
+            user_messages.SetQuest3Config(
+                enabled=s.q3_listening if enabled is None else enabled,
+                transport=s.q3_transport if transport is None else transport,
+                port=s.q3_port if port is None else port,
+                side=s.q3_side if side is None else side,
+                control_mode=s.q3_control_mode if control_mode is None else control_mode,
+                clutch_mode=s.q3_clutch_mode if clutch_mode is None else clutch_mode,
+                drive_hand=s.q3_drive_hand if drive_hand is None else drive_hand,
+                drive_arm=s.q3_drive_arm if drive_arm is None else drive_arm,
+                drive_rot=s.q3_drive_rot if drive_rot is None else drive_rot,
+                precision_mode=s.q3_precision_mode if precision_mode is None else precision_mode,
+                arm_scale=self.ui_q3_arm_scale if arm_scale is None else arm_scale,
+                filter_preset=s.q3_filter_preset if filter_preset is None else filter_preset,
+                audio_enabled=s.audio_enabled if audio_enabled is None else audio_enabled,
+            )
+        )
+
+      # Prominent Safe Hand Gate + Agile/Fine Scale + Audio Row
+      hand_lbl = "Hand: LIVE (Tap [X] -> Exit)" if s.q3_drive_hand else "Hand: STANDBY (Tap [X] -> Enter)"
+      if _toggle_button(hand_lbl, "q3_dhand", s.q3_drive_hand, (0.16, 0.64, 0.42)):
+        _send_q3(drive_hand=not s.q3_drive_hand)
+      imgui.SameLine()
+      if _toggle_button("Audio SFX", "q3_audio", s.audio_enabled, (0.22, 0.58, 0.48)):
+        _send_q3(audio_enabled=not s.audio_enabled)
+      imgui.SameLine()
+      if _action_button("Test Chime + Vibe", "q3_beep", self._click_ts, (0.28, 0.38, 0.48)):
+        self.viewer.send_to_sim(user_messages.Quest3Action(action="test_sound"))
+
+      imgui.TextUnformatted("Arm Gain:")
+      imgui.SameLine()
+      for lbl, sc_val in [("Fine 0.5x", 0.50), ("1:1 (1.0x)", 1.00), ("Agile 1.5x", 1.50), ("Turbo 2.0x", 2.00)]:
+        if _toggle_button(lbl, f"q3_sc_{int(sc_val*100)}", abs(s.q3_arm_scale - sc_val) < 0.12, (0.20, 0.56, 0.78)):
+          self.ui_q3_arm_scale = sc_val
+          _send_q3(precision_mode=sc_val <= 0.60, arm_scale=sc_val)
+        if sc_val < 2.00:
+          imgui.SameLine()
+
+      # Control Split & Clutch Selectors
+      if _toggle_button("Split: L-Arm / R-Hand", "q3_m_split", s.q3_control_mode == "split_lr", (0.18, 0.58, 0.78)):
+        _send_q3(control_mode="split_lr")
+      imgui.SameLine()
+      if _toggle_button("Right-Only (Arm+Hand)", "q3_m_right", s.q3_control_mode == "right_only", (0.18, 0.58, 0.78)):
+        _send_q3(control_mode="right_only")
+      imgui.SameLine()
+      if _toggle_button("Arm IK", "q3_darm", s.q3_drive_arm, (0.82, 0.48, 0.14)):
+        _send_q3(drive_arm=not s.q3_drive_arm)
+      imgui.SameLine()
+      if _toggle_button("6-DOF Rot", "q3_drot", s.q3_drive_rot, (0.72, 0.42, 0.22)):
+        _send_q3(drive_rot=not s.q3_drive_rot)
+
+      imgui.TextUnformatted("Arm Clutch:")
+      imgui.SameLine()
+      for lbl, key in [("L-Pinch Hold", "left_pinch"), ("SpaceMouse L-Btn", "sm_lbtn"), ("Always On", "always")]:
+        if _toggle_button(lbl, f"q3_cl_{key}", s.q3_clutch_mode == key, (0.76, 0.46, 0.16)):
+          _send_q3(clutch_mode=key)
+        if key != "always":
+          imgui.SameLine()
+
+      imgui.TextUnformatted("Anti-Jitter:")
+      imgui.SameLine()
+      for lbl, key in [("Light", "light"), ("Balanced", "balanced"), ("Heavy", "heavy")]:
+        if _toggle_button(lbl, f"q3_flt_{key}", s.q3_filter_preset == key, (0.20, 0.58, 0.74)):
+          _send_q3(filter_preset=key)
+        if key != "heavy":
+          imgui.SameLine()
+      imgui.SameLine()
+      if _toggle_button("UDP:9000", "q3_udp", s.q3_listening and s.q3_transport == "udp", (0.16, 0.56, 0.78)):
+        _send_q3(enabled=True, transport="udp", port=9000)
+      imgui.SameLine()
+      if _toggle_button("TCP:5555", "q3_tcp", s.q3_listening and s.q3_transport == "tcp_server", (0.16, 0.56, 0.78)):
+        _send_q3(enabled=True, transport="tcp_server", port=5555)
+
+      _colored_text(
+          "  Hands-Free: L-Index Pinch=Hold EE | L-Mid Pinch=Arm/Standby Hand | L-Ring Pinch=Rec Ego",
+          (0.68, 0.78, 0.88, 1.0),
+      )
+
+      sc_ch, self.ui_q3_arm_scale = imgui.SliderFloat(
+          "Arm Scale (EE/Hand)##q3_scale", self.ui_q3_arm_scale, 0.25, 2.50
+      )
+      if sc_ch:
+        _send_q3(precision_mode=self.ui_q3_arm_scale <= 0.60, arm_scale=self.ui_q3_arm_scale)
+
+      if not s.q3_recording:
+        if _action_button("Record Ego Demo", "q3_rec_btn", self._click_ts, (0.72, 0.22, 0.26), alpha=0.95):
+          self.viewer.send_to_sim(user_messages.Quest3Action(action="start_record"))
+      else:
+        if _action_button(
+            f"* STOP REC ({s.q3_rec_frames} f)",
+            "q3_rec_btn",
+            self._click_ts,
+            (0.90, 0.18, 0.18),
+            alpha=1.0,
+        ):
+          self.viewer.send_to_sim(user_messages.Quest3Action(action="stop_record"))
+      imgui.SameLine()
+      if not s.q3_replaying:
+        if _action_button("Replay Latest Ego", "q3_rep_btn", self._click_ts, (0.20, 0.50, 0.66), alpha=0.95):
+          self.viewer.send_to_sim(user_messages.Quest3Action(action="replay_latest"))
+      else:
+        if _action_button(
+            f"* STOP REPLAY ({s.q3_replay_progress * 100.0:.0f}%)",
+            "q3_rep_btn",
+            self._click_ts,
+            (0.84, 0.50, 0.12),
+            alpha=1.0,
+        ):
+          self.viewer.send_to_sim(user_messages.Quest3Action(action="stop_replay"))
+      if s.q3_rec_path:
+        imgui.TextUnformatted(f"  Latest file: logs/ego_demos/{s.q3_rec_path}")
+
+    finally:
+      imgui.End()
+
+  def _build_camera_strip_gui(self) -> None:
+    """Builds a floating, draggable, resizable calibrated Wrist + Base (+ optional Head) camera window."""
+    io = imgui.GetIO()
+    disp_w = float(io.DisplaySize.x)
+    disp_h = float(io.DisplaySize.y)
+    if disp_w > 100.0 and disp_h > 100.0:
+      pos_cond = imgui.Cond.Always if self._cam_snap_bottom_once else imgui.Cond.FirstUseEver
+      imgui.SetNextWindowPos(
+          imgui.Vec2(disp_w * 0.5, disp_h - 14.0),
+          pos_cond,
+          imgui.Vec2(0.5, 1.0),
+      )
+      imgui.SetNextWindowSize(
+          imgui.Vec2(560.0 if not self._cam_show_head else 820.0, 268.0),
+          imgui.Cond.Always if self._cam_snap_bottom_once else imgui.Cond.FirstUseEver,
+      )
+      self._cam_snap_bottom_once = False
+    imgui.SetNextWindowBgAlpha(0.86)
+
+    flags = int(imgui.WindowFlags.NoFocusOnAppearing)
+    expanded, self._cam_strip_open = imgui.Begin(
+        "Calibrated Robot Cameras (V0.3)###DragonbotCamStrip",
+        self._cam_strip_open,
+        flags,
+    )
+    try:
+      if not expanded:
+        return
+
+      if self._cam_streamer is None:
+        cams = ("wrist_cam", "base_cam", "head_cam") if self._cam_show_head else ("wrist_cam", "base_cam")
+        self._cam_streamer = CalibratedCameraStreamer(width=320, height=240, target_hz=15.0, cameras=cams)
+        self._cam_streamer.start()
+      self._cam_streamer.set_enabled(self._cam_strip_open and self._cam_live)
+
+      # Compact toolbar (drag title bar to move, drag edges/corners to resize!)
+      fps = self._cam_streamer.render_fps
+      if _toggle_button(f"LIVE {fps:.0f}fps" if self._cam_live else "PAUSED", "cam_live_btn", self._cam_live, (0.16, 0.62, 0.42)):
+        self._cam_live = not self._cam_live
+        self._cam_streamer.set_enabled(self._cam_live)
+      imgui.SameLine()
+      if _toggle_button("+ Head Cam", "cam_head_btn", self._cam_show_head, (0.16, 0.54, 0.78)):
+        self._cam_show_head = not self._cam_show_head
+        cams = ("wrist_cam", "base_cam", "head_cam") if self._cam_show_head else ("wrist_cam", "base_cam")
+        self._cam_streamer.set_cameras(cams)
+      imgui.SameLine()
+      if _action_button("Snap Bottom", "cam_snap_btn", self._click_ts, (0.28, 0.42, 0.56)):
+        self._cam_snap_bottom_once = True
+
+      err = self._cam_streamer.last_error
+      if err:
+        _colored_text(f"Cam err: {err}", (1.0, 0.40, 0.35, 1.0))
+
+      cam_specs: list[tuple[str, str, tuple[float, float, float, float]]] = [
+          ("wrist_cam", "WRIST CAM (+26 deg D435 | 43.0 deg)", (1.00, 0.78, 0.32, 1.0)),
+          ("base_cam", "BASE CAM (C930e | 50.6 deg | 0.52px)", (0.40, 0.95, 0.55, 1.0)),
+      ]
+      if self._cam_show_head:
+        cam_specs.append(("head_cam", "HEAD CAM (V0.3 D455 | 64.0 deg)", (0.35, 0.90, 1.00, 1.0)))
+
+      # Dynamically fit calibrated 4:3 (640x480) camera images to the resized window!
+      n_cams = len(cam_specs)
+      avail = imgui.GetContentRegionAvail()
+      cell_w = max(120.0, (float(avail.x) - 10.0 * max(n_cams - 1, 0)) / n_cams)
+      cell_h = max(90.0, float(avail.y) - 24.0)
+      # Preserve exact calibrated 4:3 aspect ratio
+      if cell_w / cell_h > (4.0 / 3.0):
+        img_h = cell_h
+        img_w = cell_h * (4.0 / 3.0)
+      else:
+        img_w = cell_w
+        img_h = cell_w * (3.0 / 4.0)
+
+      if imgui.BeginTable("CamStripTbl###cam_strip_tbl", n_cams):
+        imgui.TableNextRow()
+        for cname, title, col in cam_specs:
+          imgui.TableNextColumn()
+          frame = self._cam_streamer.get_frame(cname)
+          if frame is not None:
+            prev_seq = self._cam_tex_seqs.get(cname, -1)
+            tex_id = self._cam_tex_ids.get(cname, 0)
+            if frame.seq != prev_seq or tex_id == 0:
+              tex_id = int(
+                  self.viewer.upload_image(
+                      tex_id, frame.rgba_bytes, frame.width, frame.height, 4
+                  )
+              )
+              self._cam_tex_ids[cname] = tex_id
+              self._cam_tex_seqs[cname] = frame.seq
+            _colored_text(title, col)
+            if tex_id > 0:
+              imgui.Image(tex_id, imgui.Vec2(img_w, img_h))
+          else:
+            _colored_text(f"{title} (warming up...)", col)
+        imgui.EndTable()
     finally:
       imgui.End()

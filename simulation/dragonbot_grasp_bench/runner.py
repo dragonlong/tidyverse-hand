@@ -39,12 +39,14 @@ def run_episode(
     max_yam_vel: float = 0.22,
     robot_version: RobotVersion = "v02",
     head_mode: HeadMode = "active",
+    allow_base: bool = False,
     env_kwargs: Optional[dict[str, Any]] = None,
 ) -> GradeReport:
   """Executes one complete episode under strict Observation-only policy contract."""
   extra_kw = dict(env_kwargs or {})
   use_spawn_xy = extra_kw.pop("spawn_xy", spawn_xy)
   use_spawn_yaw = extra_kw.pop("spawn_yaw_rad", spawn_yaw_rad)
+  use_allow_base = bool(extra_kw.pop("allow_base", allow_base))
   env = SimDragonbotEnv(
       obj_name=obj_name,
       obj_state=obj_state,
@@ -57,6 +59,7 @@ def run_episode(
       record_video_path=record_video_path,
       robot_version=robot_version,
       head_mode=head_mode,
+      allow_base=use_allow_base,
       **extra_kw,
   )
   try:
@@ -68,6 +71,9 @@ def run_episode(
         "max_yam_vel": env.max_yam_vel,
         "robot_version": robot_version,
         "head_mode": head_mode,
+        "allow_base": env.allow_base,
+        "max_base_lin_vel": env.max_base_lin_vel,
+        "max_base_ang_vel": env.max_base_ang_vel,
     }
     policy.reset(obs.task_instruction, env_info)
 
@@ -95,6 +101,7 @@ def _run_episode_worker(task: tuple[Any, ...]) -> dict[str, Any]:
   factory_path, obj_name, obj_state, reg, sd, max_time_s, vid_str = task[:7]
   robot_version = task[7] if len(task) > 7 else "v02"
   head_mode = task[8] if len(task) > 8 else "active"
+  allow_base = bool(task[9]) if len(task) > 9 else False
   mod_name, fn_name = factory_path.rsplit(":", 1)
   fn = getattr(importlib.import_module(mod_name), fn_name)
   pol = fn()
@@ -108,6 +115,7 @@ def _run_episode_worker(task: tuple[Any, ...]) -> dict[str, Any]:
       record_video_path=Path(vid_str) if vid_str else None,
       robot_version=robot_version,
       head_mode=head_mode,
+      allow_base=allow_base,
   )
   return rep.to_dict()
 
@@ -125,6 +133,7 @@ def run_benchmark_suite(
     policy_factory_path: Optional[str] = None,
     robot_version: RobotVersion = "v02",
     head_mode: HeadMode = "active",
+    allow_base: bool = False,
 ) -> dict[str, Any]:
   """Runs full `(regime x cell x seed)` benchmark matrix and writes JSON scoreboard."""
   use_cells = cells if cells is not None else list(BENCHMARK_CELLS)
@@ -160,7 +169,8 @@ def run_benchmark_suite(
                 else None
             )
             tasks.append((
-                policy_factory_path, obj_name, obj_state, reg, sd, max_time_s, vid_str, robot_version, head_mode
+                policy_factory_path, obj_name, obj_state, reg, sd, max_time_s, vid_str,
+                robot_version, head_mode, allow_base,
             ))
           dicts = list(pool.map(_run_episode_worker, tasks))
           for d in dicts:
@@ -183,6 +193,7 @@ def run_benchmark_suite(
                 record_video_path=vid_path,
                 robot_version=robot_version,
                 head_mode=head_mode,
+                allow_base=allow_base,
             )
             c_reps.append(rep)
             reg_reports.append(rep)

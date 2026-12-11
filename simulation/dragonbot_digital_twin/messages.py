@@ -42,6 +42,10 @@ class TwinSnapshot(messages.Snapshot):
   # Aero Hand control & telemetry
   hand_preset: str = "open"
   hand_sliders: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+  hand_control_mode: str = "pinch_2dof"  # "pinch_2dof" (DEFAULT!) | "full_5f"
+  pinch_open_ref_mm: float = 95.0
+  pinch_curr_mm: float = 95.0
+  pinch_closure_01: float = 0.0
   has_real_hand: bool = False
   hand_max_current_ma: float = 0.0
   hand_max_temp_c: float = 0.0
@@ -93,6 +97,12 @@ class TwinSnapshot(messages.Snapshot):
   q3_drive_hand: bool = False          # Safe STANDBY by default until user arms hand!
   q3_drive_arm: bool = True
   q3_drive_rot: bool = True
+  q3_rot_mode: str = "free_6dof"       # "claw_soft3d" | "floor_claw_4dof" | "free_6dof" | "pos_3dof"
+  claw_stick_axis: str = "forward_x"   # "forward_x" | "lateral_y" | "bottle_z"
+  claw_roll_deg: float = 10.0          # Parallel-gripper wrist roll (-90..+45 deg)
+  claw_pitch_deg: float = 28.0         # Equal-height parallel-claw wrist pitch (10..65 deg)
+  claw_yaw_deg: float = -64.0
+  claw_thumb_lock: bool = False        # Keep thumb_abd >= 70 deg for parallel-jaw grip
   q3_precision_mode: bool = False      # Agile 1.50x default (hold TRIGGER for Fine 0.40x)
   q3_arm_scale: float = 1.50
   q3_filter_preset: str = "balanced"
@@ -226,6 +236,11 @@ class SetQuest3Config(messages.Event):
   drive_hand: bool = False
   drive_arm: bool = True
   drive_rot: bool = True
+  rot_mode: str = ""             # "" = unchanged | "floor_claw_4dof" | "free_6dof" | "pos_3dof"
+  claw_roll_deg: float = -999.0  # -999.0 = unchanged | -90..+45 deg
+  claw_pitch_deg: float = -999.0 # -999.0 = unchanged | 10..65 deg
+  claw_thumb_lock: bool | None = None
+  hand_control_mode: str = ""    # "" = unchanged | "pinch_2dof" | "full_5f"
   precision_mode: bool = False
   arm_scale: float = 1.50
   filter_preset: str = "balanced"

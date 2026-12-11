@@ -352,8 +352,8 @@
           <select id="conv-filter" onchange="renderConversations()">
             <option value="all">All Groups (01–06)</option>
             <option value="01">01 — Bringup &amp; Workspace</option>
-            <option value="02">02 — Calibration (V0.2)</option>
-            <option value="03">03 — Manipulation (V0.2)</option>
+            <option value="02">02 — Calibration (V0.2/V0.3)</option>
+            <option value="03">03 — Manipulation (V0.2/V0.3)</option>
             <option value="04">04 — Hardware CAD (V0.3)</option>
             <option value="05">05 — Agentic &amp; Teleop</option>
             <option value="06">06 — Infra &amp; Tracking</option>
@@ -491,11 +491,11 @@
     },
     {
       "id": "task4c",
-      "phase": "Next Hardware",
-      "title": "Task 4C: Push Commits, Robot-PC Bridge Sync & Real-Hardware Grasp Deployment (V0.2)",
-      "status": "next",
-      "date": "TBD",
-      "notes": "Push local commits (Dec 8 411778c + Dec 9 V0.3 assembly prep) & run git pull + colcon build on Robot PC (48 C thermal latch + 2300 mA torque cap), test `--policy dexterous` on unmodified bare_1500 first, then add thin silicone fingertip pads + MAX_HAND_CURRENT_MA=2300.0."
+      "phase": "Manipulation",
+      "title": "Task 4C: Robot-PC Bridge Sync & Real-Hardware Grasp Transition (Superseded by V0.3 Agentic R1-R7)",
+      "status": "done",
+      "date": "2026-12-10",
+      "notes": "Pushed & rebuilt Robot-PC ROS2 packages (robot_arms, aero_hand_open, dragonbot_teleop with 48 C thermal latch & 2300 mA grasp mode) and transitioned directly to calibrated physical DragonBot V0.3 closed-loop agentic shoe pick-up (Agentic Round 2 PASS + Auto-Research R3-R7)."
     },
     {
       "id": "task7_v03_hw",
@@ -546,6 +546,14 @@
       "notes": "Executed 13 recorded 4-cam physical V0.3 trials (ar_r3_t1..ar_r7_t1, Logitech C930e side cam, Base OFF, live flash VLM + adversarial robotics_critic audit, logged in logs/agentic/autoresearch_ledger.jsonl): 0/13 false passes, 0/13 collisions, 0/8 consecutive latches, max motor temp <= 35 C. Shipped deterministic G4/G5 corroboration + 1.2 s shadow-immune mid-hold drop check (R3), thumb_in_cav_front chirality + pure-vertical G4 lift + >1950 mA advance-freeze (R4), 6 mm G2 nudge + per-strategy retry diversity + single-object VLM gating 110->60-65 s (R5), damped contact admittance + loaded_digits>=3 anti-under-clamp + 4-state-safe deep poses (26 deg/52 mm, 24 deg/54 mm, min_cl=6.4-8.0 mm) + open-heel EVA slipper arch detector + two-sided G2 hover guard + wide-open anti-lace-snag release + thA=0.72 rescan hold cutting peak 4186->565 mA (R6-R7). Proved bare PLA (mu~0.25-0.35) physical friction ceiling on smooth beveled EVA foam despite dead-center 4-5 digit pinch (ar_r7_t1)."
     },
     {
+      "id": "task12b_v03_real2sim_round2_mobile",
+      "phase": "DragonBot V0.3",
+      "title": "Real2Sim Round 2: Full Mobile Manipulation (Floor 83.3% PASS / 97.9% LIFT, Real Shelf L2 45.8% PASS & 0 Rack Hits)",
+      "status": "done",
+      "date": "2026-12-10",
+      "notes": "Enabled holonomic mobile base (allow_base=True, <=0.15 m/s, <=0.45 rad/s, unwrapped joint_th, hardened base/crane/head & base-shoe graders), color-agnostic 24/24 IRLS outsole-normal chirality perception, arm-masked chroma verify_test_lift (0/8 FP, 0/16 FN), DockBaseForGraspSkill polar-orbit docking, and Track B Open-Sky Layer-2 insertion + multi-pass fist push-in. Floor 48-ep: 45.8%->83.3% PASS (>80% goal met!) / 97.9% LIFT; Real Shelf L2 24-ep: 0.0%->45.8% PASS (8/8=100% s0) / 87.5% LIFT; rack hits 21->0 (0.00 mm); latches 4->0. Interactive report: docs/real2sim_round2_report.html."
+    },
+    {
       "id": "task12_v03_silicone_pads_and_torque_limit",
       "phase": "DragonBot V0.3",
       "title": "Hardware Upgrade: Silicone Fingertip Pads (mu>=0.85) + /right/torque_limit Soft Compliance & 360-deg Multi-Shoe Sweep",
@@ -556,10 +564,18 @@
     {
       "id": "task13_quest3_multimodal_teleop_sim",
       "phase": "DragonBot V0.3",
-      "title": "Headless Quest 3 Multimodal Teleop (Left Touch Plus + Right Bare Hand + Haptics + Calibrated Cam Feeds)",
+      "title": "Headless Quest 3 Multimodal Teleop, Two-Tier Floor Scoop, 3-Axis Parallel-Gripper & Native MCAP (SIM Verified)",
       "status": "done",
       "date": "2026-12-10",
-      "notes": "Wear-free (neck-mounted) Quest 3 WebXR Multimodal cockpit over USB adb reverse :8766 (prox_close + guardian_pause + tracked-sources + hand-tracking @ 90-91 Hz). Left Touch Plus Controller drives YAM 6-DOF Arm via pure SO(3) 360-deg 90 Hz SVD IK (Agile 1.5x, Trigger Fine 0.40x, Y=Ready hover reset, X=Enter/Exit Right Hand STANDBY<->LIVE, Joystick=Ego Rec) with 3D controller visualization + vibration haptics + audio SFX + floating draggable/resizable calibrated wrist_cam & base_cam feeds. Verified 6/6 tests + live Quest 3 SIM; ready for Stage 0->3 real-world YAM+Hand handoff (docs/prompts/quest3_real_world_teleop_handoff.md)."
+      "notes": "Wear-free (neck-mounted) Quest 3 WebXR Multimodal cockpit over USB adb reverse :8766 (prox_close + guardian_pause + tracked-sources + hand-tracking @ 90-91 Hz). Left Touch Plus Controller drives YAM 6-DOF Arm via 90 Hz SVD IK (360-deg SO(3) or 3 Canonical Stick-Axis Parallel-Gripper Soft-3D poses: +X Forward Shoe, +-Y Lateral, +Z Bottle cycled on [Y] tap, 1x Yaw + 0.35x Tilt, coplanar 5-tip floor plane, [X] safe Right Hand STANDBY<->LIVE gate, quick Hand Reset), Two-Tier Floor Scoop guard (20 mm rigid wrist/D435, -5 mm compliant fingertips), reactive real arm cap (0.50-1.50 rad/s), floating calibrated camera feeds, and native MCAP recorder (mcap_recorder.py). Verified 6/6 tests + live Quest 3 SIM."
+    },
+    {
+      "id": "task14_quest3_real_world_teleop",
+      "phase": "Next Hardware",
+      "title": "Task 14: Robot-PC 0d857ec Sync & Real-World Quest 3 Teleop Bring-Up + MCAP Demo Capture",
+      "status": "next",
+      "date": "TBD",
+      "notes": "Sync Robot PC (git pull + colcon build for 0d857ec two-tier floor scoop guard & reactive real arm cap), execute staged Stage 0->3 physical YAM+Hand teleop handoff (docs/prompts/quest3_real_world_teleop_handoff.md) using 3-axis parallel-gripper Soft-3D poses, and record real MCAP demonstrations."
     }
   ],
   "calibration_params": [
@@ -612,8 +628,8 @@
       "updated": "2026-12-06"
     },
     {
-      "name": "3 Cameras Intrinsics & Hand-Eye",
-      "value": "head_cam [-0.226,+0.149,+1.258]m (0.26px BA/0.33px LOOCV, OCC/Tare 0.10 deg flat); wrist_cam [+0.085,+0.089,-0.018]m (1.41px BA/+0.3mm D435); base_cam [+0.218,-0.036,+0.313]m (0.22px intr/0.52px bridge); 3-cam loop 1.79px (6.1mm)",
+      "name": "3 Cameras Intrinsics & Hand-Eye (V0.2 Archive)",
+      "value": "ARCHIVED V0.2 (config/cameras_v02.*, dragonbot.xml): head_cam [-0.226,+0.149,+1.258]m (0.26px BA/0.33px LOOCV, OCC/Tare 0.10 deg flat); wrist_cam [+0.085,+0.089,-0.018]m (1.41px BA/+0.3mm D435); base_cam [+0.218,-0.036,+0.313]m (0.22px intr/0.52px bridge); 3-cam loop 1.79px (6.1mm)",
       "status": "verified",
       "updated": "2026-12-07"
     },
@@ -649,9 +665,9 @@
     },
     {
       "name": "V0.3 Closed-Loop Agentic Pipeline & Shelf Pair",
-      "value": "manipulation/agentic/ (10 bounded skills, <=143 tok/gate, 5-Gate Orchestrator, live in-hand shoe yaw estimation, fixed_down [0,+65 deg] & active head modes) + 3-layer shelf shoe-pair subtask: 0 collisions / 0 latches across all 79 agentic eps; Standard 56.3% PASS / 85.4% LIFT (silicone_2300 58.3% vs 50.0%); Adversarial 52.9% PASS / 88.2% LIFT vs dexterous 35.3% / 47.1% (A1 bias 20->100% lift, A2 dropout 75% PASS / 0 col, A4 clutter 0->75% lift); Shelf pair 4/7 (57.1%) active (mean_yaw=9.2 deg) & 3/7 (42.9%) fixed_down (mean_yaw=15.4 deg)",
+      "value": "manipulation/agentic/ (10 bounded skills, base_skills.py, <=143 tok/gate PerceptionAgent, 5-Gate Orchestrator, live flash subagent VLM, calibrated 53.43 deg fixed_down & active head modes): Synthetic Shelf 6/7 (85.7%) LIFT & 4/7 (57.1%) PASS (0 col); Physical Agentic Round 2 PASS (41.9 cm pick-up, 3.52 s hold, bare PLA, 0 col / 0 latch); Auto-Research R3-R7 (13 trials, 0% false pass, 0 col, 0/8 latch, 65 s cycle)",
       "status": "verified",
-      "updated": "2026-12-08"
+      "updated": "2026-12-10"
     },
     {
       "name": "DragonBot V0.3 Physical Hand-Eye Extrinsics (head_cam + wrist_cam)",
@@ -664,49 +680,128 @@
       "value": "4-finger RMS 2.25-3.30 deg (mcp 5.3-14.0 N/m, distal 8975-10148 N/m), thumb_flex 6.77 deg (45/65/85% pixel-locked), unilateral tendons [-115, 0], 3.5-6.8x opening hysteresis (config/aero_hand_calib.json)",
       "status": "verified",
       "updated": "2026-12-10"
+    },
+    {
+      "name": "V0.3 Round 2 Full Mobile Real2Sim (allow_base=True)",
+      "value": "Floor 48-ep: 40/48 (83.3%) PASS / 47/48 (97.9%) LIFT; Real 4-Tier Shelf L2 (17.0 cm bay): 11/24 (45.8%) PASS (8/8=100% s0) / 21/24 (87.5%) LIFT; 0/24 rack hits (0.00 mm), 0/72 latches; 24/24 IRLS outsole-normal chirality; allow_base=False default preserved",
+      "status": "verified",
+      "updated": "2026-12-10"
+    },
+    {
+      "name": "Quest 3 Multimodal Teleop, Two-Tier Floor Scoop & 3-Axis Claw",
+      "value": "Headless USB WebXR :8766 (tracked-sources + hand-tracking @ 90-91 Hz); Two-Tier Floor Scoop (20 mm rigid wrist/D435, -5 mm compliant tips); 3-Axis Parallel-Gripper Soft-3D (+X Forward R+10/P+28/Y-64, +-Y Lateral R-5/P+36/Y0, +Z Bottle R-75/P+45/Y-35); reactive real cap 0.50-1.50 rad/s; native MCAP recorder",
+      "status": "verified",
+      "updated": "2026-12-10"
     }
   ],
   "devlog": [
     {
-      "id": "2026-12-10-quest3-multimodal-v03-teleop",
       "date": "2026-12-10",
-      "title": "Headless Quest 3 Multimodal Teleop & DragonBot V0.3 Digital Twin Cockpit (90 Hz Sim Verified)",
-      "doc": "docs/devlog/2026-12-10_quest3_multimodal_v03_teleop.md",
-      "summary": "Built wear-free (neck-mounted) Quest 3 WebXR Multimodal teleop for DragonBot V0.3 (scripts/teleop/quest3_webxr_adb.sh, quest3_webxr_bridge.py, quest3_hand.py, audio_feedback.py, camera_feeds.py). Requests tracked-sources + hand-tracking simultaneously at 90-91 Hz so physical Left Touch Plus Controller (with vibration haptics, 3D glowing buttons, pure SO(3) 360-deg 90 Hz SVD IK, Agile 1.5x / Fine 0.40x, [X] safe STANDBY<->LIVE Right Hand gate, [Y] natural Ready hover reset) works seamlessly alongside bare Right Hand retargeting and floating draggable/resizable calibrated wrist_cam + base_cam (+ optional head_cam) feeds."
+      "title": "Headless Quest 3 Multimodal Teleop, Two-Tier Floor Scoop, 3-Axis Parallel-Gripper & Native MCAP (V0.3)",
+      "file": "devlog/2026-12-10_quest3_multimodal_v03_teleop.md",
+      "tags": [
+        "quest3",
+        "webxr",
+        "teleop",
+        "digital-twin",
+        "mcap",
+        "v03"
+      ],
+      "highlights": [
+        "Built wear-free (neck-mounted) Quest 3 WebXR Multimodal cockpit over USB adb reverse :8766 (scripts/teleop/quest3_webxr_adb.sh, quest3_webxr_bridge.py, quest3_hand.py, audio_feedback.py, camera_feeds.py) streaming simultaneous Left Touch Plus Controller + bare Right Hand at 90-91 Hz with vibration haptics and floating draggable/resizable calibrated wrist_cam + base_cam feeds.",
+        "Added Two-Tier Floor Scoop CollisionGuard (20 mm rigid wrist/D435, -5 mm compliant fingertips), reactive real arm velocity cap (0.50-1.50 rad/s live slider), quick Hand Reset, and native MCAP episode recorder (mcap_recorder.py) across Digital Twin and Robot-PC yam_safe_controller.",
+        "Added 3 Canonical Stick-Axis Parallel-Gripper Soft-3D Oracle Modes (+X Forward Shoe, +-Y Lateral Base, +Z Vertical Bottle — cycled on 1x Left [Y] tap, 1x Yaw + 0.35x Tilt, coplanar 5-tip floor plane, claw_open/claw_clamp presets); verified 6/6 tests in test_digital_twin.py."
+      ]
     },
     {
-      "id": "2026-12-10-dragonbot-v03-real2sim-round2",
       "date": "2026-12-10",
-      "title": "DragonBot V0.3 Round 2 Full Mobile Manipulation Real2Sim (Floor 83.3% PASS / 97.9% LIFT, Real Shelf L2 45.8% PASS & 0 Rack Hits)",
-      "doc": "docs/devlog/2026-12-10_dragonbot_v03_real2sim_round2.md",
-      "summary": "Wired holonomic TidyBot2 mobile base (allow_base=True, <=0.15 m/s, <=0.45 rad/s, unwrapped joint_th, hardened base/crane/head & base-shoe graders), color-agnostic 24/24 outsole-normal chirality perception, arm-masked chroma verify_test_lift (0/8 FP, 0/16 FN), DockBaseForGraspSkill polar-orbit docking, and Track B Open-Sky Layer-2 insertion + multi-pass fist push-in. Floor 48-ep jumped 45.8% -> 83.3% PASS (97.9% LIFT, >80% goal met!), Real 4-Tier Shelf L2 jumped 0.0% -> 45.8% PASS (8/8=100% seed-0, 87.5% LIFT) with rack hits 21 -> 0 (0.00 mm) and latches 4 -> 0. Interactive 5-min report at docs/real2sim_round2_report.html."
+      "title": "DragonBot V0.3 Round 2 Full Mobile Manipulation Real2Sim (Floor 83.3% PASS, Real Shelf L2 45.8% PASS & 0 Rack Hits)",
+      "file": "devlog/2026-12-10_dragonbot_v03_real2sim_round2.md",
+      "tags": [
+        "real2sim",
+        "mobile-base",
+        "agentic",
+        "shelf-pair",
+        "chirality",
+        "v03"
+      ],
+      "highlights": [
+        "Wired holonomic TidyBot2 mobile base (allow_base=True, <=0.15 m/s, <=0.45 rad/s, unwrapped continuous ctrl[2], backward-compatible allow_base=False default) and hardened ShelfPairGrader/EpisodeGrader to grade ALL base/crane/head geoms + base-to-shoe collisions.",
+        "Replaced brightness sole heuristic with color-agnostic 24/24 IRLS 3D-plane + 10-slice outsole-normal detector (12/12 chirality, 3.7 deg mean err), fixed verify_test_lift empty-fist FP (8/8->0/8) via arm-masked chroma + pixel-aligned head_cam dZ, and built DockBaseForGraspSkill polar-orbit docking + Track B Open-Sky Layer-2 insertion + multi-pass fist push-in.",
+        "Floor 48-ep jumped 45.8%->83.3% PASS (>80% goal MET!) & 66.7%->97.9% LIFT; Real 4-Tier Shelf L2 jumped 0.0%->45.8% PASS (8/8=100% seed-0) & 29.2%->87.5% LIFT; rack hits cut 21->0 (0.00 mm) and latches 4->0/72. Interactive 5-min report at docs/real2sim_round2_report.html."
+      ]
     },
     {
-      "id": "2026-12-10-dragonbot-v03-autoresearch-rounds3-to-7",
       "date": "2026-12-10",
-      "title": "Real-World Auto-Research (Rounds 3-7): Honest Verification, Deep 4-State Grasp, 60 s Cycle & Bare-PLA Limit",
-      "doc": "docs/devlog/2026-12-10_dragonbot_v03_autoresearch_rounds3_to_7.md",
-      "summary": "13 physical 4-cam recorded V0.3 trials (ar_r3_t1..ar_r7_t1) with live flash VLM and adversarial robotics_critic audits: 0/13 false passes, 0/13 collisions, 0/8 consecutive latches, max_temp <= 35 C. Delivered honest G4/G5 mid-hold drop verification, fixed front yaw chirality & pure-vertical micro-lift, >1950 mA global advance-freeze, 6 mm G2 centering, per-strategy retry diversity (genuine +54.2 mm olive sneaker lift on thumb_in_cav_left), 2x cycle-time speedup (110->60-65 s, 0 VLM pauses), 4-state-safe deep poses (26 deg/52 mm & 24 deg/54 mm, -20 mm deeper thumb), damped admittance + loaded_digits>=3 gate, open-heel EVA arch detector, two-sided G2 hover guard, wide-open anti-lace-snag release, and thA=0.72 rescan hold (4186->565 mA). Cleanly isolated bare-PLA friction (mu~0.25-0.35) as the physical bottleneck on smooth EVA slippers."
+      "title": "Real-World Auto-Research (Rounds 3-7): Honest G4/G5, Deep 4-State Grasp, 65 s Cycle & Bare-PLA Limit",
+      "file": "devlog/2026-12-10_dragonbot_v03_autoresearch_rounds3_to_7.md",
+      "tags": [
+        "real-world",
+        "auto-research",
+        "agentic",
+        "v03",
+        "safety"
+      ],
+      "highlights": [
+        "Ran 13 physical 4-cam recorded V0.3 trials (ar_r3_t1..ar_r7_t1, Logitech C930e side cam, Base OFF, live flash VLM + adversarial robotics_critic audits): 0/13 false passes, 0/13 collisions, 0/8 consecutive latches, max motor temp <= 35 C.",
+        "Shipped deterministic G4 corroboration + 1.2 s shadow-immune G5 mid-hold drop check, >1950 mA Global Advance-Freeze, 6 mm G2 centering, strategy-diversity retry (+54.2 mm real olive sneaker lift), 2x cycle speedup (110->60-65 s, 0 wasted VLM pauses), 4-state-safe deep poses (26 deg/52 mm, -20 mm thumb), two-sided G2 hover guard, and thA=0.72 rescan hold (4186->565 mA).",
+        "Isolated bare-PLA friction (mu~0.25-0.35 < tan(theta)) as the physical bottleneck on smooth beveled EVA slippers -> silicone fingertip pads + Robot-PC /right/torque_limit next."
+      ]
     },
     {
-      "id": "2026-12-10-dragonbot-v03-agentic-round2-full-shoe-pickup",
       "date": "2026-12-10",
-      "title": "Agentic Round 2 (V0.3): First Full Physical Autonomous Shoe Pick-Up, 3.5 s Hold & Place-Back (PASS)",
-      "doc": "docs/devlog/2026-12-10_dragonbot_v03_agentic_round2_full_shoe_pickup.md",
-      "summary": "Synced & rebuilt Robot PC ROS2 packages and fixed 5 grasp/lift state-machine bugs (net-contact brisk close + 1850 mA real_2300 admittance, dz_rem<=7 mm seated descent gate, velocity-scaled TestLiftCheckSkill, 45 s Gate-4 retry + clean SAFE_PARK failure, calibrated 222 deg empty_fingers + not_empty_air guard). Trial 03 (round2_shoe_03, 86.5 s, Base OFF, bare PLA fingertips, live flash VLM) achieved FIRST FULL PHYSICAL PICK-UP of the ~300 g olive ASICS sneaker to fk_z=41.9 cm (~30 cm clear off floor), held rock-steady for 3.52 s (1606 mA), and gently placed it back upright with 0 collisions, 0 latches, and cool 29-32 C motors."
+      "title": "Agentic Round 2 (V0.3): First Full Physical Autonomous Shoe Pick-Up, 3.52 s Hold & Place-Back (PASS)",
+      "file": "devlog/2026-12-10_dragonbot_v03_agentic_round2_full_shoe_pickup.md",
+      "tags": [
+        "real-world",
+        "milestone",
+        "agentic",
+        "shoe-pickup",
+        "v03"
+      ],
+      "highlights": [
+        "Synced & rebuilt Robot PC ROS2 packages (robot_arms, aero_hand_open, dragonbot_teleop) and fixed 5 grasp/lift bugs (net-contact brisk close + 1850 mA real_2300 admittance, dz_rem<=7 mm seated descent, velocity-scaled TestLiftCheckSkill, 45 s Gate-4 retry + clean SAFE_PARK failure, calibrated 222 deg empty_fingers + not_empty_air guard).",
+        "Trial 03 (round2_shoe_03, 86.5 s, Base OFF, bare PLA fingertips, live flash VLM 0.99/0.96) achieved FIRST FULL PHYSICAL PICK-UP of ~300 g olive ASICS sneaker to fk_z=41.9 cm (~30 cm clear off floor), held steady for 3.52 s (1606 mA), and placed back upright with 0 collisions, 0 latches, and 29-32 C motors."
+      ]
     },
     {
-      "id": "2026-12-10-dragonbot-v03-first-physical-shoe-grasp",
       "date": "2026-12-10",
-      "title": "Agentic Round 1 (V0.3): Real-World Closed-Loop Shoe Grasp (10 Base-OFF Trials, DONE)",
-      "doc": "docs/devlog/2026-12-10_dragonbot_v03_first_physical_shoe_grasp.md",
-      "summary": "Completed Agentic Round 1 (10 live Base-OFF trials on physical DragonBot V0.3 with live flash VLM subagent, 0 collisions; supersedes V0.2 Open-Loop Round 1). Fixed 5 real-hardware gaps (RealDragonbotEnv clock/cam pacing/inrush filter, Robot-PC 8 mm floor guard + YAM J2 i_trim 5.6x gain, and +30 deg full-hand wrap scoring). Trial 5 lifted forefoot 6-8 cm; Trial 9 achieved 1.7 mm align & live Gate-4 retry; Trial 10 achieved 0.5 deg tracking, deep collar entry, full 5-finger exterior contact (empty_fingers=0), and 0 latches (28-31 C). Ready for Agentic Round 2 with silicone fingertip pads."
+      "title": "Agentic Round 1 (V0.3): Real-World Closed-Loop Shoe Grasp Bring-Up (10 Base-OFF Trials)",
+      "file": "devlog/2026-12-10_dragonbot_v03_first_physical_shoe_grasp.md",
+      "tags": [
+        "real-world",
+        "agentic",
+        "bringup",
+        "yam-arm",
+        "v03"
+      ],
+      "highlights": [
+        "Completed 10 live Base-OFF physical trials on DragonBot V0.3 with live flash VLM subagent (0 collisions; supersedes V0.2 Open-Loop Round 1).",
+        "Fixed 5 real-hardware gaps: RealDragonbotEnv relative monotonic clock + V0.3 empty curves + parallel cam pacing + 3-sample inrush median filter + honest allow_torque_limit=False; Robot-PC yam_safe_controller V0.3 XML + 8 mm floor guard + bounded i_trim (5.6x tighter tracking: 0.041->0.0073 rad / 3.9 mm); +30 deg full 5-finger wrap scoring.",
+        "Trial 10 achieved 0.5 deg tracking, descended_clean, deep collar entry, full 5-finger exterior contact (empty_fingers=0), and 0 latches (28-31 C)."
+      ]
     },
     {
-      "id": "2026-12-10-aero-hand-zero-marker-calibration",
+      "date": "2026-12-10",
+      "title": "DragonBot V0.3 Real2Sim Benchmark (Round 1 Base OFF: sand/olive shoes & 17 cm 4-Tier Rack)",
+      "file": "devlog/2026-12-10_dragonbot_v03_real2sim_benchmark.md",
+      "tags": [
+        "real2sim",
+        "benchmark",
+        "shelf-pair",
+        "agentic",
+        "v03"
+      ],
+      "highlights": [
+        "Vendored photo-reconstructed real shoes (real_sand_shoe 310 g / 82 hulls, real_olive_shoe 300 g / 61 hulls) and real 4-tier 17.0 cm bay rack (shoe_shelf_mujoco) with physical robot-to-rack collision grading and parallel runner scripts/manipulation/run_real2sim_benchmark.py.",
+        "Added eye-in-hand G1_SHELF_PEEK (1.5 mm Z err, un-rotated 178.5 deg wrist_cam), delta hover-baseline bump watch, PCA cavity axis, 12.8 cm sneaker cutoff, and proportional mid-bay shelf cursor: Floor 39.6%->45.8% PASS / 54.2%->66.7% LIFT (0 col / 0 latch); Real Shelf floor pick 4.2%->91.7% (100% silicone_2300).",
+        "Characterized the physical 17.0 cm Layer-2 bay vertical stack limit (9.0 cm shoe + 10.5 cm thumb-in-cav hand > 17.0 cm) and proved exterior heel pinch flat landing, motivating Round 2 Mobile + Track B Open-Sky."
+      ]
+    },
+    {
       "date": "2026-12-10",
       "title": "Zero-Marker Multi-View Aero Hand Tendon/Spring & Hysteresis Calibration",
-      "file": "docs/devlog/2026-12-10_aero_hand_zero_marker_calibration.md",
+      "file": "devlog/2026-12-10_aero_hand_zero_marker_calibration.md",
       "tags": [
         "aero-hand",
         "calibration",
@@ -715,13 +810,15 @@
         "tendon",
         "v03"
       ],
-      "summary": "Built scripts/calibration/calibrate_aero_hand.py (Option A render-and-compare) and captured 71 multi-view frames across 4 poses (incl. open-air side-profile thumb pose_4_thumb_profile). Cut 4-finger RMS 21-24 deg -> 2.25-3.30 deg and thumb_flex 20.6 deg -> 6.8 deg (pixel-locked 45/65/85%), switched right_hand_wrist.xml to unilateral pull-only tendons [-115, 0], re-probed _MJ_EMPTY_FORCE_KNOTS in hand_physics.py, and added 3.5-6.8x directional opening hysteresis to EmptyCurrentModel."
+      "highlights": [
+        "Built scripts/calibration/calibrate_aero_hand.py (Option A render-and-compare) and captured 71 synchronized multi-view RGB-D + 7-actuator frames across 4 poses (incl. open-air side-profile thumb pose_4_thumb_profile, zero tape/markers).",
+        "Cut 4-finger curl RMS 21-24 deg -> 2.25-3.30 deg and thumb_flex 20.6 deg -> 6.8 deg (pixel-locked 45/65/85%), switched right_hand_wrist.xml to unilateral pull-only tendons [-115, 0], re-probed _MJ_EMPTY_FORCE_KNOTS in hand_physics.py, and added 3.5-6.8x directional hysteresis to EmptyCurrentModel."
+      ]
     },
     {
-      "id": "2026-12-09-v03-agentic-gemini-subagent-gate4",
       "date": "2026-12-09",
       "title": "V0.3 Closed-Loop Agentic Pipeline: Subagent Gemini Grounding, Gate-4 Empty-Fist Fix & Static-Neck Shelf Parity",
-      "file": "docs/devlog/2026-12-09_v03_agentic_gemini_subagent_and_gate4_fix.md",
+      "file": "devlog/2026-12-09_v03_agentic_gemini_subagent_and_gate4_fix.md",
       "tags": [
         "v03",
         "agentic",
@@ -730,7 +827,10 @@
         "shelf-pair",
         "sim2real"
       ],
-      "summary": "Wired GeminiExecutorGrounder with zero-API-key Antigravity subagent (--vlm subagent) & SDK (--vlm antigravity) transports, verified 6/6 blind flash subagent vision tests (0.99 empty-fist catch, 3.6-10.6 px raw 2D pointing without SAM) + live closed-loop bridge run, and fixed Gate-4 empty-fist false positive so static 53.4 deg fixed_down shelf arrangement jumped to 6/7 (85.7%) LIFT & 4/7 (57.1%) PASS (tying active pan-tilt, 0 collisions)."
+      "highlights": [
+        "Wired GeminiExecutorGrounder with zero-API-key Antigravity subagent (--vlm subagent) & SDK (--vlm antigravity) transports and verified 6/6 blind flash subagent vision tests (0.99 empty-fist catch, 3.6-10.6 px raw 2D pointing without SAM).",
+        "Fixed Gate-4 empty-fist false positive (widened self-hand filter to 88 mm + base_cam flat guard) so static 53.43 deg fixed_down shelf arrangement jumped to 6/7 (85.7%) LIFT & 4/7 (57.1%) PASS (tying active pan-tilt, 0 collisions)."
+      ]
     },
     {
       "date": "2026-12-09",
@@ -957,24 +1057,6 @@
         "Added active/inactive opacity + color highlights and click flash to Studio controller panel.",
         "Built one-click start/preflight/drop-proof stop scripts and verified knowledge base."
       ]
-    },
-    {
-      "date": "2026-12-10",
-      "title": "DragonBot V0.3 Real2Sim Benchmark (Real Shoes + 4-Tier Rack) & Agentic Gap Analysis",
-      "file": "2026-12-10_dragonbot_v03_real2sim_benchmark.md",
-      "tags": [
-        "v03",
-        "real2sim",
-        "agentic",
-        "benchmark",
-        "shelf"
-      ],
-      "highlights": [
-        "Vendored photo-reconstructed sand_shoes (310g, 82 hulls), shoe_assets (300g, 61 hulls), and real 4-tier shoe_shelf_mujoco (17.0 cm Layer-2 bay) with physical MuJoCo rack-collision grading & reusable parallel runner.",
-        "Fixed 5 real2sim gaps: G1_SHELF_PEEK eye-in-hand bay scan (1.5 mm Z err), DescendContactWatchSkill 1167 mA hover baseline, PCA cavity axis u_into, 12.8 cm sneaker height cutoff, and proportional mid-bay PlaceOnShelfSkill cursor.",
-        "Floor 48-ep: 39.6%->45.8% PASS & 54.2%->66.7% LIFT (0 col / 0 latch; bare_1500 +16.6 pp, upside_down 75% PASS); Real Shelf L2 24-ep: floor pick 4.2%->91.7% (100% silicone_2300), shelf lift 4.2%->29.2%.",
-        "Proved exact 17.0 cm bay geometric limit for thumb-in-cavity (9.0+10.5=19.5 cm > 17 cm) vs exterior heel pinch ext_heel_55 (flat L2 landing finZ=35.9 cm, tilt=1.5 deg); verified live --vlm subagent (flash) on both shelf & floor."
-      ]
     }
   ],
   "lessons": [
@@ -982,22 +1064,22 @@
       "date": "2026-12-10",
       "subsystem": "Quest 3 Headless Multimodal WebXR & V0.3 Teleop IK",
       "symptom": "Quest 3 slept off-head; Left Controller dropped bare Right Hand tracking; stale v1 browser tab blocked inputSources; Euler RPY clipping + bare-hand 1.8 Hz controller filter + 0.35x scale made arm laggy; Twin MCP stuck at 75-90 deg on reopen",
-      "root_cause": "Horizon OS requires prox_close + guardian_pause; Meta Quest Browser only exposes simultaneous hands+controllers via tracked-sources + xrSession.trackedSources; backgrounded WebXR tabs mute inputSources; Euler conversion gimbal-clips; right_hand_wrist.xml mcp_spring=6.9 vs frictionloss=0.02 stalls passive reopen",
-      "fix": "Automate prox_close + guardian_pause=1 + am force-stop com.oculus.browser + adb reverse :8766; request tracked-sources & poll inputSources+trackedSources (90-91 Hz simultaneous); pure SO(3) 90 Hz SVD IK + 6 Hz IMU controller filter + 1.5x agile SIM scale (0.40 rad/s real cap preserved); Twin-only MCP spring polish (open_mcp=0.016 rad)"
+      "fix": "Automate prox_close + guardian_pause=1 + am force-stop com.oculus.browser + adb reverse :8766; request tracked-sources & poll inputSources+trackedSources (90-91 Hz simultaneous); pure SO(3) 90 Hz SVD IK + 6 Hz IMU controller filter + 1.5x agile SIM scale (0.40 rad/s real cap preserved); Twin-only MCP spring polish (open_mcp=0.016 rad)",
+      "cause": "Horizon OS requires prox_close + guardian_pause; Meta Quest Browser only exposes simultaneous hands+controllers via tracked-sources + xrSession.trackedSources; backgrounded WebXR tabs mute inputSources; Euler conversion gimbal-clips; right_hand_wrist.xml mcp_spring=6.9 vs frictionloss=0.02 stalls passive reopen"
     },
     {
       "date": "2026-12-10",
       "subsystem": "V0.3 Round 2 Mobile Base & Chirality",
       "symptom": "Wrapping continuous joint_th ctrl[2] across +-pi whip-spun base; dark rubber soles broke brightness classifier (37.5%); empty-fist currents bypassed verify_test_lift; pitch=24-26/z=52mm tripped floor guard during G3_CLOSE",
-      "root_cause": "Continuous MuJoCo hinge act_th reverses on wrapped steps; brightness heuristics fail on dark outsoles; max_net_ma<110 bypass ignored empty-fist palm stall; full curl dips lower than mid35",
-      "fix": "Integrate unwrapped base_pose_cmd[2] + harden base/crane/head & base-shoe graders; IRLS 3D-plane + 10-slice outsole normal (24/24 state, 12/12 chirality) + polar-orbit docking; arm-masked chroma verify_test_lift (0/8 FP, 0/16 FN); keep h_loc<0.105 pitch>=36deg/z>=60mm -> Floor 83.3% PASS (97.9% LIFT)"
+      "fix": "Integrate unwrapped base_pose_cmd[2] + harden base/crane/head & base-shoe graders; IRLS 3D-plane + 10-slice outsole normal (24/24 state, 12/12 chirality) + polar-orbit docking; arm-masked chroma verify_test_lift (0/8 FP, 0/16 FN); keep h_loc<0.105 pitch>=36deg/z>=60mm -> Floor 83.3% PASS (97.9% LIFT)",
+      "cause": "Continuous MuJoCo hinge act_th reverses on wrapped steps; brightness heuristics fail on dark outsoles; max_net_ma<110 bypass ignored empty-fist palm stall; full curl dips lower than mid35"
     },
     {
       "date": "2026-12-10",
       "subsystem": "Track B Open-Sky Layer-2 17 cm Bay",
       "symptom": "Track A ext_heel slipped 0/4 on bare_1500 & pitched into Tier 3; single-view wrist_cam lip peek had -17..-93 deg yaw bias; silicone thumb hooked real_sand_shoe on open-sky exit",
-      "root_cause": "Cantilever heel pinch lacks bare-PLA margin; low single-side wrist_cam sees only rear heel+sidewall; high-friction silicone thumb sticks inside collar on pure vertical lift",
-      "fix": "Side-dock at +18 deg under open sky (0/24 rack hits, 0/24 latches), EXTRACT_SEAT open-hand press-down + curled thumb [0.72,0.26], wrist+head multi-view min-area-rect lip localizer (2.3-3.0 deg err), and multi-pass open-air lateral heel sweep + fist push -> Shelf L2 0% -> 45.8% PASS (8/8=100% s0)"
+      "fix": "Side-dock at +18 deg under open sky (0/24 rack hits, 0/24 latches), EXTRACT_SEAT open-hand press-down + curled thumb [0.72,0.26], wrist+head multi-view min-area-rect lip localizer (2.3-3.0 deg err), and multi-pass open-air lateral heel sweep + fist push -> Shelf L2 0% -> 45.8% PASS (8/8=100% s0)",
+      "cause": "Cantilever heel pinch lacks bare-PLA margin; low single-side wrist_cam sees only rear heel+sidewall; high-friction silicone thumb sticks inside collar on pure vertical lift"
     },
     {
       "date": "2026-12-10",
@@ -1017,15 +1099,15 @@
       "date": "2026-12-10",
       "subsystem": "V0.3 Agentic Round 2 Full Pick-Up",
       "symptom": "Closing throttled 6x at 920 mA empty springs, DescendContactWatch exited 13.1 mm early, TestLiftCheck timed out at 2.4 s before lifting, failed Gate-4 fell through into empty-fist G5 air clenching, and 196 deg empty-finger threshold triggered 16-31 s VLM pauses on tight soft-collar squeezes",
-      "root_cause": "Raw 920 mA threshold ignored net contact current; q_err<0.024 allowed 13-18 mm height error at 0.75 m reach; fixed 2.4 s timeout < 3.2 s lift at 0.16 rad/s; missing SAFE_PARK branch on Gate-4 fail & unclamped mid-air slip-keeper; V0.3 calibrated empty curl is 229-245 deg (not 196 deg)",
-      "fix": "Gate brisk closing on net_ma<220 mA + real_2300 1850/1980/2100 mA admittance + not_empty_air (<220 deg) slip-keeper; require q_err<0.016 & dz_rem<=7 mm for 2 ticks before closing; scale TestLiftCheck timeout with max_yam_vel + >=3.5 cm FK Z gain; route exhausted Gate-4 fail to SAFE_PARK (retry_t_lim=45 s); calibrate empty_fingers>222 deg + zero-pause strong-tactile pass -> Trial 03 FULL PHYSICAL PICK-UP (fk_z=41.9 cm, 3.52 s hold, gentle place-back, 0 col, 0 latches)"
+      "fix": "Gate brisk closing on net_ma<220 mA + real_2300 1850/1980/2100 mA admittance + not_empty_air (<220 deg) slip-keeper; require q_err<0.016 & dz_rem<=7 mm for 2 ticks before closing; scale TestLiftCheck timeout with max_yam_vel + >=3.5 cm FK Z gain; route exhausted Gate-4 fail to SAFE_PARK (retry_t_lim=45 s); calibrate empty_fingers>222 deg + zero-pause strong-tactile pass -> Trial 03 FULL PHYSICAL PICK-UP (fk_z=41.9 cm, 3.52 s hold, gentle place-back, 0 col, 0 latches)",
+      "cause": "Raw 920 mA threshold ignored net contact current; q_err<0.024 allowed 13-18 mm height error at 0.75 m reach; fixed 2.4 s timeout < 3.2 s lift at 0.16 rad/s; missing SAFE_PARK branch on Gate-4 fail & unclamped mid-air slip-keeper; V0.3 calibrated empty curl is 229-245 deg (not 196 deg)"
     },
     {
       "date": "2026-12-10",
       "subsystem": "V0.3 Physical Shoe Grasp",
       "symptom": "First live V0.3 trials stopped 20-28 mm high, skipped Gate-4 retry, snapped open on servo inrush spikes, and only engaged thumb+index at x>0.72 m",
-      "root_cause": "RealDragonbotEnv epoch clock & 4x HTTP fetch slowdown; Robot-PC 25 mm floor guard; YAM J2 -0.041 rad PD lag under 550 g hand+D435; 1-frame 3-4 A Feetech inrush pulses; IK fallback to 0 deg yaw at far X leaving middle/ring/pinky wide",
-      "fix": "Fixed real_env.py (pause-adjusted monotonic clock, parallel cam fetch + dt_eff, 3-sample median filter, allow_torque_limit=False), added V0.3 XML + 8 mm floor guard + bounded i_trim to yam_safe_controller.py (5.6x tracking gain), and prioritized +30 deg full 4-finger wrap; next ensure full 5-finger exterior contact + silicone pads"
+      "fix": "Fixed real_env.py (pause-adjusted monotonic clock, parallel cam fetch + dt_eff, 3-sample median filter, allow_torque_limit=False), added V0.3 XML + 8 mm floor guard + bounded i_trim to yam_safe_controller.py (5.6x tracking gain), and prioritized +30 deg full 4-finger wrap; next ensure full 5-finger exterior contact + silicone pads",
+      "cause": "RealDragonbotEnv epoch clock & 4x HTTP fetch slowdown; Robot-PC 25 mm floor guard; YAM J2 -0.041 rad PD lag under 550 g hand+D435; 1-frame 3-4 A Feetech inrush pulses; IK fallback to 0 deg yaw at far X leaving middle/ring/pinky wide"
     },
     {
       "date": "2026-12-03",
@@ -1192,8 +1274,8 @@
       "date": "2026-12-09",
       "subsystem": "Agentic Gate-4 Empty Fist & Subagent Vision",
       "symptom": "Empty closed fist (empty_fingers=4, 885 mA palm-stop current) passed Gate 4 on cad_loafer_low because forearm noise inflated head_cam z_shift_mm to 17.2 mm.",
-      "root_cause": "Self-hand filter radius (65 mm) leaked raised forearm depth points while Gate 4 required z_shift_mm < 12 mm even when base_cam showed 0 px lift and all 4 fingers were shut.",
-      "fix": "Widened self-hand filter to 88 mm and rejected empty_fingers >= 4 whenever base_cam is flat or not lifted_visual -> cad_loafer_low flipped FAIL->PASS and shelf lift jumped 57.1%->85.7%; wired zero-key --vlm subagent/antigravity transports."
+      "fix": "Widened self-hand filter to 88 mm and rejected empty_fingers >= 4 whenever base_cam is flat or not lifted_visual -> cad_loafer_low flipped FAIL->PASS and shelf lift jumped 57.1%->85.7%; wired zero-key --vlm subagent/antigravity transports.",
+      "cause": "Self-hand filter radius (65 mm) leaked raised forearm depth points while Gate 4 required z_shift_mm < 12 mm even when base_cam showed 0 px lift and all 4 fingers were shut."
     },
     {
       "date": "2026-12-10",
@@ -1215,59 +1297,103 @@
       "symptom": "Overhead V0.3 head_cam was 100% occluded from Layer 2 by Tier 3; single-step q_pre->q_abv bowed wrist +2.8 cm upward into tier_3_front_hem; thumb_in_cav_rear drooped 16-20 cm & thumb_in_cav_front stayed hooked on 72 deg thumb on backout.",
       "cause": "Real 4-tier rack has 17.0 cm clear bay; independent per-joint velocity clamping moves J2 faster than J1/J3; extracting an abducted 72 deg thumb (10.5 cm hand height) above a 9.0 cm collar needs 19.5 cm > 17.0 cm.",
       "fix": "Added eye-in-hand G1_SHELF_PEEK (un-rotated 178.5 deg V0.3 wrist_cam, 1.5 mm Z err), proportional _step_cursor + front_y mid-bay waypoints in PlaceOnShelfSkill, and physical rack collision grading in ShelfPairGrader; use ext_heel exterior pinch / push-in / Tier 4 / Mobile Base for >80% Layer-2."
+    },
+    {
+      "date": "2026-12-10",
+      "subsystem": "V0.3 Physical Shoe Grasp Bring-Up (RealDragonbotEnv & YAM i_trim)",
+      "symptom": "First live V0.3 trials timed out 20-28 mm above q_grasp, skipped Gate-4 retries, snapped fingers open mid-close, and tripped 2366 mA latch.",
+      "cause": "RealDragonbotEnv used Unix-epoch timestamps & 138 ms sequential HTTP fetches (4x arm slowdown); Robot-PC yam_safe_controller defaulted to V0.2 XML & 25 mm floor guard; DM4340 J2 had -0.041 rad gravity lag; 3-4 A single-frame inrush spikes tripped admittance.",
+      "fix": "Fixed relative pause-adjusted monotonic clock, V0.3 empty curves, parallel cam pacing, 3-sample median current filter; added V0.3 robot_xml, 8 mm floor margin & CollisionGuard-checked i_trim (5.6x tighter tracking to 3.9 mm) in yam_safe_controller.py."
+    },
+    {
+      "date": "2026-12-10",
+      "subsystem": "V0.3 Auto-Research R3-R5: Multi-Finger Latch Relays & Honest G4/G5",
+      "symptom": "Independent per-finger admittance baton-passed >2300 mA into a latch; 3159 mA startup pulse slowed G3_CLOSE 3x; single-step 0.914 rad G5 lift sheared shoe off; in-place wiggle false-passed G4.",
+      "cause": "Bridge stall guard watches max(abs(I_0..6)) globally; Feetech servos emit 30 ms startup pulses; raw obs.yam_q step under-drives PD vs stateful cursor; shadows fooled raw floor ROI masks.",
+      "fix": "Added Global Advance-Freeze (>1950 mA, 0/8 latches), debounced _ever_contact (>=3 ticks @ >=58 deg), proportional _q_lift_ref cursor, G5 empty-hand freeze, G4 geometric lift + slip_crawl + loaded_digits guards, and shadow-immune 1.2 s G5 mid-hold drop check (0/13 false passes)."
+    },
+    {
+      "date": "2026-12-10",
+      "subsystem": "V0.3 Auto-Research R5-R7: VLM Speedup, good_dim & Bare-PLA Limit",
+      "symptom": "5 redundant VLM calls ate 56.7 s; G2 hover merged fingertips (+50.7 mm shift); thA cycling spiked 4186 mA; bare PLA slipped off smooth beveled EVA foam despite dead-center 4-5 digit pinch.",
+      "cause": "perceive_scene called VLM even with locked prior_center_xy or 1 object; good_dim lacked upper bounds; thA=0.72->0.105->0.72 fought coupled tendons; bare PLA mu~0.25-0.35 < tan(theta) on smooth EVA.",
+      "fix": "Gate VLM on prior_center_xy is None & n_real_objs>1 (110->60-65 s), two-sided good_dim hover guard, keep thA=0.72 across rescans (4186->565 mA), 4-state-safe (26 deg, 52 mm) deep pose, wide-open anti-lace peel -> install silicone fingertip pads (mu>=0.85+) + /right/torque_limit next."
+    },
+    {
+      "date": "2026-12-10",
+      "subsystem": "V0.3 Round 2 Mobile Base, Chirality & Hardened Graders",
+      "symptom": "Wrapping MuJoCo continuous joint_th across +-pi caused a 2pi whip-spin; ShelfPairGrader skipped base/head/crane geoms; dark outsoles broke brightness classification (37.5%); empty-fist currents bypassed verify_test_lift.",
+      "cause": "Continuous hinge act_th treats wrapped +-pi step as full reverse rotation; legacy geom filter masked chassis hits; dark rubber soles fail brightness heuristics; max_net_ma<110 bypassed visual fail.",
+      "fix": "Integrate base_pose_cmd[2] continuously (wrap feedback error only); grade ALL base/crane/head + base-shoe contacts; color-agnostic IRLS 3D-plane + 10-slice outsole normal (24/24 state, 12/12 chirality) + polar-orbit docking -> Floor 45.8%->83.3% PASS / 97.9% LIFT; arm-masked chroma + pixel-aligned head_cam dZ (0/8 FP, 0/16 FN)."
+    },
+    {
+      "date": "2026-12-10",
+      "subsystem": "Track B Open-Sky Layer-2 17.0 cm Bay Insertion",
+      "symptom": "Track A ext_heel slipped 0/4 on bare_1500 & pitched 105-135 deg on silicone; single-view wrist_cam lip peek had -17..-93 deg yaw bias; silicone thumb hooked collar on vertical exit.",
+      "cause": "Cantilever heel pinch lacks bare-PLA margin; low single-side wrist_cam sees only rear heel+sidewall; high-friction silicone thumb sticks inside collar on vertical pull.",
+      "fix": "Side-dock at +18 deg under open sky (0/24 rack hits, 0.00 mm pen, 0/24 latches), add EXTRACT_SEAT open-hand press + curled thumb release, retract arm before ROLL_TO_PUSH, fuse wrist_cam+head_cam min-area-rect lip localizer (2.3-3.0 deg err), multi-pass heel sweep + fist push -> Real Shelf L2 0%->45.8% PASS (8/8=100% s0)."
+    },
+    {
+      "date": "2026-12-10",
+      "subsystem": "Quest 3 Floor Scoop & 3-Axis Parallel-Gripper Soft-3D",
+      "symptom": "Uniform 5-25 mm floor guard blocked compliant fingertips from scooping low floor shoes (z=4-9 cm), while free 6-DOF rotation made solo operators fight wrist roll/pitch.",
+      "cause": "Rigid D435/wrist links need >=20 mm floor clearance whereas compliant tendon fingertips can brush 0..-5 mm; solo floor/tabletop picks work best with parallel-jaw axis constraints.",
+      "fix": "Added Two-Tier Floor Scoop guard (20 mm rigid wrist/D435, -5 mm compliant fingertips) across collision_guard.py + yam_safe_controller.py, reactive 0.50-1.50 rad/s real cap, quick Hand Reset, native mcap_recorder.py, and 3-Axis Parallel-Gripper Soft-3D (+X/+Y/+Z cycled via [Y] tap)."
     }
   ],
   "daily_reviews": [
     {
       "date": "2026-12-10",
-      "headline": "FIRST FULL PHYSICAL V0.3 AUTONOMOUS SHOE PICK-UP (Agentic Round 2 PASS), Aero Hand Calib & Real2Sim",
-      "read_time": "~1 min",
+      "headline": "V0.3 Physical Pick-Up (R2 PASS), Auto-Research R3-R7, Mobile Real2Sim (83.3% / 0 Rack Hits) & Quest 3 Multimodal Teleop",
+      "read_time": "~4 min",
       "version": "V0.3",
       "highlights": [
-        "Headless (Neck-Mounted) Quest 3 Multimodal V0.3 Teleop Cockpit (SIM Verified @ 90-91 Hz): USB WebXR tracked-sources + hand-tracking simultaneous bridge, physical Left Touch Plus Controller (3D glowing model + vibration haptics + pure SO(3) 360-deg IK + [Y] Ready reset + [X] safe STANDBY<->LIVE Right Hand gate), bare Right Hand calibrated V0.3 Aero Hand retargeting, floating draggable/resizable calibrated wrist_cam & base_cam feeds, and staged real-world handoff guide (docs/prompts/quest3_real_world_teleop_handoff.md).",
-        "Real2Sim Round 2 Full Mobile Manipulation (allow_base=True, <=0.15 m/s, <=0.45 rad/s): Floor 48-ep jumped 45.8% -> 83.3% PASS / 97.9% LIFT (>80% goal met!), Real 4-Tier Shelf L2 jumped 0.0% -> 45.8% PASS (8/8=100% seed-0, 87.5% LIFT) with rack hits 21 -> 0 (0.00 mm) and latches 4 -> 0; interactive report at docs/real2sim_round2_report.html.",
-        "Agentic Round 2 PASS (round2_shoe_03, 86.5 s, Base OFF, bare PLA fingertips, live flash VLM): synced & rebuilt Robot PC, fixed net-contact close throttle, dz_rem<=7 mm seated descent, velocity-scaled TestLiftCheck, Gate-4 SAFE_PARK, and calibrated 222 deg empty-finger threshold -> FIRST FULL PHYSICAL PICK-UP of ~300 g olive ASICS sneaker to fk_z=41.9 cm (~30 cm clear), 3.52 s hold (1606 mA), gentle upright place-back, 0 collisions, 0 latches (29-32 C).",
-        "Real-World Auto-Research Rounds 3-7 (13 recorded 4-cam V0.3 trials, ar_r3_t1..ar_r7_t1, live flash VLM + adversarial robotics_critic): 0/13 false passes, 0/13 collisions, 0/8 consecutive latches (max_temp<=35 C), 2x cycle speedup (110->60-65 s, 0 VLM pauses), 4-state-safe deep poses (-20 mm thumb), damped admittance + loaded_digits>=3, open-heel EVA arch detector, thA=0.72 rescan hold (4186->565 mA), and bare-PLA friction limit isolated on smooth EVA slippers -> silicone fingertip pads next.",
-        "Built zero-marker multi-view Render-and-Compare calibration pipeline (scripts/calibration/calibrate_aero_hand.py) and captured 71 synchronized RGB-D + 7-actuator frames across 4 poses (Base OFF, 34-36 C, 0 latches).",
-        "Solved 4-finger curl RMS from 21-24 deg down to 2.25-3.30 deg (real MCP hits 90 deg before PIP/DIP curls to ~38-50 deg) and solved thumb_flex from 20.6 deg down to 6.8 deg (pixel-locked 45/65/85%) via pure open-air side-profile pose_4_thumb_profile (J6=+0.75, zero tape!).",
-        "Applied calibrated per-finger springs & unilateral pull-only tendons (forcerange='-115 0', ctrlrange upper 0.116 m) to right_hand_wrist.xml, re-probed _MJ_EMPTY_FORCE_KNOTS in hand_physics.py, added 3.5-6.8x directional hysteresis to EmptyCurrentModel, and verified ALL sim2real contract tests PASS.",
-        "Built reusable V0.3 Real2Sim benchmark (sand_shoes, shoe_assets, 17 cm bay shoe_shelf_mujoco): Floor 48-ep 39.6%->45.8% PASS / 54.2%->66.7% LIFT (0 col / 0 latch), Real Shelf floor pick 4.2%->91.7% (100% silicone_2300), live --vlm subagent (flash) verified, and 17.0 cm bay geometric bottleneck characterized."
+        "FIRST FULL PHYSICAL V0.3 AUTONOMOUS SHOE PICK-UP (Agentic Round 2 PASS, round2_shoe_03, bare PLA, Base OFF, live flash VLM): synced & rebuilt Robot PC, fixed net-contact close throttle / seated descent / velocity-scaled TestLiftCheck / Gate-4 SAFE_PARK / 222 deg empty-finger threshold -> picked ~300 g olive ASICS sneaker to fk_z=41.9 cm (~30 cm clear), held 3.52 s (1606 mA), gentle upright place-back, 0 collisions, 0 latches (29-32 C).",
+        "Real-World Auto-Research Rounds 3-7 (13 recorded 4-cam physical trials, ar_r3_t1..ar_r7_t1, adversarial robotics_critic): 0/13 false passes, 0/13 collisions, 0/8 consecutive latches (<=35 C), 2x cycle speedup (110->60-65 s, 0 wasted VLM pauses), 4-state-safe deep poses (-20 mm thumb), thA=0.72 rescan hold (4186->565 mA), and cleanly isolated bare-PLA friction (mu~0.25-0.35) on smooth EVA slippers as the #1 P0 physical upgrade -> thin silicone fingertip pads next.",
+        "Real2Sim Round 2 Full Mobile Manipulation (allow_base=True, <=0.15 m/s, <=0.45 rad/s, hardened base/crane/head/rack graders, 24/24 IRLS outsole-normal chirality, Track B Open-Sky Layer-2 + fist push-in): Floor 48-ep jumped 45.8% -> 83.3% PASS (>80% MET!) / 97.9% LIFT; Real 4-Tier Shelf L2 jumped 0.0% -> 45.8% PASS (8/8=100% s0) / 87.5% LIFT; rack hits 21 -> 0 (0.00 mm), latches 4 -> 0/72 (report: docs/real2sim_round2_report.html).",
+        "Zero-Marker 5-Digit Aero Hand Tendon/Spring & Hysteresis Calibration (71 multi-view frames, zero tape): cut 4-finger RMS 21-24 -> 2.25-3.30 deg and thumb_flex 20.6 -> 6.8 deg (pixel-locked 45/65/85%), switched right_hand_wrist.xml to unilateral pull-only tendons [-115, 0], added 3.5-6.8x directional hysteresis to EmptyCurrentModel, and updated scene_v03.xml keyframes to calibrated q_head=[0,0].",
+        "Headless Quest 3 Multimodal Teleop & V0.3 Digital Twin Cockpit (90-91 Hz SIM + live Quest 3 verified): USB WebXR tracked-sources + hand-tracking bridge, 3-Axis Parallel-Gripper Soft-3D poses (+X Forward Shoe, +-Y Lateral, +Z Bottle cycled on [Y] tap), Two-Tier Floor Scoop guard (20 mm rigid wrist/D435, -5 mm compliant fingertips), reactive real arm cap (0.50-1.50 rad/s), floating calibrated camera feeds, and native MCAP recorder (mcap_recorder.py).",
+        "Dec 10 EOD Context Audit & Repo Hygiene: updated stale V0.3 'sim-first' / V0.2 Task 4C notes in AGENTS.md, KNOWLEDGE_BASE.md & entries.json, repaired dashboard schema bugs (devlog file/highlights, lesson cause, conversation grp/outcome), gitignored 59 MB of generated catchup/r2 media (docs/assets/catchup/, docs/assets/real2sim_r2/, 4.3 MB docs/v03_agentic_shoe_catchup.html), and standardized all 9 new Antigravity conversations into groups 01-06."
       ],
       "new_modules": [
-        "docs/real2sim_round2_report.html — 5-min interactive Real2Sim Round 2 report with synced R0-R3 side-by-side videos",
         "manipulation/agentic/base_skills.py — Holonomic polar-orbit DockBaseForGraspSkill & 2D SAT rack OBB safety",
-        "logs/agentic/autoresearch_ledger.jsonl — 14-entry R2-R7 physical auto-research ledger + 4-cam critic bundles",
-        "scripts/calibration/calibrate_aero_hand.py — Zero-marker multi-view Aero Hand dry-run, safe capture & Option A render-and-compare sysid",
-        "config/aero_hand_calib.json — Verified 5-digit tendon stroke, per-finger spring stiffnesses & closing-vs-opening hysteresis ratios",
-        "simulation/assets/aero_hand/right_hand_wrist.xml + hand_physics.py + manipulation/api.py — Calibrated unilateral tendon/spring physics & directional EmptyCurrentModel",
-        "simulation/dragonbot_grasp_bench/real2sim_assets.py",
-        "scripts/manipulation/run_real2sim_benchmark.py"
+        "simulation/dragonbot_digital_twin/{quest3_webxr_bridge,quest3_hand,camera_feeds,audio_feedback,mcap_recorder}.py — Headless 90 Hz Multimodal Quest 3 Teleop, 3-Axis Claw Soft-3D & Native MCAP",
+        "scripts/teleop/{quest3_webxr_adb.sh,quest3_headless_adb.sh} — Automated USB adb reverse + prox_close + guardian_pause",
+        "scripts/calibration/calibrate_aero_hand.py & config/aero_hand_calib.json — Zero-marker 5-digit unilateral tendon/spring & hysteresis sysid",
+        "simulation/dragonbot_grasp_bench/real2sim_assets.py & scripts/manipulation/run_real2sim_benchmark.py — Reusable real-shoe + 4-tier rack Real2Sim suite",
+        "simulation/dragonbot_v03_studio/{messages,sim_plugin,viewer_plugin}.py — Calibrated V0.3 showcase & camera frustum Studio animation mode",
+        "docs/real2sim_round2_report.html & docs/prompts/round2_mobile_real2sim_prompt.md — 5-min interactive Round 2 Mobile Real2Sim report"
       ],
       "metrics": [
         {
           "label": "Physical Pick-Up",
           "value": "PASS (41.9 cm)",
-          "sub": "3.52 s hold, bare PLA"
+          "sub": "3.52 s hold · bare PLA · 0 col"
         },
         {
-          "label": "Safety & Thermal",
-          "value": "0 col / 0 latch",
-          "sub": "29-32 C, 1606 mA hold"
+          "label": "Mobile Floor R2",
+          "value": "83.3% PASS",
+          "sub": "97.9% LIFT (48 eps · >80% MET)"
         },
         {
-          "label": "4-Finger RMS",
-          "value": "2.25-3.30°",
-          "sub": "Down from 21-24° (8-10x)"
+          "label": "Real Shelf L2 R2",
+          "value": "45.8% PASS",
+          "sub": "8/8=100% s0 · 0 rack hits"
         },
         {
-          "label": "VLM Grounding",
-          "value": "0.99 / 0.96",
-          "sub": "Live flash G1 & G4"
-        },
-        {
-          "label": "Auto-Research R3-R7",
+          "label": "Auto-Research R3-7",
           "value": "0% False / 65 s",
-          "sub": "13 trials, 0 col, 0/8 latch"
+          "sub": "13 trials · 0 col · 0/8 latch"
+        },
+        {
+          "label": "4-Finger Hand Calib",
+          "value": "2.25-3.30°",
+          "sub": "8-10x tighter · unilateral [-115,0]"
+        },
+        {
+          "label": "Quest 3 Multimodal",
+          "value": "90-91 Hz",
+          "sub": "3-Axis Soft-3D · Two-Tier Scoop"
         }
       ]
     },
@@ -1551,7 +1677,23 @@
     ],
     "v03_agentic": [
       {
-        "label": "Standard V0.3 (48 eps)",
+        "label": "Real2Sim Mobile Floor (48 eps, R0->R3)",
+        "dexLift": 66.7,
+        "agLift": 97.9,
+        "dexPass": 45.8,
+        "agPass": 83.3,
+        "note": "allow_base=True: +37.5 pp PASS (>80% MET!) · 0 latches · 24/24 outsole chirality"
+      },
+      {
+        "label": "Real 4-Tier Shelf L2 17cm Bay (24 eps, R0->R3)",
+        "dexLift": 29.2,
+        "agLift": 87.5,
+        "dexPass": 0.0,
+        "agPass": 45.8,
+        "note": "Track B Open-Sky: 8/8=100% s0 · rack hits 21->0 (0.00 mm) · 0 latches"
+      },
+      {
+        "label": "Standard V0.3 CAD (48 eps, Base OFF)",
         "dexLift": 85.4,
         "agLift": 85.4,
         "dexPass": 58.3,
@@ -1559,7 +1701,7 @@
         "note": "Agentic: 0 col vs 5 col · sil_2300 58.3% vs 50%"
       },
       {
-        "label": "Adversarial Overall (17 eps)",
+        "label": "Adversarial Overall (17 eps, Base OFF)",
         "dexLift": 47.1,
         "agLift": 88.2,
         "dexPass": 35.3,
@@ -1567,7 +1709,7 @@
         "note": "+41.2 pp LIFT · +17.6 pp PASS · 0 vs 7 col"
       },
       {
-        "label": "  A1: ±15-25mm Calib Bias",
+        "label": "  A1: +-15-25mm Calib Bias",
         "dexLift": 20.0,
         "agLift": 100.0,
         "dexPass": 20.0,
@@ -1599,20 +1741,12 @@
         "note": "3/4 target lifts vs 0/4 open-loop"
       },
       {
-        "label": "3-Layer Shelf Pair (fixed_down)",
+        "label": "Synthetic 3-Layer Shelf Pair (fixed_down)",
         "dexLift": null,
-        "agLift": 57.1,
-        "dexPass": null,
-        "agPass": 42.9,
-        "note": "3/7 PASS · mean yaw 15.4 deg · dy 1.72 cm"
-      },
-      {
-        "label": "3-Layer Shelf Pair (active PT)",
-        "dexLift": null,
-        "agLift": 57.1,
+        "agLift": 85.7,
         "dexPass": null,
         "agPass": 57.1,
-        "note": "4/7 PASS (4/4 lifted placed!) · mean yaw 9.2 deg"
+        "note": "6/7 LIFT · 4/7 PASS (ties active PT after Gate-4 empty-fist fix, 0 col)"
       }
     ]
   },
@@ -1621,188 +1755,150 @@
       "id": "blk_bare_pla_friction_ceiling",
       "prio": "P0",
       "title": "Bare-PLA Fingertip Friction Ceiling (mu ~ 0.25-0.35) on Smooth Beveled EVA & Leather Footwear",
-      "impact": "In R7_t1 (ar_r7_t1), dead-center open-heel arch placement + balanced 4-5 digit pinch (thF=847 mA, idx..pnk=152-391 mA) still slipped off a smooth cream EVA slide slipper on vertical lift because bare PLA violates mu > tan(theta) on beveled foam, limiting repeatable real-world pick rate across footwear types.",
+      "impact": "In Auto-Research R7 (ar_r7_t1), dead-center open-heel arch placement + balanced 4-5 digit pinch (thF=847 mA, idx..pnk=152-391 mA) still slipped off a smooth cream EVA slide slipper on vertical lift because bare PLA violates mu > tan(theta) on beveled foam.",
       "action": "Install thin high-friction silicone/rubber fingertip pads or sleeves (mu >= 0.85-1.10) on Aero Hand thumb + 4 fingertips, enable Robot-PC /right/torque_limit soft compliance, and re-run 360-deg multi-shoe sweep.",
       "cmd": "python3 scripts/manipulation/run_grasp_policy.py --env real --robot v03 --head-mode fixed_down --policy agentic --vlm subagent --record --local-side-cam \"Logitech Webcam C930e\" --max-vel 0.16"
     },
     {
-      "id": "b2",
-      "prio": "P0",
-      "title": "Task 4C: Real-Hardware Deployment of Dexterous Policy (V0.2, Base OFF)",
-      "impact": "75% bare_1500 & 50% 6-CAD-shoe policies are verified in close-to-real sim, but physical grasp success after the contact-rich admittance rewrite has not yet been measured on real bottles/shoes.",
-      "action": "Run offline dry-run first, then test --policy dexterous on unmodified bare_1500 before adding thin silicone pads + MAX_HAND_CURRENT_MA=2300.0.",
-      "cmd": "python scripts/manipulation/run_grasp_policy.py --env real --policy dexterous --max-vel 0.18"
-    },
-    {
-      "id": "b3",
-      "prio": "P2",
-      "title": "Optional V0.3 Active Pan-Tilt Servos (2x STS3215) & USB 3.x D455 Cable",
-      "impact": "Physical V0.3 DragonCrane v2.1 + split-clamp wrist D435 are built & calibrated with fixed 53.43 deg boom-tip head_cam; active pan-tilt tracking awaits mounting the 2x STS3215 servos.",
-      "action": "Deploy --robot v03 --head-mode fixed_down now (after Robot-PC git pull + colcon build), then add STS3215 servos later when active shelf tracking is needed.",
-      "cmd": "python scripts/manipulation/run_grasp_policy.py --env real --robot v03 --head-mode fixed_down --policy agentic --dry-run"
-    },
-    {
-      "id": "b4",
+      "id": "blk_robot_pc_teleop_sync",
       "prio": "P1",
-      "title": "Policy Edge Cases: Far-Edge Reach (x ~ 0.69 m), Flat Sandals & Shelf Lift Rate",
-      "impact": "6-CAD-shoe PASS drops on far-edge s4 spawns (60.4% interior vs 50.0% overall) and flat/slick shoes (sandal 40-45%, boot side 35%). Shelf pair places 4/4 once lifted, but floor lift is 4/7 (57.1%).",
-      "action": "Use calibrated mobile base (+0.88% lin) to center objects inside x in [0.55, 0.65] m sweet spot and tighten Gate-5 placement tolerances on A1/A4.",
-      "cmd": "python scripts/manipulation/run_agentic_benchmark.py --seeds 2 --workers 6 --out-dir logs/agentic"
+      "title": "Robot-PC Sync (0d857ec Two-Tier Floor Scoop & Reactive Arm Cap) + Quest 3 Stage 0->3 Real Handoff",
+      "impact": "Commit 0d857ec updated Robot-PC ros2/ (dragonbot_mac_bridge.py, yam_safe_controller.py) and scripts/hardware/01_yam_arm.sh with the Two-Tier Floor Scoop guard (-5 mm fingertips / 20 mm wrist), reactive real arm cap, and quick hand reset; Robot PC must pull & colcon build before real-world Quest 3 teleop & MCAP capture.",
+      "action": "Push local commit, then SSH to Robot PC for git pull + colcon build, and walk through docs/prompts/quest3_real_world_teleop_handoff.md (Stage 0 passive -> Stage 2 Hand-Only -> Stage 3 YAM+Hand).",
+      "cmd": "ssh dragonx@dragonx-MINI-S.local 'cd ~/tetheria/tidyverse-hand && git pull && source /opt/ros/humble/setup.bash && cd ros2 && colcon build --symlink-install --packages-select robot_arms dragonbot_teleop'"
+    },
+    {
+      "id": "blk_real_rack_17cm_bay",
+      "prio": "P1",
+      "title": "Real 4-Tier Shelf L2 Remaining 9/24 Mobile Eps (s1 Rear-Grasp Fallback & s2 Carry-Sag Lip Drops)",
+      "impact": "Round 2 Mobile + Track B Open-Sky lifted Real Shelf L2 from 0/24 -> 11/24 (45.8% PASS, 8/8=100% on seed-0, 0 rack hits), leaving 4 seed-1 rear-grasp fallback eps and 5 seed-2 carry-sag lip drops plus 1 Floor sand/on_side_left 3.5 mm guard graze.",
+      "action": "Constrain shelf_side base dock strictly to y <= 0 front/left hemisphere, feed live head_cam droop-height trim into OpenSkyShelfLipPlaceSkill z_plc/gy_lip, raise sand/on_side_left z_g +2 mm, and trim 1.2 s from upright unfold retreat (Floor 83.3% -> >92%).",
+      "cmd": "python3 scripts/manipulation/run_real2sim_benchmark.py --suite all --allow-base --workers 6 --tag r2_mobile_r4"
     },
     {
       "id": "b5",
       "prio": "P1",
       "title": "head_cam D455 USB-C Cable Is USB 2.0-Only (Caps Stream to 640x480)",
       "impact": "D455 enumerates at USB 2.1, preventing higher-res HD RGB-D streams helpful for distant small-object or shelf-partner detection.",
-      "action": "Swap the D455 cable for a rated USB 3.2 Gen 1/2 USB-C cable during DragonCrane v2.1 assembly (keep direct Robot-PC port).",
+      "action": "Swap the D455 cable for a rated USB 3.2 Gen 1/2 USB-C cable (keep direct Robot-PC port).",
       "cmd": "bash scripts/hardware/start_cameras_mac.sh --check"
     },
     {
-      "id": "b6",
+      "id": "b3",
       "prio": "P2",
-      "title": "Quest 3 Headless Streaming (ADB Prox Override) & Quarantined Vive BS #4",
-      "impact": "Quest 3 hand-tracking-streamer sleeps when headset is removed (IR prox sensor). Vive Base Station LHB-A3C1D160 has cracked IR glass (keep unplugged).",
-      "action": "Enable Quest 3 Dev Mode + Guardian OFF and verify ADB prox_close script when doing headless ego/teleop capture.",
-      "cmd": "adb shell am broadcast -a com.oculus.vrpowermanager.prox_close && adb shell svc power stayon true"
-    },
-    {
-      "id": "blk_real_rack_17cm_bay",
-      "prio": "P1",
-      "title": "Real 4-Tier Rack 17.0 cm Layer-2 Bay Vertical Stack (9.0 cm Shoe + 10.5 cm Thumb-in-Cav Hand)",
-      "impact": "Top-down thumb-in-cavity extraction needs 19.5 cm > 17.0 cm clear bay height and Base OFF restricts reach/yaw cone (+55..+112 deg), capping Base-OFF Layer-2 PASS at 0/24 despite 91.7% floor pick.",
-      "action": "Productize exterior narrow-heel pinch (ext_heel_55, 0 fingers inside collar, already landed flat at finZ=35.9 cm) with silicone pads + in-hand yaw comp, add slide-and-push primitive or open Tier-4 option, and enable Mobile Base repositioning.",
-      "cmd": "python scripts/manipulation/run_real2sim_benchmark.py --suite all --tag v03_check"
+      "title": "Optional V0.3 Active Pan-Tilt Servos (2x STS3215) & Quarantined Vive BS #4 (LHB-A3C1D160)",
+      "impact": "Physical V0.3 DragonCrane v2.1 runs calibrated fixed 53.43 deg head_cam (q_head=[0,0]); active pan-tilt tracking awaits mounting the 2x STS3215 servos. Cracked Vive BS #4 (LHB-A3C1D160) must remain unplugged.",
+      "action": "Continue deploying --robot v03 --head-mode fixed_down now; mount STS3215 servos and re-zero head_cam later when active shelf tracking is needed.",
+      "cmd": "python3 scripts/manipulation/run_grasp_policy.py --env real --robot v03 --head-mode fixed_down --policy agentic --dry-run"
     }
   ],
   "infra_audit": [
     {
       "file": "AGENTS.md",
       "status": "verified",
-      "note": "Canonical V0.2/V0.3 MJCF + BOM/Floor Assembly + manipulation/ stack + dragonbot_shoe_tidy deprecation + unfold transit + thumb caps + sync_dashboard.py rule."
+      "note": "Updated 2026-12-10: replaced stale 'sim-first V0.3' & Dec 7-8 Robot-PC note with active calibrated physical V0.3, Real2Sim Mobile (--allow-base default False), Quest 3 Teleop, canonical 0.105 thumb open, and 0d857ec Robot-PC sync reminder."
     },
     {
       "file": "CLAUDE.md",
       "status": "verified",
-      "note": "Top directive delegates to AGENTS.md, docs/KNOWLEDGE_BASE.md, and docs/LESSONS_LEARNED.md."
+      "note": "Top directive cleanly delegates to AGENTS.md, docs/KNOWLEDGE_BASE.md, and docs/LESSONS_LEARNED.md (0 stale values)."
     },
     {
       "file": "docs/KNOWLEDGE_BASE.md",
       "status": "verified",
-      "note": "Header, V0.3 BOM/assembly entry & Studio launcher synced through 2026-12-09."
+      "note": "Synced 2026-12-10: header, Round 2 Mobile Real2Sim (83.3% Floor / 45.8% Shelf L2 / 0 rack hits), Quest 3 Multimodal + Two-Tier Floor Scoop + 3-Axis Claw Soft-3D + Native MCAP, safety margins, and V0.3 physical CLI."
     },
     {
       "file": "docs/LESSONS_LEARNED.md",
       "status": "verified",
-      "note": "23 dated rows through 2026-12-08 (no new regressions on Dec 9)."
-    },
-    {
-      "file": "hardware/cad/dragon_crane_v2/README.md",
-      "status": "verified",
-      "note": "Fixed stale M4x25 / [-15,+58,+24] wrist-clamp line to match M5x10 + 2020 T-nut split clamp, BOM.md & floor_assembly_blueprint.png."
+      "note": "46 dated rows through 2026-12-10 (added Quest 3 Two-Tier Floor Scoop & 3-Axis Parallel-Gripper Soft-3D row; synced 1:1 with entries.json)."
     },
     {
       "file": "docs/devlog/entries.json & docs/dashboard.html",
       "status": "verified",
-      "note": "Synced through 2026-12-09 via scripts/utils/sync_dashboard.py (0 date drift, fixed stale Task 4C commit note)."
+      "note": "Synced 2026-12-10 via sync_dashboard.py (0 date drift): fixed devlog doc/file/highlights schema, lesson root_cause->cause, conversation grp/outcome/duplicates, removed stale V0.2 Task 4C & Quest 3 ADB blockers, refreshed benchmarks & roadmap."
     },
     {
       "file": ".gitignore & Repo Bloat",
       "status": "verified",
-      "note": "Ignores logs/ (277 MB), MUJOCO_LOG.TXT, and CAD/rollout videos. 0 new files > 2 MB (only legacy Mar-2026 README demo static/assets/shoes_arrangement_garage.mp4 at 15.6 MB)."
+      "note": "Added docs/assets/catchup/ (16 MB), docs/assets/real2sim_r2/ (39 MB) & docs/v03_agentic_shoe_catchup.html (4.3 MB) to .gitignore (still playable locally via file://). 0 new/staged files > 2 MB (only pre-existing static/assets/shoes_arrangement_garage.mp4 16.4 MB & docs/v03_agentic_pipeline_explorer.html 2.18 MB)."
     },
     {
       "file": "Robot PC (dragonx-MINI-S)",
-      "status": "verified",
-      "note": "Synced to origin/main & colcon built (robot_arms, aero_hand_open, dragonbot_teleop); verified live in Agentic Round 2 PASS (29-32 C, 0 latches)."
+      "status": "warn",
+      "note": "Synced through Agentic R2, but 0d857ec modified ros2/ (dragonbot_mac_bridge.py, yam_safe_controller.py) & 01_yam_arm.sh -> run git pull + colcon build before physical Quest 3 teleop."
     }
   ],
   "conversations": [
     {
-      "id": "5ed59956-8112-4456-8773-ae00d7b79faf",
-      "date": "2026-12-10",
-      "title": "Headless Meta Quest 3 Multimodal Teleop & DragonBot V0.3 Digital Twin Cockpit",
-      "summary": "Built & live-verified wear-free (neck-mounted) Quest 3 Multimodal WebXR teleop on DragonBot V0.3 Digital Twin: ADB headless scripts (quest3_webxr_adb.sh, quest3_headless_adb.sh), tracked-sources + hand-tracking simultaneous 90-91 Hz bridge with hardware haptics & audio SFX, pure SO(3) 360-deg agile 90 Hz IK, 1-Euro anti-jitter (9.21->2.29 mm) + occlusion guard, 3D annotated Left Controller with [Y] Ready hover reset & [X] safe STANDBY<->LIVE Right Hand gate, Ego .jsonl recording/replay, floating draggable/resizable calibrated wrist_cam + base_cam (+ head_cam) feeds, and real-world staged YAM+Hand handoff prompt."
+      "grp": "06",
+      "date": "Dec 10",
+      "id": "4a0ef4ea",
+      "title": "06_Infra_EOD review & check-in_V0.3",
+      "outcome": "Dec 10 EOD audit: fixed stale V0.3 context & dashboard schema bugs, gitignored 59 MB generated media, renamed 9 new conversations, lean local check-in."
     },
     {
-      "id": "1f7eefc8-d78b-4eae-9e64-0e54529ab6b4",
-      "date": "2026-12-10",
-      "title": "Real-World Auto-Research (Rounds 3-7) on Physical DragonBot V0.3",
-      "summary": "Ran 13 physical 4-cam recorded V0.3 trials (ar_r3_t1..ar_r7_t1) with live flash VLM + adversarial robotics_critic audits: 0/13 false passes, 0/13 collisions, 0/8 consecutive latches, max_temp <= 35 C. Shipped honest G4/G5 mid-hold verification, chirality + pure-vertical G4 lift, >1950 mA advance-freeze, 6 mm G2 centering, strategy-diversity retry (+54.2 mm olive sneaker lift), 2x cycle speedup (110->60-65 s), 4-state-safe deep poses (-20 mm thumb), damped admittance + loaded_digits>=3, open-heel EVA arch detector, two-sided G2 hover guard, wide-open anti-lace-snag release, and thA=0.72 rescan hold (4186->565 mA). Cleanly proved bare-PLA friction ceiling on smooth EVA slippers -> silicone fingertip pads + /right/torque_limit next. Hardware safely parked & shut down."
+      "grp": "05",
+      "date": "Dec 10",
+      "id": "32688714",
+      "title": "05_Teleop_Quest3 real-world & claw_V0.3",
+      "outcome": "Two-Tier Floor Scoop guard, reactive real arm cap, quick Hand Reset, native MCAP recorder & 3-Axis Parallel-Gripper Soft-3D poses (+X/+-Y/+Z)."
     },
     {
-      "id": "5f7d9455-1db5-4820-8be0-ef20535adbf6",
-      "date": "2026-12-10",
-      "title": "Agentic Round 2 (V0.3): First Full Physical Autonomous Shoe Pick-Up, 3.5 s Hold & Place-Back",
-      "summary": "Synced & rebuilt Robot PC ROS2 stack, fixed premature close throttle / seated descent / TestLiftCheck velocity-scaled timeout / Gate-4 SAFE_PARK / calibrated 222 deg empty_fingers, and achieved FIRST FULL PHYSICAL AUTONOMOUS PICK-UP of ~300 g olive-green ASICS sneaker on V0.3 (round2_shoe_03: fk_z=41.9 cm, 3.52 s hold, gentle upright place-back, bare PLA, live flash VLM, 0 collisions, 0 latches, 29-32 C)."
+      "grp": "05",
+      "date": "Dec 8-10",
+      "id": "5ed59956",
+      "title": "05_Teleop_Quest3 ego streaming_V0.2+0.3",
+      "outcome": "Headless (neck-mounted) Quest 3 Multimodal WebXR cockpit (90-91 Hz tracked-sources + hand-tracking, pure SO(3) IK, haptics, floating calibrated cam feeds)."
     },
     {
-      "id": "c410d47e-5bb7-404a-8ab0-f5f07338d8ed",
-      "date": "2026-12-09",
-      "title": "DragonBot V0.3 Closed-Loop Agentic Pipeline, 3-Tier Shelf Pair & Live Subagent Gemini Grounding",
-      "summary": "Built & verified V0.3 5-Gate Closed-Loop Agentic Pipeline + 3-Layer Shelf Pair + Subagent Gemini Grounder (6/6 blind PASS, 6/7 shelf lift, 4/7 static-neck PASS, 0 collisions) + self-contained interactive explorer docs/v03_agentic_pipeline_explorer.html."
+      "grp": "06",
+      "date": "Dec 10",
+      "id": "4384120d",
+      "title": "06_Infra_shoe pipeline catchup_V0.3",
+      "outcome": "Compiled comprehensive sim & real agentic shoe rearrangement catch-up report (docs/v03_agentic_shoe_catchup.html, local media gitignored)."
     },
     {
-      "grp": "01",
-      "date": "Dec 1-4",
-      "id": "1826a0f9",
-      "title": "01_Bringup_DragonBot sim & hw_V0.2",
-      "outcome": "Combined TidyBot2+YAM+Aero Hand MJCF, SpaceMouse Digital Twin, Stages 0-3 hardware bring-up."
+      "grp": "05",
+      "date": "Dec 10",
+      "id": "8143f3d4",
+      "title": "05_Agentic_mobile Real2Sim R2_V0.3",
+      "outcome": "Round 2 Mobile Real2Sim (allow_base=True): Floor 45.8%->83.3% PASS / 97.9% LIFT, Real Shelf L2 0%->45.8% PASS (8/8 s0), rack hits 21->0, 0 latches."
     },
     {
-      "grp": "01",
-      "date": "Dec 1-5",
-      "id": "e76ce1b7",
-      "title": "01_Workspace_garage digital twin_V0.2",
-      "outcome": "Garage MuJoCo digital twin (BMW 330e, shelf, 8-GPU server, 7.14 m^2 open arena)."
+      "grp": "05",
+      "date": "Dec 10",
+      "id": "1f7eefc8",
+      "title": "05_Agentic_auto-research R3-R7_V0.3",
+      "outcome": "13 physical 4-cam V0.3 trials: 0/13 false passes, 0 col, 0/8 latches, 2x speedup (65 s), 4-state deep poses; isolated bare-PLA friction limit -> silicone pads next."
     },
     {
-      "grp": "01",
-      "date": "Dec 4-5",
-      "id": "e8c0b5ae",
-      "title": "01_Bringup_HTC Vive 3D tracking_V0.2",
-      "outcome": "Native macOS HIDAPI libsurvive, BLE Base Station channel manager, 0.01 mm tracking."
+      "grp": "05",
+      "date": "Dec 10",
+      "id": "5f7d9455",
+      "title": "05_Agentic_real shoe pickup R2_V0.3",
+      "outcome": "Agentic Round 2 PASS: FIRST FULL PHYSICAL V0.3 autonomous shoe pick-up (fk_z=41.9 cm, 3.52 s hold, upright place-back, bare PLA, 0 col / 0 latch)."
     },
     {
-      "grp": "02",
-      "date": "Dec 5-6",
-      "id": "34d21269",
-      "title": "02_Calibration_mobile base_V0.2",
-      "outcome": "Task 1: calibrated ENCODER_MAGNET_OFFSETS via 2-tracker Vive (-0.37 deg/m drift)."
-    },
-    {
-      "grp": "02",
-      "date": "Dec 5-6",
-      "id": "cc2b20ab",
-      "title": "02_Calibration_YAM arm base_V0.2",
-      "outcome": "Task 2: 17-pose Vive T_base_yam (1.87 mm RMS, baked J4=-5.50 deg) + ChArUco board prep."
-    },
-    {
-      "grp": "02",
-      "date": "Dec 6",
-      "id": "9df812a6",
-      "title": "02_Calibration_camera RGBD stream_V0.2",
-      "outcome": "Registered 3 cameras + :18775 lazy-align RGB-D server (11.5 fps 3-cam over WiFi)."
-    },
-    {
-      "grp": "02",
-      "date": "Dec 6-7",
-      "id": "cbff3f2a",
-      "title": "02_Calibration_3 cameras_V0.2",
-      "outcome": "Task 3: 3-cam hand-eye (0.22-1.41 px), D455 OCC/Tare EEPROM, aero_hand_mount <=1 px, BIST."
+      "grp": "05",
+      "date": "Dec 10",
+      "id": "710ac522",
+      "title": "05_Agentic_real shoe grasp R1_V0.3",
+      "outcome": "Agentic Round 1 (10 Base-OFF V0.3 physical trials): fixed real_env clock/cam pacing/inrush filter & YAM i_trim (5.6x tighter); Trial 10 full 5-finger wrap."
     },
     {
       "grp": "03",
-      "date": "Dec 6-8",
-      "id": "0a3b8ead",
-      "title": "03_Manipulation_sim2real & Tier0_V0.2",
-      "outcome": "Tier 0 bottle/shoe characterization, 10k-pose Workspace Explorer, SIM2REAL_BENCHMARK_SPEC.md."
+      "date": "Dec 10",
+      "id": "451edf34",
+      "title": "03_Manipulation_Real2Sim R1 bench_V0.3",
+      "outcome": "Vendored sand/olive real shoes & 17 cm 4-tier rack; built reusable Real2Sim bench (Floor 66.7% LIFT, Shelf pick 91.7%, live flash subagent, 17 cm bay limit)."
     },
     {
-      "grp": "03",
-      "date": "Dec 7-8",
-      "id": "d5db8c72",
-      "title": "03_Manipulation_dexterous grasp_V0.2",
-      "outcome": "Task 4A (bare_1500 0%->75%, 2x2 74.3%) + Task 4B (6-CAD-shoe thumb-in-cavity winner)."
+      "grp": "02",
+      "date": "Dec 9-10",
+      "id": "08a53c45",
+      "title": "02_Calibration_V0.3 hand-eye & hand_V0.3",
+      "outcome": "Physical V0.3 head_cam (0.264 px BA) & wrist_cam (2.86 px, 1-3 px fingertip lock, touch-demo PASS) + zero-marker 5-digit Aero Hand tendon/spring calibration (2.25-3.30 deg)."
     },
     {
       "grp": "04",
@@ -1813,24 +1909,10 @@
     },
     {
       "grp": "05",
-      "date": "Dec 8",
+      "date": "Dec 8-9",
       "id": "c410d47e",
       "title": "05_Agentic_closed-loop pipeline_V0.3",
-      "outcome": "V0.3 5-Gate Agentic Pipeline + 3-Layer Shelf Pair (144-ep bench, 0 col / 0 latch)."
-    },
-    {
-      "grp": "05",
-      "date": "Dec 8",
-      "id": "5ed59956",
-      "title": "05_Teleop_Quest3 ego streaming_V0.2",
-      "outcome": "ADB proximity override for headless Quest 3 streaming + ego manipulation roadmap."
-    },
-    {
-      "grp": "06",
-      "date": "Dec 8",
-      "id": "3b2b8c0f",
-      "title": "06_Infra_agentic robotics_V0.1",
-      "outcome": "Permanent daily review dashboard + sync script, context audit fixes, repo hygiene check-in, 13 renames."
+      "outcome": "V0.3 5-Gate Agentic Pipeline + 3-Layer Shelf Pair + Subagent Gemini Grounder (6/6 blind PASS, 6/7 shelf lift, 4/7 static-neck PASS, 0 col / 0 latch)."
     },
     {
       "grp": "06",
@@ -1840,18 +1922,74 @@
       "outcome": "Dec 9 EOD audit: fixed stale wrist-clamp specs in CAD README, synced V0.3 BOM/assembly context & dashboard, lean local commit."
     },
     {
-      "grp": "07",
-      "date": "Dec 9",
-      "id": "08a53c45",
-      "title": "07_Hardware_V0.3 Hand-Eye & Zero-Marker Aero Hand Calibration",
-      "outcome": "Recalibrated physical V0.3 head_cam (0.264 px BA) & wrist_cam (2.86 px BA, 1-3 px lock, touch-demo PASS), then ran zero-marker 5-digit Aero Hand calibration (4-finger 2.25-3.30 deg, thumb_flex pixel-locked, unilateral tendons & hysteresis applied to sim+controller)."
+      "grp": "06",
+      "date": "Dec 8",
+      "id": "3b2b8c0f",
+      "title": "06_Infra_agentic robotics_V0.1",
+      "outcome": "Permanent daily review dashboard + sync script, context audit fixes, repo hygiene check-in, 13 renames."
     },
     {
-      "grp": "07",
-      "date": "Dec 10",
-      "id": "451edf34",
-      "title": "07_Sim2Real_V0.3 Real2Sim Benchmark & Agentic Iteration",
-      "outcome": "Vendored sand_shoes, shoe_assets & shoe_shelf_mujoco; built reusable Real2Sim benchmark; fixed 5 sim2real gaps (Floor 66.7% LIFT, Shelf pick 91.7%, live flash subagent verified); proved 17.0 cm Layer-2 vertical stack limit & ext_heel_55 flat landing."
+      "grp": "03",
+      "date": "Dec 7-8",
+      "id": "d5db8c72",
+      "title": "03_Manipulation_dexterous grasp_V0.2",
+      "outcome": "Task 4A (bare_1500 0%->75%, 2x2 74.3%) + Task 4B (6-CAD-shoe thumb-in-cavity winner)."
+    },
+    {
+      "grp": "03",
+      "date": "Dec 6-8",
+      "id": "0a3b8ead",
+      "title": "03_Manipulation_sim2real & Tier0_V0.2",
+      "outcome": "Tier 0 bottle/shoe characterization, 10k-pose Workspace Explorer, SIM2REAL_BENCHMARK_SPEC.md."
+    },
+    {
+      "grp": "02",
+      "date": "Dec 6-7",
+      "id": "cbff3f2a",
+      "title": "02_Calibration_3 cameras_V0.2",
+      "outcome": "Task 3: V0.2 3-cam hand-eye (0.22-1.41 px), D455 OCC/Tare EEPROM, aero_hand_mount <=1 px, BIST."
+    },
+    {
+      "grp": "02",
+      "date": "Dec 6",
+      "id": "9df812a6",
+      "title": "02_Calibration_camera RGBD stream_V0.2",
+      "outcome": "Registered 3 cameras + :18775 lazy-align RGB-D server (11.5 fps 3-cam over WiFi)."
+    },
+    {
+      "grp": "02",
+      "date": "Dec 5-6",
+      "id": "cc2b20ab",
+      "title": "02_Calibration_YAM arm base_V0.2",
+      "outcome": "Task 2: 17-pose Vive T_base_yam (1.87 mm RMS, baked J4=-5.50 deg) + ChArUco board prep."
+    },
+    {
+      "grp": "02",
+      "date": "Dec 5-6",
+      "id": "34d21269",
+      "title": "02_Calibration_mobile base_V0.2",
+      "outcome": "Task 1: calibrated ENCODER_MAGNET_OFFSETS via 2-tracker Vive (-0.37 deg/m drift)."
+    },
+    {
+      "grp": "01",
+      "date": "Dec 4-5",
+      "id": "e8c0b5ae",
+      "title": "01_Bringup_HTC Vive 3D tracking_V0.2",
+      "outcome": "Native macOS HIDAPI libsurvive, BLE Base Station channel manager, 0.01 mm tracking."
+    },
+    {
+      "grp": "01",
+      "date": "Dec 1-5",
+      "id": "e76ce1b7",
+      "title": "01_Workspace_garage digital twin_V0.2",
+      "outcome": "Garage MuJoCo digital twin (BMW 330e, shelf, 8-GPU server, 7.14 m^2 open arena)."
+    },
+    {
+      "grp": "01",
+      "date": "Dec 1-4",
+      "id": "1826a0f9",
+      "title": "01_Bringup_DragonBot sim & hw_V0.2",
+      "outcome": "Combined TidyBot2+YAM+Aero Hand MJCF, SpaceMouse Digital Twin, Stages 0-3 hardware bring-up."
     }
   ]
 };

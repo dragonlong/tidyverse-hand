@@ -262,12 +262,135 @@ def test_gemini_executor_grounder() -> None:
   print("[PASS] GeminiExecutorGrounder (offline fallback, subagent file-bridge, Gate 1/4/5 JSON schemas & CLI --vlm)")
 
 
+def test_sim_mobile_base_contracts() -> None:
+  """Verifies SimDragonbotEnv allow_base=False/True, unwrapped yaw, T_base_cam, and honest G1 grading."""
+  import math
+  from simulation.dragonbot_grasp_bench.sim_env import SimDragonbotEnv
+
+  # 1. Default allow_base=False keeps obs.base_pose_world=None and ignores base_vel_local
+  env_off = SimDragonbotEnv(
+      obj_name="real_sand_shoe_right",
+      obj_state="upright",
+      regime="silicone_2300",
+      seed=0,
+      spawn_xy=(0.60, -0.05),
+      sensor_noise=False,
+      robot_version="v03",
+      head_mode="fixed_down",
+      allow_base=False,
+  )
+  try:
+    obs0 = env_off.reset(policy_name="contract_off")
+    assert obs0.base_pose_world is None, f"Expected None when allow_base=False, got {obs0.base_pose_world}"
+    obs1, info1 = env_off.step(Action(base_vel_local=np.array([0.15, 0.0, 0.30]), request_cameras=()), duration_s=0.05)
+    assert obs1.base_pose_world is None
+    assert info1.safety_event is not None and "base_vel_local ignored" in info1.safety_event
+    assert np.allclose(env_off.data.qpos[0:3], 0.0, atol=1e-4)
+  finally:
+    env_off.close()
+
+  # 2. allow_base=True: holonomic motion, unwrapped +-pi crossing, T_base_cam base-frame invariance, honest G1 grading
+  env_on = SimDragonbotEnv(
+      obj_name="real_sand_shoe_right",
+      obj_state="upright",
+      regime="silicone_2300",
+      seed=0,
+      spawn_xy=(0.60, -0.05),
+      sensor_noise=False,
+      robot_version="v03",
+      head_mode="fixed_down",
+      shelf_pair_mode=True,
+      shelf_asset="real",
+      shelf_tier=2,
+      allow_base=True,
+  )
+  try:
+    obs = env_on.reset(policy_name="contract_on")
+    assert obs.base_pose_world is not None and obs.base_pose_world.shape == (3,)
+    assert np.allclose(obs.base_pose_world, [0.0, 0.0, 0.0], atol=1e-3)
+    # Zero false-positive base/rack/shoe collisions at spawn
+    assert env_on.shelf_grader is not None
+    assert env_on.shelf_grader.rack_collision_steps == 0
+    assert env_on.shelf_grader.base_shoe_collision_steps == 0
+
+    # Strafe away from rack (-Y), then rotate +90 deg, then move local forward (+Y world)
+    for _ in range(12):  # 0.6 s strafe -Y
+      obs, _ = env_on.step(Action(base_vel_local=np.array([0.0, -0.15, 0.0]), request_cameras=()), duration_s=0.05)
+    assert obs.base_pose_world is not None and obs.base_pose_world[1] < -0.05
+    for _ in range(10):  # 0.5 s rotate +wz
+      obs, _ = env_on.step(Action(base_vel_local=np.array([0.0, 0.0, 0.45]), request_cameras=()), duration_s=0.05)
+    assert obs.base_pose_world is not None and obs.base_pose_world[2] > 0.12
+
+    # Verify T_base_cam stays strictly in base_link frame (T_wb @ T_bc == MuJoCo world cam)
+    obs_cam = env_on.get_observation(cameras=("head_cam", "wrist_cam", "base_cam"))
+    bx, by, byaw = [float(v) for v in obs_cam.base_pose_world]
+    cy, sy = math.cos(byaw), math.sin(byaw)
+    T_wb = np.array([[cy, -sy, 0.0, bx], [sy, cy, 0.0, by], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]], dtype=np.float64)
+    mujoco.mj_kinematics(env_on.model, env_on.data)
+    mujoco.mj_camlight(env_on.model, env_on.data)
+    for cname, frame in obs_cam.cameras.items():
+      cid = mujoco.mj_name2id(env_on.model, mujoco.mjtObj.mjOBJ_CAMERA, cname)
+      T_wc_mj = np.eye(4, dtype=np.float64)
+      T_wc_mj[:3, :3] = env_on.data.cam_xmat[cid].reshape(3, 3) @ np.diag([1.0, -1.0, -1.0])
+      T_wc_mj[:3, 3] = env_on.data.cam_xpos[cid]
+      T_wc_pred = T_wb @ frame.T_base_cam
+      pos_err = float(np.linalg.norm(T_wc_pred[:3, 3] - T_wc_mj[:3, 3]))
+      assert pos_err < 1e-3, f"{cname} T_base_cam mismatch at moved base: {pos_err*1000:.2f} mm"
+
+    # Verify continuous unwrapped +-pi yaw crossing (never wraps to -pi!)
+    env_on.base_pose_cmd = np.array([0.0, -0.45, math.pi - 0.05], dtype=np.float64)
+    env_on.data.qpos[0:3] = env_on.base_pose_cmd
+    env_on.data.ctrl[0:3] = env_on.base_pose_cmd
+    env_on._base_vel_local_cur[:] = np.array([0.0, 0.0, 0.45], dtype=np.float64)
+    mujoco.mj_forward(env_on.model, env_on.data)
+    for _ in range(8):  # +0.18 rad -> smoothly crosses +pi to ~+3.27 rad
+      obs, _ = env_on.step(Action(base_vel_local=np.array([0.0, 0.0, 0.45]), request_cameras=()), duration_s=0.05)
+    assert env_on.base_pose_cmd[2] > math.pi + 0.05, f"Expected unwrapped yaw > pi, got {env_on.base_pose_cmd[2]}"
+    assert obs.base_pose_world is not None and obs.base_pose_world[2] > math.pi + 0.02
+
+    # Verify honest ShelfPairGrader catches rear-facing base/crane-into-rack collision (arm clear!)
+    env_on.data.qpos[0:3] = [0.46, 0.14, -0.5 * math.pi]
+    env_on.data.qpos[3:9] = ARM_POSES["unfold"]
+    mujoco.mj_forward(env_on.model, env_on.data)
+    env_on.shelf_grader.update(
+        data=env_on.data, dt_s=0.05, collision_blocked=False, min_clearance_m=0.5,
+        hand_sliders_cmd=HAND_OPEN_SLIDERS, hand_latched=False, latch_reason="",
+        peak_sustained_ma=100.0, max_temp_c=28.0,
+    )
+    assert env_on.shelf_grader.rack_collision_steps > 0, "ShelfPairGrader failed to catch base/crane rack hit!"
+
+    # Verify honest EpisodeGrader + ShelfPairGrader catch base running over ungrasped floor shoe
+    env_on.data.qpos[0:3] = [0.40, -0.05, 0.0]
+    mujoco.mj_forward(env_on.model, env_on.data)
+    env_on.shelf_grader.update(
+        data=env_on.data, dt_s=0.05, collision_blocked=False, min_clearance_m=0.5,
+        hand_sliders_cmd=HAND_OPEN_SLIDERS, hand_latched=False, latch_reason="",
+        peak_sustained_ma=100.0, max_temp_c=28.0,
+    )
+    assert env_on.grader is not None
+    env_on.grader.update(
+        data=env_on.data, dt_s=0.05, collision_blocked=False, min_clearance_m=0.5,
+        hand_sliders_cmd=HAND_OPEN_SLIDERS, hand_latched=False, latch_reason="",
+        peak_total_ma=100.0, peak_sustained_ma=100.0, peak_net_ma=0.0, max_temp_c=28.0,
+    )
+    assert env_on.shelf_grader.base_shoe_collision_steps > 0, "ShelfPairGrader failed to catch base->shoe hit!"
+    assert env_on.grader.base_shoe_collision_steps > 0, "EpisodeGrader failed to catch base->shoe hit!"
+    rep_sh = env_on.grade_shelf_pair(policy_status="failed")
+    rep_fl = env_on.grade(policy_status="failed")
+    assert not rep_sh.g1_safety and not rep_fl.g1_safety
+  finally:
+    env_on.close()
+
+  print("[PASS] SimDragonbotEnv mobile base (allow_base=False/True, unwrapped yaw, T_base_cam, honest G1 grading)")
+
+
 def main() -> int:
   test_api_safety_clamps()
   test_real_env_dry_run()
   test_bridge_syntax_and_cli()
   test_v03_kinematics_and_contracts()
   test_gemini_executor_grounder()
+  test_sim_mobile_base_contracts()
   print("\nALL SIM2REAL CONTRACT TESTS PASSED.")
   return 0
 

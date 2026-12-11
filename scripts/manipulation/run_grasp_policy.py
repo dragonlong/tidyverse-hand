@@ -132,6 +132,7 @@ def _run_sim(args: argparse.Namespace, policy: GraspPolicy) -> int:
         shelf_pair_mode=True,
         shelf_asset=args.shelf_asset,
         shelf_tier=args.shelf_tier,
+        allow_base=args.allow_base,
         record_video_path=vid_path,
     )
     try:
@@ -143,13 +144,17 @@ def _run_sim(args: argparse.Namespace, policy: GraspPolicy) -> int:
           "max_yam_vel": env.max_yam_vel,
           "robot_version": args.robot,
           "head_mode": args.head_mode,
+          "allow_base": env.allow_base,
+          "max_base_lin_vel": env.max_base_lin_vel,
+          "max_base_ang_vel": env.max_base_ang_vel,
           "task_mode": "shelf_pair",
           "shelf_asset": env.shelf_asset,
           "shelf_tier": env.shelf_tier,
       }
       policy.reset(obs.task_instruction, env_info)
       status = "running"
-      n_steps = int(round(max(args.max_time, 80.0) / 0.05))
+      default_shelf_t = 160.0 if args.allow_base else 80.0
+      n_steps = int(round(max(args.max_time, default_shelf_t) / 0.05))
       for _ in range(n_steps):
         action, status = policy.act(obs)
         obs, _ = env.step(action, duration_s=0.05)
@@ -184,6 +189,7 @@ def _run_sim(args: argparse.Namespace, policy: GraspPolicy) -> int:
       max_yam_vel=args.max_vel,
       robot_version=args.robot,
       head_mode=args.head_mode,
+      allow_base=args.allow_base,
   )
   print(json.dumps(rep.to_dict(), indent=2))
   status_str = "PASS" if rep.overall_pass else "FAIL"
@@ -317,6 +323,7 @@ def main() -> int:
   p.add_argument("--shelf-pair", action="store_true", help="Run floor-to-multi-layer-shelf shoe-pair arrangement subtask")
   p.add_argument("--shelf-asset", choices=["auto", "synthetic", "real"], default="auto", help="Shelf asset: auto (real for real_* shoes), synthetic, or real (shoe_shelf_mujoco)")
   p.add_argument("--shelf-tier", type=int, default=2, choices=[1, 2, 3, 4], help="Target shelf tier (default 2 = Layer 2)")
+  p.add_argument("--allow-base", action="store_true", help="Enable holonomic TidyBot2 mobile base in sim (default OFF)")
   p.add_argument("--weights", type=Path, default=None, help="Optional residual policy weights (.npz)")
   p.add_argument("--regime", choices=["bare_1500", "bare_2300", "silicone_1500", "silicone_2300"], default="silicone_2300")
   p.add_argument("--object", default="bottle_520g")

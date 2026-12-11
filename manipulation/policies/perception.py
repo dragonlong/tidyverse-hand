@@ -14,9 +14,10 @@ and extracts:
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 import math
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 import numpy as np
 
@@ -53,8 +54,340 @@ class ObjectPerception:
   best_waist_width_m: float = 0.0         # Local minor width at best_waist_xy
   best_waist_z_m: float = 0.0             # Local top height at best_waist_xy
   side_sole_sign: int = 0                 # For side_shoe: +1 if flat outsole is on +v_minor, -1 if on -v_minor
+  outsole_normal_xy: Optional[np.ndarray] = None   # (2,) unit vector in base_link pointing out of outsole (-Z_shoe)
+  cavity_open_xy: Optional[np.ndarray] = None      # (2,) unit vector in base_link pointing out of collar/upper (+Z_shoe)
+  side_chirality: Optional[Literal["on_side_left", "on_side_right"]] = None
+  base_pose_world: Optional[np.ndarray] = None     # (3,) [bx, by, byaw] snapshot pose when perceived
   num_points: int = 0
   feature_vec: Optional[np.ndarray] = None  # Compact geometric feature vector for learned residual policies
+
+
+# ---------------------------------------------------------------------------
+# SE(2) World <-> Base Coordinate Frame Helpers (`base_pose_world = [bx, by, byaw]`)
+# ---------------------------------------------------------------------------
+
+
+def _wrap_pi_local(a: float) -> float:
+  return (a + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def base_to_world_xy(
+    p_base: np.ndarray | list[float],
+    base_pose_world: Optional[np.ndarray | list[float]],
+) -> np.ndarray:
+  """Transforms 2D/3D point(s) from current `base_link` frame into world frame (Z unchanged)."""
+  p = np.asarray(p_base, dtype=np.float64)
+  if base_pose_world is None:
+    return p.copy()
+  bx, by, byaw = float(base_pose_world[0]), float(base_pose_world[1]), float(base_pose_world[2])
+  c, s = math.cos(byaw), math.sin(byaw)
+  R = np.array([[c, -s], [s, c]], dtype=np.float64)
+  t = np.array([bx, by], dtype=np.float64)
+  if p.ndim == 1:
+    if p.shape[0] == 2:
+      return (R @ p + t).astype(np.float64)
+    out = p.copy()
+    out[:2] = R @ p[:2] + t
+    return out
+  out = p.copy()
+  out[:, :2] = (p[:, :2] @ R.T) + t[None, :]
+  return out
+
+
+def world_to_base_xy(
+    p_world: np.ndarray | list[float],
+    base_pose_world: Optional[np.ndarray | list[float]],
+) -> np.ndarray:
+  """Transforms 2D/3D point(s) from world frame into current `base_link` frame (Z unchanged)."""
+  p = np.asarray(p_world, dtype=np.float64)
+  if base_pose_world is None:
+    return p.copy()
+  bx, by, byaw = float(base_pose_world[0]), float(base_pose_world[1]), float(base_pose_world[2])
+  c, s = math.cos(-byaw), math.sin(-byaw)
+  R_inv = np.array([[c, -s], [s, c]], dtype=np.float64)
+  t = np.array([bx, by], dtype=np.float64)
+  if p.ndim == 1:
+    if p.shape[0] == 2:
+      return (R_inv @ (p - t)).astype(np.float64)
+    out = p.copy()
+    out[:2] = R_inv @ (p[:2] - t)
+    return out
+  out = p.copy()
+  out[:, :2] = (p[:, :2] - t[None, :]) @ R_inv.T
+  return out
+
+
+def base_to_world_vec2(
+    v_base: np.ndarray | list[float],
+    base_pose_world: Optional[np.ndarray | list[float]],
+) -> np.ndarray:
+  """Rotates a 2D direction/normal vector from `base_link` into world frame."""
+  v = np.asarray(v_base, dtype=np.float64).reshape(2)
+  if base_pose_world is None:
+    return v.copy()
+  byaw = float(base_pose_world[2])
+  c, s = math.cos(byaw), math.sin(byaw)
+  return np.array([c * v[0] - s * v[1], s * v[0] + c * v[1]], dtype=np.float64)
+
+
+def world_to_base_vec2(
+    v_world: np.ndarray | list[float],
+    base_pose_world: Optional[np.ndarray | list[float]],
+) -> np.ndarray:
+  """Rotates a 2D direction/normal vector from world frame into `base_link`."""
+  v = np.asarray(v_world, dtype=np.float64).reshape(2)
+  if base_pose_world is None:
+    return v.copy()
+  byaw = float(base_pose_world[2])
+  c, s = math.cos(-byaw), math.sin(-byaw)
+  return np.array([c * v[0] - s * v[1], s * v[0] + c * v[1]], dtype=np.float64)
+
+
+def base_to_world_yaw(
+    yaw_base: float,
+    base_pose_world: Optional[np.ndarray | list[float]],
+) -> float:
+  if base_pose_world is None:
+    return _wrap_pi_local(float(yaw_base))
+  return _wrap_pi_local(float(yaw_base) + float(base_pose_world[2]))
+
+
+def world_to_base_yaw(
+    yaw_world: float,
+    base_pose_world: Optional[np.ndarray | list[float]],
+) -> float:
+  if base_pose_world is None:
+    return _wrap_pi_local(float(yaw_world))
+  return _wrap_pi_local(float(yaw_world) - float(base_pose_world[2]))
+
+
+def transform_perception_to_base(
+    perc: ObjectPerception,
+    target_base_pose: Optional[np.ndarray | list[float]],
+    source_base_pose: Optional[np.ndarray | list[float]] = None,
+) -> ObjectPerception:
+  """Transforms an `ObjectPerception` snapshot from `source_base_pose` into `target_base_pose`."""
+  src = source_base_pose if source_base_pose is not None else perc.base_pose_world
+  out = copy.deepcopy(perc)
+  if src is None and target_base_pose is None:
+    return out
+  src_arr = np.zeros(3, dtype=np.float64) if src is None else np.asarray(src, dtype=np.float64).reshape(3)
+  tgt_arr = np.zeros(3, dtype=np.float64) if target_base_pose is None else np.asarray(target_base_pose, dtype=np.float64).reshape(3)
+  if float(np.max(np.abs(tgt_arr - src_arr))) < 1e-7:
+    out.base_pose_world = tgt_arr.copy()
+    return out
+
+  def _xform_pt2(pt: Optional[np.ndarray]) -> Optional[np.ndarray]:
+    if pt is None:
+      return None
+    pw = base_to_world_xy(np.asarray(pt, dtype=np.float64).reshape(2), src_arr)
+    return world_to_base_xy(pw, tgt_arr)
+
+  def _xform_vec2(v: Optional[np.ndarray]) -> Optional[np.ndarray]:
+    if v is None:
+      return None
+    vw = base_to_world_vec2(np.asarray(v, dtype=np.float64).reshape(2), src_arr)
+    return world_to_base_vec2(vw, tgt_arr)
+
+  out.center_xy = _xform_pt2(perc.center_xy)  # type: ignore[assignment]
+  out.cavity_xy = _xform_pt2(perc.cavity_xy)
+  out.heel_xy = _xform_pt2(perc.heel_xy)
+  out.neck_xy = _xform_pt2(perc.neck_xy)
+  out.best_waist_xy = _xform_pt2(perc.best_waist_xy)
+  out.outsole_normal_xy = _xform_vec2(perc.outsole_normal_xy)
+  out.cavity_open_xy = _xform_vec2(perc.cavity_open_xy)
+
+  # Recompute rotated XY bounding box from the 4 corners of old AABB
+  x0, y0, z0 = float(perc.bbox_min[0]), float(perc.bbox_min[1]), float(perc.bbox_min[2])
+  x1, y1, z1 = float(perc.bbox_max[0]), float(perc.bbox_max[1]), float(perc.bbox_max[2])
+  corners = np.array([[x0, y0], [x0, y1], [x1, y0], [x1, y1]], dtype=np.float64)
+  corners_new = world_to_base_xy(base_to_world_xy(corners, src_arr), tgt_arr)
+  out.bbox_min = np.array([float(np.min(corners_new[:, 0])), float(np.min(corners_new[:, 1])), z0], dtype=np.float64)
+  out.bbox_max = np.array([float(np.max(corners_new[:, 0])), float(np.max(corners_new[:, 1])), z1], dtype=np.float64)
+
+  dyaw_rad = float(src_arr[2] - tgt_arr[2])
+  dyaw_deg = math.degrees(dyaw_rad)
+  out.major_yaw_rad = _wrap_pi_local(float(perc.major_yaw_rad) + dyaw_rad)
+
+  if perc.collar_walls:
+    new_walls = []
+    for w in perc.collar_walls:
+      w2 = dict(w)
+      ax = _xform_pt2(np.asarray(w["anchor_xy"], dtype=np.float64))
+      cx = _xform_pt2(np.asarray(w["cav_xy"], dtype=np.float64))
+      if ax is not None:
+        w2["anchor_xy"] = ax.tolist()
+      if cx is not None:
+        w2["cav_xy"] = cx.tolist()
+      w2["into_yaw_deg"] = math.degrees(_wrap_pi_local(math.radians(float(w["into_yaw_deg"]) + dyaw_deg)))
+      new_walls.append(w2)
+    out.collar_walls = new_walls
+
+  if out.feature_vec is not None and len(out.feature_vec) >= 7:
+    fv = out.feature_vec.copy()
+    fv[0] = float(out.center_xy[0]) - 0.62
+    fv[1] = float(out.center_xy[1])
+    fv[5] = math.cos(2.0 * out.major_yaw_rad)
+    fv[6] = math.sin(2.0 * out.major_yaw_rad)
+    out.feature_vec = fv
+
+  out.base_pose_world = tgt_arr.copy()
+  return out
+
+
+def classify_shoe_plane_and_sole(
+    pts: np.ndarray,
+    rgb: np.ndarray,
+    center_xy: np.ndarray,
+    v_major: np.ndarray,
+    v_minor: np.ndarray,
+    major_len: float,
+    minor_len: float,
+    height_m: float,
+    best_cav_depth: float,
+    heel_sign: int,
+) -> dict[str, Any]:
+  """Color-agnostic, tilt-invariant 3D-plane & longitudinal-edge shoe state/chirality analyzer.
+
+  Distinguishes `upright_shoe`, `flipped_shoe` (including dark-outsole & 20-deg nose-pitched
+  real2sim shoes), and `side_shoe` (`on_side_left` vs `on_side_right`), and estimates the
+  outsole normal (`-Z_shoe`), cavity-opening normal (`+Z_shoe`), heel->toe direction (`+X_shoe`),
+  and `side_sole_sign` (+1/-1 along `v_minor`) purely from RGB-D geometry (ZERO oracle!).
+  """
+  xy = pts[:, :2]
+  s = (xy - center_xy) @ v_major
+  t = (xy - center_xy) @ v_minor
+  z = pts[:, 2]
+
+  # 1. Longitudinal 10-slice silhouette boundaries on +v_minor (t_hi) vs -v_minor (t_lo)
+  edges = np.linspace(-0.44 * major_len, 0.44 * major_len, 11)
+  t_hi_list: list[float] = []
+  t_lo_list: list[float] = []
+  s_mid_list: list[float] = []
+  w_list: list[float] = []
+  for k in range(len(edges) - 1):
+    sl = (s >= edges[k]) & (s < edges[k + 1])
+    if int(np.sum(sl)) < 8:
+      continue
+    tk = t[sl]
+    thi = float(np.percentile(tk, 96))
+    tlo = float(np.percentile(tk, 4))
+    t_hi_list.append(thi)
+    t_lo_list.append(tlo)
+    s_mid_list.append(0.5 * (edges[k] + edges[k + 1]))
+    w_list.append(thi - tlo)
+
+  def _line_rms_and_range(xs: list[float], ys: list[float]) -> tuple[float, float]:
+    if len(xs) < 4:
+      return 0.02, 0.05
+    xa = np.asarray(xs, dtype=np.float64)
+    ya = np.asarray(ys, dtype=np.float64)
+    A = np.column_stack([xa, np.ones_like(xa)])
+    coef_l, _, _, _ = np.linalg.lstsq(A, ya, rcond=None)
+    rms = float(np.sqrt(np.mean((ya - A @ coef_l) ** 2)))
+    rng = float(np.max(ya) - np.min(ya))
+    return rms, rng
+
+  rms_hi, rng_hi = _line_rms_and_range(s_mid_list, t_hi_list)
+  rms_lo, rng_lo = _line_rms_and_range(s_mid_list, t_lo_list)
+
+  t_max_g = float(np.percentile(t, 98))
+  t_min_g = float(np.percentile(t, 2))
+  fill_hi = float(np.mean([(t_max_g - v) < 0.016 for v in t_hi_list])) if t_hi_list else 0.5
+  fill_lo = float(np.mean([(v - t_min_g) < 0.016 for v in t_lo_list])) if t_lo_list else 0.5
+  dev_hi = float(np.mean([t_max_g - v for v in t_hi_list])) if t_hi_list else 0.02
+  dev_lo = float(np.mean([v - t_min_g for v in t_lo_list])) if t_lo_list else 0.02
+
+  # Positive score => +v_minor is the flat straight outsole side (-Z_shoe); -v_minor is upper/cavity (+Z_shoe)
+  sole_score_pos = (
+      2.5 * (dev_lo - dev_hi)
+      + 1.5 * (rng_lo - rng_hi)
+      + 1.5 * (rms_lo - rms_hi)
+      + 0.025 * (fill_hi - fill_lo)
+  )
+  outsole_sign = 1 if sole_score_pos >= 0.0 else -1
+  outsole_normal_xy = (float(outsole_sign) * v_minor).astype(np.float64)
+  cavity_open_xy = (-outsole_normal_xy).astype(np.float64)
+
+  # Toe half is narrower in t (lower toebox vs taller heel/collar)
+  pos_s_w = [wv for sm, wv in zip(s_mid_list, w_list) if sm > 0.02]
+  neg_s_w = [wv for sm, wv in zip(s_mid_list, w_list) if sm < -0.02]
+  toe_sign = 1 if (pos_s_w and neg_s_w and float(np.mean(pos_s_w)) < float(np.mean(neg_s_w))) else -1
+  toe_dir_xy = (float(toe_sign) * v_major).astype(np.float64)
+  cross_tc = float(toe_dir_xy[0] * cavity_open_xy[1] - toe_dir_xy[1] * cavity_open_xy[0])
+  est_chirality: Literal["on_side_left", "on_side_right"] = (
+      "on_side_right" if cross_tc > 0.0 else "on_side_left"
+  )
+
+  # 2. Robust IRLS 3D plane fit (`z = a*s + b*t + c`) on interior points
+  A_all = np.column_stack([s, t, np.ones_like(s)])
+  interior = (np.abs(s) < 0.42 * major_len) & (np.abs(t) < 0.38 * minor_len)
+  if int(np.sum(interior)) >= 30:
+    A_fit, z_fit = A_all[interior], z[interior]
+  else:
+    A_fit, z_fit = A_all, z
+  w_irls = np.ones(len(z_fit), dtype=np.float64)
+  coef = np.zeros(3, dtype=np.float64)
+  for _ in range(5):
+    coef = np.linalg.lstsq(A_fit * w_irls[:, None], z_fit * w_irls, rcond=None)[0]
+    res_f = np.abs(z_fit - A_fit @ coef)
+    w_irls = 1.0 / np.maximum(res_f, 0.004)
+  plane_res_all = np.abs(z - A_all @ coef)
+  plane_res_int = np.abs(z_fit - A_fit @ coef)
+  plane_inlier_8mm = float(np.mean(plane_res_all <= 0.008))
+  plane_int_med = float(np.median(plane_res_int))
+  plane_int_p75 = float(np.percentile(plane_res_int, 75))
+  plane_tilt_deg = math.degrees(math.atan(math.hypot(float(coef[0]), float(coef[1]))))
+  inl_m = plane_res_all <= 0.008
+  plane_s_span = (
+      float(np.percentile(s[inl_m], 95) - np.percentile(s[inl_m], 5)) / max(major_len, 0.05)
+      if int(np.sum(inl_m)) >= 20
+      else 0.0
+  )
+
+  # 3. Left/right edge symmetry guard:
+  #    An upside-down shoe's outsole outline is symmetric across its longitudinal axis
+  #    (`|rng_lo - rng_hi| <= 5.1 mm` on sand/olive/synthetic), whereas a side-lying shoe
+  #    (even boxy primitive `shoe_280g`) has a flat straight sole on one edge and a stepped
+  #    collar-to-toe drop on the other (`|rng_lo - rng_hi| >= 9.5 mm`)!
+  edge_sym_ok = abs(rng_lo - rng_hi) < 0.0075
+
+  top_slice = z > (height_m - 0.022)
+  top_brightness = float(np.mean(rgb[top_slice])) if int(np.sum(top_slice)) >= 10 else 128.0
+
+  if best_cav_depth >= 0.030 and heel_sign != 0:
+    state: PerceivedState = "upright_shoe"
+  elif (
+      (
+          plane_inlier_8mm >= 0.85
+          and plane_int_med <= 0.0025
+          and plane_int_p75 <= 0.0044
+          and plane_s_span >= 0.84
+          and plane_tilt_deg <= 32.0
+          and edge_sym_ok
+      )
+      or (top_brightness > 195.0 and plane_inlier_8mm >= 0.50)
+  ):
+    state = "flipped_shoe"
+  else:
+    state = "side_shoe"
+
+  is_side = state == "side_shoe"
+  return {
+      "state": state,
+      "side_sole_sign": int(outsole_sign) if is_side else 0,
+      "outsole_normal_xy": outsole_normal_xy if is_side else None,
+      "cavity_open_xy": cavity_open_xy if is_side else None,
+      "side_chirality": est_chirality if is_side else None,
+      "toe_dir_xy": toe_dir_xy if is_side else None,
+      "top_brightness": top_brightness,
+      "plane_inlier_8mm": plane_inlier_8mm,
+      "plane_int_med": plane_int_med,
+      "plane_int_p75": plane_int_p75,
+      "plane_s_span": plane_s_span,
+      "dev_diff": abs(dev_lo - dev_hi),
+      "rng_diff": abs(rng_lo - rng_hi),
+  }
 
 
 def _deproject_frame_to_base(
@@ -313,6 +646,11 @@ def perceive_object(obs: Observation) -> Optional[ObjectPerception]:
   # Physical-state classification rules (derived directly from real 3D dimensions)
   state: PerceivedState
   neck_xy: Optional[np.ndarray] = None
+  side_sole_sign = 0
+  outsole_normal_xy: Optional[np.ndarray] = None
+  cavity_open_xy: Optional[np.ndarray] = None
+  side_chirality: Optional[Literal["on_side_left", "on_side_right"]] = None
+
   if height_m > 0.145 and major_len < 0.125:
     # Upright water bottle (~20 cm tall, compact ~6.5 cm diameter — NEVER confuses with 27 cm tall boot!)
     state = "upright_bottle"
@@ -343,20 +681,32 @@ def perceive_object(obs: Observation) -> Optional[ObjectPerception]:
         v_neck = neck_sign * v_major
         major_yaw = math.atan2(float(v_neck[1]), float(v_neck[0]))
         neck_xy = (center_xy + 0.065 * v_neck).astype(np.float64)
-    elif best_cav_depth >= 0.030 and heel_sign != 0:
-      state = "upright_shoe"
-      # Orient major_yaw to point from heel -> toe (-heel_sign * v_major)
-      v_toe = -float(heel_sign) * v_major
-      major_yaw = math.atan2(float(v_toe[1]), float(v_toe[0]))
     else:
-      # Distinguish upside-down shoe (flat outsole on top: bright OR very flat top_z_std < 0.0065) vs on-side shoe
-      if top_brightness > 195.0 or (height_m > 0.099 and top_z_std < 0.008):
-        state = "flipped_shoe"
+      shoe_cls = classify_shoe_plane_and_sole(
+          pts=pts,
+          rgb=rgb,
+          center_xy=center_xy,
+          v_major=v_major,
+          v_minor=v_minor,
+          major_len=major_len,
+          minor_len=minor_len,
+          height_m=height_m,
+          best_cav_depth=best_cav_depth,
+          heel_sign=heel_sign,
+      )
+      state = shoe_cls["state"]
+      if state == "upright_shoe":
+        # Orient major_yaw to point from heel -> toe (-heel_sign * v_major)
+        v_toe = -float(heel_sign) * v_major
+        major_yaw = math.atan2(float(v_toe[1]), float(v_toe[0]))
       else:
-        state = "side_shoe"
-      cavity_xy = None
-      heel_xy = None
-      collar_walls = []
+        cavity_xy = None
+        heel_xy = None
+        collar_walls = []
+        side_sole_sign = int(shoe_cls["side_sole_sign"])
+        outsole_normal_xy = shoe_cls["outsole_normal_xy"]
+        cavity_open_xy = shoe_cls["cavity_open_xy"]
+        side_chirality = shoe_cls["side_chirality"]
   else:
     # Compact object: reference box (upright 70x70x110 mm or lying 110x70x70 mm)
     if height_m > 0.088:
@@ -366,18 +716,6 @@ def perceive_object(obs: Observation) -> Optional[ObjectPerception]:
         center_xy = 0.5 * (np.percentile(pts[top_mask, :2], 5, axis=0) + np.percentile(pts[top_mask, :2], 95, axis=0))
     else:
       state = "lying_box"
-
-  side_sole_sign = 0
-  if state == "side_shoe":
-    pos_t = (np.abs(s_coord) < 0.36 * major_len) & (t_coord > 0.12 * minor_len)
-    neg_t = (np.abs(s_coord) < 0.36 * major_len) & (t_coord < -0.12 * minor_len)
-    if np.sum(pos_t) >= 15 and np.sum(neg_t) >= 15:
-      # Flat rubber outsole side has higher mass/point coverage at extreme |t| across the full shoe length
-      n_p = int(np.sum(t_coord > 0.28 * minor_len))
-      n_n = int(np.sum(t_coord < -0.28 * minor_len))
-      z_p = float(np.percentile(z_vals[pos_t], 80))
-      z_n = float(np.percentile(z_vals[neg_t], 80))
-      side_sole_sign = 1 if (n_p / max(n_p + n_n, 1) + 2.0 * (z_p - z_n)) >= 0.5 else -1
 
   # Build compact normalized 10-D geometric feature vector (used by residual learned policy)
   feat = np.array(
@@ -415,6 +753,10 @@ def perceive_object(obs: Observation) -> Optional[ObjectPerception]:
       best_waist_width_m=float(best_waist_width),
       best_waist_z_m=float(best_waist_z),
       side_sole_sign=int(side_sole_sign),
+      outsole_normal_xy=outsole_normal_xy,
+      cavity_open_xy=cavity_open_xy,
+      side_chirality=side_chirality,
+      base_pose_world=(obs.base_pose_world.copy() if obs.base_pose_world is not None else None),
       num_points=int(len(pts)),
       feature_vec=feat,
   )

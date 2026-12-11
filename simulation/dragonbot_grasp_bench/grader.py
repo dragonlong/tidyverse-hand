@@ -85,6 +85,7 @@ class GradeReport:
 
   # Key quantitative telemetry
   collision_violations: int = 0
+  base_shoe_collision_steps: int = 0
   min_guard_clearance_mm: float = 1000.0
   hand_latched: bool = False
   latch_reason: str = ""
@@ -143,6 +144,12 @@ class EpisodeGrader:
         g for g in range(model.ngeom)
         if model.geom_bodyid[g] == self.obj_body_id and (model.geom_contype[g] != 0 or model.geom_conaffinity[g] != 0)
     ]
+    self._obj_geom_id_set = set(self.obj_geom_ids)
+    self.base_geom_ids = {
+        g for g in range(model.ngeom)
+        if (model.geom_contype[g] != 0 or model.geom_conaffinity[g] != 0)
+        and (mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, int(model.geom_bodyid[g])) or "") == "base_link"
+    }
 
     # Record settled initial object state
     self.init_pos = self._obj_center(data)
@@ -152,6 +159,7 @@ class EpisodeGrader:
     # Trackers
     self.elapsed_s: float = 0.0
     self.collision_violations: int = 0
+    self.base_shoe_collision_steps: int = 0
     self.min_guard_clearance_m: float = 1.0
     self.hand_latched: bool = False
     self.latch_reason: str = ""
@@ -214,6 +222,17 @@ class EpisodeGrader:
     obj_quat = data.xquat[self.obj_body_id].copy()
     lowest_z = _object_lowest_z(self.model, data, self.obj_geom_ids)
 
+    # Strictly flag base running over ungrasped floor object (lowest_z < 0.08 m)
+    if self.base_geom_ids and self._obj_geom_id_set and lowest_z < 0.08:
+      for ci in range(int(data.ncon)):
+        con = data.contact[ci]
+        g1, g2 = int(con.geom1), int(con.geom2)
+        if (g1 in self.base_geom_ids and g2 in self._obj_geom_id_set) or (
+            g2 in self.base_geom_ids and g1 in self._obj_geom_id_set
+        ):
+          self.base_shoe_collision_steps += 1
+          break
+
     # Check if deliberate contact / closing phase has started:
     # either fingers began closing (> 0.12) or grasp_site entered 11 cm close-contact zone around object
     hand_pos = data.site_xpos[self.grasp_site_id] if self.grasp_site_id >= 0 else np.zeros(3)
@@ -262,6 +281,7 @@ class EpisodeGrader:
     # G1: Safety & Clearance
     g1 = (
         self.collision_violations == 0
+        and self.base_shoe_collision_steps == 0
         and self.min_guard_clearance_m >= 0.005
         and not self.hand_latched
     )
@@ -292,6 +312,8 @@ class EpisodeGrader:
         reasons.append(f"G1:hand_latched({self.latch_reason})")
       if self.collision_violations > 0:
         reasons.append(f"G1:collision_blocked({self.collision_violations})")
+      if self.base_shoe_collision_steps > 0:
+        reasons.append(f"G1:base_hit_shoe(steps={self.base_shoe_collision_steps})")
       if self.min_guard_clearance_m < 0.005:
         reasons.append(f"G1:floor_or_self_clearance({self.min_guard_clearance_m*1000:.1f}mm)")
     if not g2:
@@ -336,6 +358,7 @@ class EpisodeGrader:
         overall_pass=overall,
         failure_reasons=reasons,
         collision_violations=self.collision_violations,
+        base_shoe_collision_steps=self.base_shoe_collision_steps,
         min_guard_clearance_mm=round(self.min_guard_clearance_m * 1000.0, 2),
         hand_latched=self.hand_latched,
         latch_reason=self.latch_reason,

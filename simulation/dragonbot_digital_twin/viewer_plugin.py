@@ -325,7 +325,7 @@ class ViewerPlugin(plugin.ViewerPlugin):
       self.ui_hand = list(snapshot.hand_sliders)
       self.ui_q3_arm_scale = float(snapshot.q3_arm_scale)
       self._initialized_from_sim = True
-    elif snapshot.hand_preset in ("quest3", "ego_replay"):
+    elif snapshot.hand_preset in ("quest3", "pinch_2dof", "ego_replay"):
       self.ui_hand = list(snapshot.hand_sliders)
     if snapshot.bridge_armed:
       self.ui_q3_arm_scale = float(snapshot.q3_arm_scale)
@@ -550,6 +550,39 @@ class ViewerPlugin(plugin.ViewerPlugin):
       if rv_ch:
         _send_gates(vel=self.ui_real_arm_max_vel)
 
+      # Top-Bar 1-Click Parallel-Gripper Stick-Axis Switcher (+X / +-Y / +Z + Quick Hand Reset!)
+      in_claw_top = s.q3_rot_mode in ("claw_soft3d", "floor_claw_4dof")
+      imgui.TextUnformatted("Parallel-Gripper Axis (or 1x Tap Left [Y] to cycle):")
+      if _toggle_button("+X Forward (Shoe)", "top_ax_x", in_claw_top and s.claw_stick_axis == "forward_x", (0.16, 0.68, 0.42)):
+        self.viewer.send_to_sim(user_messages.Quest3Action(action="pick_stick_forward"))
+        self._initialized_from_sim = False
+      imgui.SameLine()
+      if _toggle_button("+-Y Lateral (Base)", "top_ax_y", in_claw_top and s.claw_stick_axis == "lateral_y", (0.20, 0.60, 0.58)):
+        self.viewer.send_to_sim(user_messages.Quest3Action(action="pick_stick_lateral"))
+        self._initialized_from_sim = False
+      imgui.SameLine()
+      if _toggle_button("+Z Vertical (Bottle)", "top_ax_z", in_claw_top and s.claw_stick_axis == "bottle_z", (0.20, 0.54, 0.76)):
+        self.viewer.send_to_sim(user_messages.Quest3Action(action="pick_stick_bottle"))
+        self._initialized_from_sim = False
+      imgui.SameLine()
+      if _action_button("Reset Hand", "top_reset_h", self._click_ts, (0.18, 0.50, 0.64), alpha=0.95):
+        self.viewer.send_to_sim(user_messages.BridgeAction(action="reset_hand"))
+        self._initialized_from_sim = False
+
+      # Live 2-DOF Pinch Parallel-Gripper Closure Gauge right in top bar!
+      if s.hand_control_mode == "pinch_2dof":
+        p_col = (0.20, 0.90, 0.48, 1.0) if s.q3_drive_hand else (0.55, 0.62, 0.70, 0.85)
+        imgui.PushStyleColor(imgui.Col.PlotHistogram, imgui.Vec4(*p_col))
+        try:
+          st_lbl = "LIVE" if s.q3_drive_hand else "STANDBY (Tap [X])"
+          imgui.ProgressBar(
+              float(s.pinch_closure_01),
+              imgui.Vec2(-1.0, 16.0),
+              f"2-DOF Parallel Jaw: {s.pinch_closure_01*100:.0f}% [{st_lbl}]  (d={s.pinch_curr_mm:.0f} / ref {s.pinch_open_ref_mm:.0f} mm)",
+          )
+        finally:
+          imgui.PopStyleColor(1)
+
       # ── 2. Self-Collision Guard Status ────────────────────────────────────
       imgui.Separator()
       clear_str = f"{s.min_clearance_mm:.1f} mm" if s.min_clearance_mm < 500.0 else ">500 mm"
@@ -689,7 +722,13 @@ class ViewerPlugin(plugin.ViewerPlugin):
         _colored_text(f"Aero Hand (16-DOF -> /right/joint_control) | {hand_status}", h_col)
       else:
         imgui.TextUnformatted("Aero Hand (16-DOF -> /right/joint_control) | sim only")
-      for lbl, key in [("Open", "open"), ("Pre-Grasp", "pregrasp"), ("Pinch", "pinch"), ("Grasp", "grasp")]:
+      for lbl, key in [
+          ("Open", "open"),
+          ("Claw Open", "claw_open"),
+          ("Claw Clamp", "claw_clamp"),
+          ("Pinch", "pinch"),
+          ("Grasp", "grasp"),
+      ]:
         if _toggle_button(lbl, f"hp_{key}", s.hand_preset == key, (0.16, 0.62, 0.42)):
           self.viewer.send_to_sim(user_messages.SetHandPreset(preset=key))
           self._initialized_from_sim = False
@@ -784,13 +823,28 @@ class ViewerPlugin(plugin.ViewerPlugin):
 
       # Live Hand Gate, Arm Clutch & Tactile Shoe Contact Banners
       if s.q3_drive_hand:
-        _colored_text("  HAND: LIVE (Right Bare Hand driving Aero Hand)", (0.30, 0.95, 0.55, 1.0))
+        if s.hand_control_mode == "pinch_2dof":
+          _colored_text(
+              f"  HAND: 2-DOF PARALLEL PINCH LIVE ({s.pinch_closure_01*100:.0f}% | d={s.pinch_curr_mm:.0f}/{s.pinch_open_ref_mm:.0f} mm)",
+              (0.30, 0.95, 0.55, 1.0),
+          )
+        else:
+          _colored_text("  HAND: LIVE (Full 5-Finger Right Hand driving Aero Hand)", (0.30, 0.95, 0.55, 1.0))
       else:
-        _colored_text("  HAND: STANDBY (Safe — press Left [X] or click Arm Hand when ready)", (0.98, 0.76, 0.26, 1.0))
+        _colored_text("  HAND: STANDBY (Hold Thumb+Index open & tap Left [X] to calibrate & go LIVE!)", (0.98, 0.76, 0.26, 1.0))
 
       if s.q3_clutch_engaged:
         eff_lbl = "Fine 0.40x (Trigger)" if s.xr_lc_trigger else f"{s.q3_arm_scale:.2f}x"
-        _colored_text(f"  ARM : CLUTCH HELD -> MOVING EE ({eff_lbl}, 360 deg SO(3))", (0.30, 0.95, 0.55, 1.0))
+        rot_lbl = (
+            f"Claw Soft-3D R={s.claw_roll_deg:+.0f} P={s.claw_pitch_deg:+.0f} Y={s.claw_yaw_deg:+.0f}"
+            if s.q3_rot_mode == "claw_soft3d"
+            else (
+                f"4-DOF Lock R={s.claw_roll_deg:+.0f} P={s.claw_pitch_deg:+.0f} Y={s.claw_yaw_deg:+.0f}"
+                if s.q3_rot_mode == "floor_claw_4dof"
+                else ("360 deg SO(3)" if s.q3_rot_mode == "free_6dof" else "3-DOF Pos")
+            )
+        )
+        _colored_text(f"  ARM : CLUTCH HELD -> MOVING EE ({eff_lbl}, {rot_lbl})", (0.30, 0.95, 0.55, 1.0))
       else:
         _colored_text("  ARM : HOLDING (Squeeze Left [GRIP] to move EE relative, release to rest)", (0.85, 0.82, 0.55, 1.0))
 
@@ -854,7 +908,7 @@ class ViewerPlugin(plugin.ViewerPlugin):
       )
       _render_ctrl_button_row(
           "Y [Red]",
-          "Upper Face Button -> TAP to Reset Arm to Ready (natural hover ready to go down)",
+          f"Upper Face -> 1x TAP: Cycle +X -> +-Y -> +Z (now: {s.claw_stick_axis}) | 2x TAP: High Ready",
           s.xr_lc_btn_y,
           None,
           s.xr_left_ctrl_active,
@@ -864,7 +918,7 @@ class ViewerPlugin(plugin.ViewerPlugin):
       sy = s.xr_lc_stick_xy[1] if len(s.xr_lc_stick_xy) >= 2 else 0.0
       _render_ctrl_button_row(
           "JOYSTICK [Gold]",
-          f"Press Joystick Down -> {'STOP' if s.q3_recording else 'START'} MCAP Rec (2x = Reset Shoe | x={sx:+.2f}, y={sy:+.2f})",
+          f"Click -> {'STOP' if s.q3_recording else 'START'} MCAP | L/R=Claw Yaw, U/D=Pitch ({s.claw_pitch_deg:.0f} deg)",
           s.xr_lc_btn_stick,
           None,
           s.xr_left_ctrl_active,
@@ -872,13 +926,24 @@ class ViewerPlugin(plugin.ViewerPlugin):
       )
       imgui.Separator()
 
-      # Solo-Operator 1-Click Ready / Reset Hand / Approach / Lift / Shelf Workflow Bar
-      imgui.TextUnformatted("Quick Resets & Assisted Flow:")
-      if _action_button("Reset Arm -> Ready", "wf_ready", self._click_ts, (0.20, 0.56, 0.78)):
+      # 3 Canonical Stick-Axis Parallel-Gripper Oracle Modes (+ Quick Resets)
+      imgui.TextUnformatted("3-Axis Parallel-Gripper Ready Poses (4-DOF Lock + Claw Open):")
+      if _action_button("1. Bottle (+Z Up)", "wf_stick_z", self._click_ts, (0.20, 0.56, 0.72), alpha=1.0):
+        self.viewer.send_to_sim(user_messages.Quest3Action(action="pick_stick_bottle"))
+        self._initialized_from_sim = False
+      imgui.SameLine()
+      if _action_button("2. Lateral (Y Base)", "wf_stick_y", self._click_ts, (0.20, 0.60, 0.54), alpha=1.0):
+        self.viewer.send_to_sim(user_messages.Quest3Action(action="pick_stick_lateral"))
+        self._initialized_from_sim = False
+      imgui.SameLine()
+      if _action_button("3. Forward (+X Shoe!)", "wf_stick_x", self._click_ts, (0.16, 0.68, 0.42), alpha=1.0):
+        self.viewer.send_to_sim(user_messages.Quest3Action(action="pick_stick_forward"))
+        self._initialized_from_sim = False
+      if _action_button("Reset Arm -> Ready", "wf_ready", self._click_ts, (0.20, 0.50, 0.72)):
         self.viewer.send_to_sim(user_messages.ApplyArmPreset(preset="ready"))
         self._initialized_from_sim = False
       imgui.SameLine()
-      if _action_button("Reset Hand -> Open", "wf_reset_hand", self._click_ts, (0.16, 0.60, 0.50)):
+      if _action_button("Reset Hand -> Open", "wf_reset_hand", self._click_ts, (0.16, 0.54, 0.66)):
         self.viewer.send_to_sim(user_messages.Quest3Action(action="reset_hand"))
         self._initialized_from_sim = False
       imgui.SameLine()
@@ -908,6 +973,11 @@ class ViewerPlugin(plugin.ViewerPlugin):
           drive_hand: bool | None = None,
           drive_arm: bool | None = None,
           drive_rot: bool | None = None,
+          rot_mode: str | None = None,
+          claw_roll_deg: float | None = None,
+          claw_pitch_deg: float | None = None,
+          claw_thumb_lock: bool | None = None,
+          hand_control_mode: str | None = None,
           precision_mode: bool | None = None,
           arm_scale: float | None = None,
           filter_preset: str | None = None,
@@ -924,6 +994,11 @@ class ViewerPlugin(plugin.ViewerPlugin):
                 drive_hand=s.q3_drive_hand if drive_hand is None else drive_hand,
                 drive_arm=s.q3_drive_arm if drive_arm is None else drive_arm,
                 drive_rot=s.q3_drive_rot if drive_rot is None else drive_rot,
+                rot_mode="" if rot_mode is None else rot_mode,
+                claw_roll_deg=-999.0 if claw_roll_deg is None else claw_roll_deg,
+                claw_pitch_deg=-999.0 if claw_pitch_deg is None else claw_pitch_deg,
+                claw_thumb_lock=claw_thumb_lock,
+                hand_control_mode="" if hand_control_mode is None else hand_control_mode,
                 precision_mode=s.q3_precision_mode if precision_mode is None else precision_mode,
                 arm_scale=self.ui_q3_arm_scale if arm_scale is None else arm_scale,
                 filter_preset=s.q3_filter_preset if filter_preset is None else filter_preset,
@@ -931,16 +1006,19 @@ class ViewerPlugin(plugin.ViewerPlugin):
             )
         )
 
-      # Prominent Safe Hand Gate + Agile/Fine Scale + Audio Row
+      # Prominent Safe Hand Gate + Gripper Mode (2-DOF Pinch Default) + Audio Row
       hand_lbl = "Hand: LIVE (Tap [X] -> Exit)" if s.q3_drive_hand else "Hand: STANDBY (Tap [X] -> Enter)"
       if _toggle_button(hand_lbl, "q3_dhand", s.q3_drive_hand, (0.16, 0.64, 0.42)):
         _send_q3(drive_hand=not s.q3_drive_hand)
       imgui.SameLine()
+      if _toggle_button("Pinch Parallel (2-DOF)", "q3_h_2dof", s.hand_control_mode == "pinch_2dof", (0.16, 0.68, 0.44)):
+        _send_q3(hand_control_mode="pinch_2dof")
+      imgui.SameLine()
+      if _toggle_button("Full 5-Finger", "q3_h_5f", s.hand_control_mode == "full_5f", (0.48, 0.48, 0.56)):
+        _send_q3(hand_control_mode="full_5f")
+      imgui.SameLine()
       if _toggle_button("Audio SFX", "q3_audio", s.audio_enabled, (0.22, 0.58, 0.48)):
         _send_q3(audio_enabled=not s.audio_enabled)
-      imgui.SameLine()
-      if _action_button("Test Chime + Vibe", "q3_beep", self._click_ts, (0.28, 0.38, 0.48)):
-        self.viewer.send_to_sim(user_messages.Quest3Action(action="test_sound"))
 
       imgui.TextUnformatted("Arm Gain:")
       imgui.SameLine()
@@ -951,6 +1029,47 @@ class ViewerPlugin(plugin.ViewerPlugin):
         if sc_val < 1.50:
           imgui.SameLine()
 
+      # Wrist Orientation Mode (Claw Soft-3D vs 4-DOF Lock vs 6-DOF Free vs 3-DOF Pos) + Parallel Thumb Lock
+      imgui.TextUnformatted("Wrist Mode:")
+      imgui.SameLine()
+      if _toggle_button("Claw Soft-3D", "q3_rm_soft3d", s.q3_rot_mode == "claw_soft3d", (0.16, 0.68, 0.44)):
+        _send_q3(rot_mode="claw_soft3d", claw_thumb_lock=True)
+      imgui.SameLine()
+      if _toggle_button("4-DOF Lock", "q3_rm_claw", s.q3_rot_mode == "floor_claw_4dof", (0.18, 0.58, 0.62)):
+        _send_q3(rot_mode="floor_claw_4dof", claw_thumb_lock=True)
+      imgui.SameLine()
+      if _toggle_button("6-DOF Free", "q3_rm_6dof", s.q3_rot_mode == "free_6dof", (0.72, 0.42, 0.22)):
+        _send_q3(rot_mode="free_6dof")
+      imgui.SameLine()
+      if _toggle_button("3-DOF Pos", "q3_rm_3dof", s.q3_rot_mode == "pos_3dof", (0.42, 0.48, 0.56)):
+        _send_q3(rot_mode="pos_3dof")
+      imgui.SameLine()
+      if _toggle_button("Thumb Lock (72 deg)", "q3_tlock", s.claw_thumb_lock, (0.18, 0.60, 0.66)):
+        _send_q3(claw_thumb_lock=not s.claw_thumb_lock)
+
+      if s.q3_rot_mode in ("claw_soft3d", "floor_claw_4dof"):
+        imgui.TextUnformatted("Stick Axis:")
+        imgui.SameLine()
+        for v_lbl, act_key, vr, vp in [
+            ("1. +Z Bottle", "pick_stick_bottle", -75.0, 45.0),
+            ("2. +-Y Lateral", "pick_stick_lateral", -5.0, 36.0),
+            ("3. +X Forward", "pick_stick_forward", 10.0, 28.0),
+        ]:
+          is_v = abs(s.claw_roll_deg - vr) < 8.0 and abs(s.claw_pitch_deg - vp) < 8.0
+          if _toggle_button(v_lbl, f"sa_{act_key}", is_v, (0.18, 0.64, 0.48)):
+            self.viewer.send_to_sim(user_messages.Quest3Action(action=act_key))
+          if act_key != "pick_stick_forward":
+            imgui.SameLine()
+        cr_ch, cr_val = imgui.SliderFloat("Claw Roll (deg)##claw_roll", float(s.claw_roll_deg), -90.0, 45.0)
+        cp_ch, cp_val = imgui.SliderFloat(
+            f"Claw Pitch (deg | Yaw={s.claw_yaw_deg:+.0f})##claw_pitch",
+            float(s.claw_pitch_deg),
+            10.0,
+            65.0,
+        )
+        if cr_ch or cp_ch:
+          _send_q3(claw_roll_deg=cr_val, claw_pitch_deg=cp_val)
+
       # Control Split & Clutch Selectors
       if _toggle_button("Split: L-Arm / R-Hand", "q3_m_split", s.q3_control_mode == "split_lr", (0.18, 0.58, 0.78)):
         _send_q3(control_mode="split_lr")
@@ -960,9 +1079,6 @@ class ViewerPlugin(plugin.ViewerPlugin):
       imgui.SameLine()
       if _toggle_button("Arm IK", "q3_darm", s.q3_drive_arm, (0.82, 0.48, 0.14)):
         _send_q3(drive_arm=not s.q3_drive_arm)
-      imgui.SameLine()
-      if _toggle_button("6-DOF Rot", "q3_drot", s.q3_drive_rot, (0.72, 0.42, 0.22)):
-        _send_q3(drive_rot=not s.q3_drive_rot)
 
       imgui.TextUnformatted("Arm Clutch:")
       imgui.SameLine()

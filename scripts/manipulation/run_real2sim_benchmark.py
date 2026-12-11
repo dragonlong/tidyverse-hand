@@ -66,9 +66,14 @@ def _make_policy(kind: str, head_mode: str = "fixed_down", log_dir: Optional[Pat
 def _run_floor_worker(task: dict[str, Any]) -> dict[str, Any]:
   pol_kind = str(task["policy_kind"])
   head_mode = str(task["head_mode"])
+  allow_base = bool(task.get("allow_base", False))
   vid_path = Path(task["video"]) if task.get("video") else None
   log_dir = Path(task["log_dir"]) if task.get("log_dir") else None
   pol = _make_policy(pol_kind, head_mode=head_mode, log_dir=log_dir)
+
+  extra_env_kw: dict[str, Any] = {}
+  if task.get("initial_base_pose") is not None:
+    extra_env_kw["initial_base_pose"] = tuple(task["initial_base_pose"])
 
   rep = run_episode(
       policy=pol,
@@ -78,14 +83,19 @@ def _run_floor_worker(task: dict[str, Any]) -> dict[str, Any]:
       seed=int(task["seed"]),
       max_time_s=float(task.get("max_time_s", 45.0)),
       record_video_path=vid_path,
+      spawn_xy=tuple(task["spawn_xy"]) if task.get("spawn_xy") is not None else None,
+      spawn_yaw_rad=task.get("spawn_yaw_rad"),
       robot_version="v03",
       head_mode=head_mode,
+      allow_base=allow_base,
+      env_kwargs=extra_env_kw or None,
   )
   out = rep.to_dict()
   out["suite"] = "floor"
   out["shoe_type"] = "sand" if "sand" in task["obj_name"] else "olive"
   out["policy_kind"] = pol_kind
   out["head_mode"] = head_mode
+  out["allow_base"] = allow_base
   if hasattr(pol, "get_run_summary"):
     s = pol.get_run_summary()
     out["strategy"] = s.get("strategy", "")
@@ -103,6 +113,7 @@ def _run_floor_worker(task: dict[str, Any]) -> dict[str, Any]:
 def _run_shelf_worker(task: dict[str, Any]) -> dict[str, Any]:
   pol_kind = str(task["policy_kind"])
   head_mode = str(task["head_mode"])
+  allow_base = bool(task.get("allow_base", False))
   vid_path = Path(task["video"]) if task.get("video") else None
   log_dir = Path(task["log_dir"]) if task.get("log_dir") else None
   pol = _make_policy(pol_kind, head_mode=head_mode, log_dir=log_dir)
@@ -119,6 +130,9 @@ def _run_shelf_worker(task: dict[str, Any]) -> dict[str, Any]:
       shelf_pair_mode=True,
       shelf_asset="real",
       shelf_tier=int(task.get("shelf_tier", 2)),
+      rack_pos=tuple(task["rack_pos"]) if task.get("rack_pos") is not None else None,
+      allow_base=allow_base,
+      initial_base_pose=tuple(task["initial_base_pose"]) if task.get("initial_base_pose") is not None else None,
       record_video_path=vid_path,
   )
   try:
@@ -132,13 +146,17 @@ def _run_shelf_worker(task: dict[str, Any]) -> dict[str, Any]:
             "max_yam_vel": env.max_yam_vel,
             "robot_version": "v03",
             "head_mode": head_mode,
+            "allow_base": env.allow_base,
+            "max_base_lin_vel": env.max_base_lin_vel,
+            "max_base_ang_vel": env.max_base_ang_vel,
             "task_mode": "shelf_pair",
             "shelf_asset": "real",
             "shelf_tier": int(task.get("shelf_tier", 2)),
         },
     )
     status = "running"
-    n_steps = int(round(float(task.get("max_time_s", 75.0)) / 0.05))
+    default_shelf_t = 120.0 if allow_base else 75.0
+    n_steps = int(round(float(task.get("max_time_s", default_shelf_t)) / 0.05))
     for _ in range(n_steps):
       act, status = pol.act(obs)
       obs, _ = env.step(act, duration_s=0.05)
@@ -155,6 +173,7 @@ def _run_shelf_worker(task: dict[str, Any]) -> dict[str, Any]:
   out["shoe_type"] = "sand" if "sand" in task["obj_name"] else "olive"
   out["policy_kind"] = pol_kind
   out["head_mode"] = head_mode
+  out["allow_base"] = allow_base
   if hasattr(pol, "get_run_summary"):
     s = pol.get_run_summary()
     out["strategy"] = s.get("strategy", "")
@@ -177,6 +196,8 @@ def _build_floor_tasks(
     seeds: list[int],
     out_dir: Path,
     record_videos: bool = True,
+    allow_base: bool = False,
+    max_time_s: float = 45.0,
 ) -> list[dict[str, Any]]:
   tasks: list[dict[str, Any]] = []
   for reg in regimes:
@@ -189,10 +210,12 @@ def _build_floor_tasks(
           tasks.append({
               "policy_kind": policy_kind,
               "head_mode": head_mode,
+              "allow_base": allow_base,
               "obj_name": obj,
               "obj_state": st,
               "regime": reg,
               "seed": sd,
+              "max_time_s": max_time_s,
               "video": vid,
               "log_dir": ldir,
           })
@@ -206,6 +229,8 @@ def _build_shelf_tasks(
     seeds: list[int],
     out_dir: Path,
     record_videos: bool = True,
+    allow_base: bool = False,
+    max_time_s: float = 75.0,
 ) -> list[dict[str, Any]]:
   """Real 4-tier shoe-rack Layer-2 pair alignment tasks across both real shoe pairs (L/R)."""
   # Varied sweet-spot floor positions & orientations (strictly non-oracle; sampled deterministically per seed)
@@ -233,13 +258,14 @@ def _build_shelf_tasks(
         tasks.append({
             "policy_kind": policy_kind,
             "head_mode": head_mode,
+            "allow_base": allow_base,
             "obj_name": obj,
             "obj_state": "upright",
             "regime": reg,
             "seed": sd,
             "spawn_xy": sxy,
             "shelf_tier": 2,
-            "max_time_s": 75.0,
+            "max_time_s": max_time_s,
             "video": vid,
             "log_dir": ldir,
         })
@@ -321,11 +347,20 @@ def main() -> int:
   p.add_argument("--floor-states", nargs="+", default=["upright", "on_side_left", "on_side_right", "upside_down"])
   p.add_argument("--floor-seeds", type=int, default=3)
   p.add_argument("--shelf-seeds", type=int, default=3)
+  p.add_argument("--allow-base", action="store_true", help="Enable holonomic TidyBot2 mobile base in sim (default OFF)")
+  p.add_argument("--floor-max-time-s", type=float, default=45.0, help="Per-episode timeout for floor suite (default 45.0 s)")
+  p.add_argument("--shelf-max-time-s", type=float, default=None, help="Per-episode timeout for shelf suite (default 75.0 s Base OFF, 160.0 s Base ON)")
   p.add_argument("--workers", type=int, default=6)
   p.add_argument("--no-videos", action="store_true")
   p.add_argument("--tag", type=str, default="run")
   p.add_argument("--out-dir", type=Path, default=REPO_ROOT / "logs" / "real2sim_bench")
   args = p.parse_args()
+
+  shelf_max_time_s = (
+      float(args.shelf_max_time_s)
+      if args.shelf_max_time_s is not None
+      else (160.0 if args.allow_base else 75.0)
+  )
 
   run_dir = args.out_dir / args.tag
   run_dir.mkdir(parents=True, exist_ok=True)
@@ -336,6 +371,7 @@ def main() -> int:
       _build_floor_tasks(
           args.policy, args.head_mode, list(args.regimes), list(args.floor_states),
           list(range(args.floor_seeds)), run_dir, record_videos=not args.no_videos,
+          allow_base=args.allow_base, max_time_s=float(args.floor_max_time_s),
       )
       if args.suite in ("all", "floor")
       else []
@@ -344,17 +380,19 @@ def main() -> int:
       _build_shelf_tasks(
           args.policy, args.head_mode, list(args.regimes),
           list(range(args.shelf_seeds)), run_dir, record_videos=not args.no_videos,
+          allow_base=args.allow_base, max_time_s=shelf_max_time_s,
       )
       if args.suite in ("all", "shelf")
       else []
   )
 
+  base_label = "Base ON (holonomic <=0.15m/s)" if args.allow_base else "Base OFF"
   print(
       f"=== DragonBot V0.3 Real2Sim Benchmark ({args.tag}) ===\n"
-      f"  Policy      : {args.policy} (robot=v03, head_mode={args.head_mode}, Base OFF)\n"
+      f"  Policy      : {args.policy} (robot=v03, head_mode={args.head_mode}, {base_label})\n"
       f"  Regimes     : {args.regimes}\n"
-      f"  Floor tasks : {len(floor_tasks)} ({args.floor_states})\n"
-      f"  Shelf tasks : {len(shelf_tasks)} (real shoe_shelf_mujoco Layer 2, z=35.95 cm, 17 cm bay)\n"
+      f"  Floor tasks : {len(floor_tasks)} ({args.floor_states}, max_t={args.floor_max_time_s:.0f}s)\n"
+      f"  Shelf tasks : {len(shelf_tasks)} (real shoe_shelf_mujoco Layer 2, z=35.95 cm, 17 cm bay, max_t={shelf_max_time_s:.0f}s)\n"
       f"  Workers     : {args.workers}",
       flush=True,
   )
@@ -385,6 +423,7 @@ def main() -> int:
       "policy": args.policy,
       "robot_version": "v03",
       "head_mode": args.head_mode,
+      "allow_base": bool(args.allow_base),
       "elapsed_wall_s": round(time.monotonic() - t0, 1),
       "summary": {
           "floor": _summarize(floor_results) if floor_results else None,

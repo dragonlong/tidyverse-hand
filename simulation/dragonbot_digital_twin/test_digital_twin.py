@@ -97,8 +97,11 @@ def test_scene_compile() -> None:
   assert len(hand_act_ids) == 7
 
   # Verify all solo-operator workflow presets pass V0.3 CollisionGuard (pickup 5mm margin)
-  g_pick = DragonbotCollisionGuard(xml_path=DRAGONBOT_V03_XML, floor_clearance_m=0.005)
+  g_pick = DragonbotCollisionGuard(xml_path=DRAGONBOT_V03_XML, floor_clearance_m=0.020, finger_floor_clearance_m=-0.005)
   for pname, pq in [
+      ("pick_bottle", [0.3885, 2.5451, 1.1743, 0.4460, 0.5915, -0.5693]),
+      ("pick_lateral", [0.1653, 2.3940, 0.7619, 1.0983, 0.0611, -0.0410]),
+      ("pick_forward", [0.4187, 2.5463, 1.3398, -0.0403, 1.0665, 1.4868]),
       ("shoe_approach", [0.08, 2.45, 1.15, 0.20, 0.0, 0.0]),
       ("lift", [0.08, 1.45, 1.25, -0.25, 0.0, 0.0]),
       ("shelf_approach", [0.92, 1.80, 1.28, 0.05, 0.0, 0.0]),
@@ -404,9 +407,9 @@ def test_quest3_anti_jitter_and_occlusion_guard() -> None:
 
 
 def test_real_hand_safety_sanitizer() -> None:
-  """Verifies strict physical thumb_abd [10.5, 74 deg] and thumb_cmc_flex [0, 15 deg] clamps."""
+  """Verifies strict physical thumb_abd [10.5, 74 deg], thumb_cmc_flex <=15 deg & 2-DOF pinch map."""
   import math
-  from sim_plugin import sanitize_real_hand_q16
+  from sim_plugin import pinch_dist_to_parallel_sliders, sanitize_real_hand_q16
 
   # Extreme/out-of-bounds/NaN inputs must be strictly bounded
   bad = [0.0, 0.85, float("nan"), 3.2] + [-0.5] * 6 + [2.5] * 6
@@ -419,7 +422,15 @@ def test_real_hand_safety_sanitizer() -> None:
   over_abd = [math.radians(95.0)] + [0.0] * 15
   out2 = sanitize_real_hand_q16(over_abd)
   assert abs(math.degrees(out2[0]) - 74.0) < 1e-3, f"thumb_abd above 74 deg: {math.degrees(out2[0])}"
-  print("[PASS] Real Aero Hand hardware safety sanitizer (thumb_abd 10.5..74 deg, thumb_cmc_flex <=15 deg)")
+
+  # Reduced 2-DOF Parallel-Gripper Pinch mapping
+  u0, sl0 = pinch_dist_to_parallel_sliders(0.100, open_ref_m=0.100)
+  assert u0 == 0.0 and abs(sl0[0] - 0.74) < 1e-6 and sl0[1] == 0.0 and len(set(sl0[2:])) == 1
+  u5, sl5 = pinch_dist_to_parallel_sliders(0.061, open_ref_m=0.100)
+  assert 0.40 < u5 < 0.55 and sl5[1] > 0.35 and sl5[2] > 0.45 and len(set(sl5[2:])) == 1
+  u1, sl1 = pinch_dist_to_parallel_sliders(0.018, open_ref_m=0.100)
+  assert u1 == 1.0 and abs(sl1[0] - 0.74) < 1e-6 and sl1[1] >= 0.85 and min(sl1[2:]) >= 0.94
+  print("[PASS] Real Aero Hand safety sanitizer + Reduced 2-DOF Parallel-Gripper Pinch controller")
 
 
 def test_two_tier_floor_guard_and_mcap() -> None:

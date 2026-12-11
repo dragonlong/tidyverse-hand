@@ -112,10 +112,29 @@ class SimDragonbotEnv:
       rack_pos: Optional[tuple[float, float, float]] = None,
       partner_xy: Optional[tuple[float, float]] = None,
       partner_yaw_rad: Optional[float] = None,
+      allow_base: bool = False,
+      max_base_lin_vel: float = 0.15,
+      max_base_ang_vel: float = 0.45,
+      initial_base_pose: Optional[tuple[float, float, float]] = None,
+      base_arena_xy: tuple[tuple[float, float], tuple[float, float]] = ((-1.0, 2.0), (-1.5, 1.5)),
   ) -> None:
     self.robot_version: RobotVersion = robot_version
     self.robot_xml: Path = get_dragonbot_xml(robot_version)
     self.head_mode: HeadMode = head_mode
+    self.allow_base: bool = bool(allow_base)
+    self.max_base_lin_vel: float = max(0.0, float(max_base_lin_vel))
+    self.max_base_ang_vel: float = max(0.0, float(max_base_ang_vel))
+    self._init_base_pose = (
+        np.array([float(v) for v in initial_base_pose], dtype=np.float64).reshape(3)
+        if initial_base_pose is not None
+        else np.zeros(3, dtype=np.float64)
+    )
+    self.base_arena_xy = (
+        (float(base_arena_xy[0][0]), float(base_arena_xy[0][1])),
+        (float(base_arena_xy[1][0]), float(base_arena_xy[1][1])),
+    )
+    self.base_pose_cmd = self._init_base_pose.copy()
+    self._base_vel_local_cur = np.zeros(3, dtype=np.float64)
     self._init_head_pt = (
         clamp_head_pan_tilt(initial_head_pan_tilt_rad)
         if initial_head_pan_tilt_rad is not None
@@ -233,7 +252,12 @@ class SimDragonbotEnv:
     # External side camera for rollout diagnostic videos (NEVER exposed in Observation!)
     ext_cam = spec.worldbody.add_camera()
     ext_cam.name = "ext_side_cam"
-    if self.shelf_pair_mode:
+    if self.shelf_pair_mode and self.allow_base:
+      # Wide mobile-manipulation vantage covering floor approach, 90-deg turn, and 4-tier rack
+      ext_cam.pos = [1.10, -1.25, 0.92]
+      fwd = np.array([-0.68, 1.37, -0.64], dtype=np.float64)
+      ext_cam.fovy = 56.0
+    elif self.shelf_pair_mode:
       # Wider vantage showing BOTH floor sweet spot and 3-layer wooden shoe rack on left!
       ext_cam.pos = [0.95, -1.05, 0.80]
       fwd = np.array([-0.46, 1.24, -0.56], dtype=np.float64)
@@ -342,6 +366,7 @@ class SimDragonbotEnv:
 
     self.model = spec.compile()
     self.data = mujoco.MjData(self.model)
+    self._fk_data = mujoco.MjData(self.model)
 
     # Resolve actuator & head joint indices dynamically (handles both V0.2 nu=16 and V0.3 nu=18!)
     self._hand_act_ids = find_hand_actuator_ids(self.model)
@@ -436,7 +461,7 @@ class SimDragonbotEnv:
     K = _cam_K_for_mj_fovy(fovy, self.render_w, self.render_h)
     cur_head_pt = self._get_head_pan_tilt()
     T_base_cam = camera_pose_opencv_in_base(
-        self.model, self.data.qpos[3:9], cam_name, head_pan_tilt_rad=cur_head_pt
+        self.model, self.data.qpos[3:9], cam_name, data=self._fk_data, head_pan_tilt_rad=cur_head_pt
     )
     T_base_cam[:3, 3] += self._cam_pos_jitter.get(cam_name, np.zeros(3))
 
@@ -531,9 +556,14 @@ class SimDragonbotEnv:
         f"t={self.data.time:5.2f}s | {self.obj_name} ({self.obj_state}) | {self.regime.name} | "
         f"maxZ={z_low*100:4.1f}cm hold={hold_s:3.1f}s | latch={'YES!' if self.hand_sim.latched else 'no'}"
     )
+    base_tag = (
+        f" | base=({self.data.qpos[0]:+.2f},{self.data.qpos[1]:+.2f},{math.degrees(self.data.qpos[2]):+.0f}d)"
+        if self.allow_base
+        else ""
+    )
     line2 = (
         f"mA: th_a={ma[0]:4.0f} th_f={ma[2]:4.0f} idx={ma[3]:4.0f} mid={ma[4]:4.0f} "
-        f"rng={ma[5]:4.0f} pnk={ma[6]:4.0f} (cap={self.regime.i_latch_ma:.0f}) {label}"
+        f"rng={ma[5]:4.0f} pnk={ma[6]:4.0f} (cap={self.regime.i_latch_ma:.0f}){base_tag} {label}"
     )
     dr.text((8, 6), line1, fill=(130, 245, 165) if not self.hand_sim.latched else (255, 95, 95))
     dr.text((8, 25), line2, fill=(220, 225, 235))
@@ -573,7 +603,7 @@ class SimDragonbotEnv:
       act_deg = self.hand_sim.read_actuations_deg(self.data)
       self.hand_sim.apply_torque_limits(self.model, act_deg, self.hand_torque_limit_cmd)
 
-      self.data.ctrl[0:3] = 0.0
+      self.data.ctrl[0:3] = self.base_pose_cmd
       self.data.ctrl[3:9] = self.q_cmd
       if self._head_act_ids is not None and self.head_pt_cmd is not None:
         self.data.ctrl[self._head_act_ids[0]] = float(self.head_pt_cmd[0])
@@ -608,9 +638,11 @@ class SimDragonbotEnv:
     self.q_cmd = ARM_POSES["unfold"].copy()
     self.hand_sliders_cmd = HAND_OPEN_SLIDERS.copy()
     self.hand_torque_limit_cmd = None
-    self.data.qpos[0:3] = 0.0
+    self.base_pose_cmd = self._init_base_pose.copy()
+    self._base_vel_local_cur[:] = 0.0
+    self.data.qpos[0:3] = self.base_pose_cmd
     self.data.qpos[3:9] = self.q_cmd
-    self.data.ctrl[0:3] = 0.0
+    self.data.ctrl[0:3] = self.base_pose_cmd
     self.data.ctrl[3:9] = self.q_cmd
     if self._head_qpos_ids is not None and self._head_act_ids is not None:
       self.head_pt_cmd = self._init_head_pt.copy()
@@ -670,6 +702,7 @@ class SimDragonbotEnv:
           policy_name=policy_name,
           head_mode=self.head_mode,
           target_shelf_z=tgt_sz,
+          target_tier=self.shelf_tier,
       )
     else:
       self.shelf_grader = None
@@ -681,7 +714,39 @@ class SimDragonbotEnv:
     info = StepInfo()
 
     if action.base_vel_local is not None:
-      info.safety_event = "base_vel_local ignored (stationary sweet-spot mode)"
+      if not self.allow_base:
+        info.safety_event = "base_vel_local ignored (stationary sweet-spot mode)"
+      else:
+        v_req = np.asarray(action.base_vel_local, dtype=np.float64).reshape(3).copy()
+        lin_norm = math.hypot(float(v_req[0]), float(v_req[1]))
+        if lin_norm > self.max_base_lin_vel and self.max_base_lin_vel > 0.0:
+          scale = self.max_base_lin_vel / lin_norm
+          v_req[0] *= scale
+          v_req[1] *= scale
+        elif self.max_base_lin_vel <= 0.0:
+          v_req[0] = 0.0
+          v_req[1] = 0.0
+        v_req[2] = float(np.clip(v_req[2], -self.max_base_ang_vel, self.max_base_ang_vel))
+
+        # Smooth acceleration ramp (faster decel to 0 so stopping before grasp is crisp)
+        stopping = (lin_norm < 1e-6 and abs(float(v_req[2])) < 1e-6)
+        a_lin = 1.2 if stopping else 0.6
+        a_ang = 3.6 if stopping else 1.8
+        max_dv = np.array([a_lin * dur, a_lin * dur, a_ang * dur], dtype=np.float64)
+        v_cmd = self._base_vel_local_cur + np.clip(v_req - self._base_vel_local_cur, -max_dv, max_dv)
+        self._base_vel_local_cur = v_cmd
+
+        yaw = float(self.data.qpos[2])
+        cy, sy = math.cos(yaw), math.sin(yaw)
+        wx = cy * float(v_cmd[0]) - sy * float(v_cmd[1])
+        wy = sy * float(v_cmd[0]) + cy * float(v_cmd[1])
+        # Integrate joint_th continuously (NEVER wrap across +-pi to avoid 2*pi position-actuator whip-spin!)
+        cand = self.base_pose_cmd + np.array([wx * dur, wy * dur, float(v_cmd[2]) * dur], dtype=np.float64)
+        cand[0] = float(np.clip(cand[0], self.base_arena_xy[0][0], self.base_arena_xy[0][1]))
+        cand[1] = float(np.clip(cand[1], self.base_arena_xy[1][0], self.base_arena_xy[1][1]))
+        self.base_pose_cmd = cand
+    elif self.allow_base:
+      self._base_vel_local_cur[:] = 0.0
 
     # 1. Hand command (clamped strictly; ignored if bridge latched open)
     if not self.hand_sim.latched:
@@ -818,7 +883,7 @@ class SimDragonbotEnv:
         hand_temps_c=self.hand_sim.temps_c.copy(),
         hand_latched=self.hand_sim.latched,
         cameras=cam_dict,
-        base_pose_world=None,
+        base_pose_world=(self.data.qpos[0:3].copy() if self.allow_base else None),
         task_instruction=self._task_instruction,
         head_pan_tilt_rad=self._get_head_pan_tilt(),
     )
@@ -833,6 +898,9 @@ class SimDragonbotEnv:
 
   def safe_park(self) -> None:
     """Opens hand and smoothly transits via `unfold` -> `home [0..0]`."""
+    self._base_vel_local_cur[:] = 0.0
+    if self.allow_base:
+      self.base_pose_cmd = self.data.qpos[0:3].copy()
     self.hand_sliders_cmd = HAND_OPEN_SLIDERS.copy()
     self._physics_step_n(150)
     for wp in plan_unfold_waypoints(self.q_cmd, ARM_POSES["home"]):

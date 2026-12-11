@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import time
 
@@ -74,6 +76,15 @@ _WATCH_FILES = [
 ARM_PRESETS = {
     "home":           np.array([0.00, 0.00, 0.00,  0.00, 0.00, 0.0], dtype=np.float64),
     "ready":          np.array([0.10, 1.65, 1.35, -0.35, 0.18, 0.0], dtype=np.float64),
+    # 3 Canonical Stick-Axis Parallel-Gripper Oracle Hover Poses
+    # (ALL verified 6/6 SMOOTH across X/Y/Z/Roll/Pitch/Yaw, 0 guard blocks, & coplanar 5-tip floor plane!):
+    #   1. Stick +Z Vertical (Standing Bottle):       rpy=[-75, +45, -35] deg (56.1 deg margin)
+    #   2. Stick +-Y Lateral (Coplanar 5-Tip Floor):  rpy=[ -5, +36,   0] deg (th-4f +7.7/+1.6mm, 27.1 deg margin)
+    #   3. Stick +X Forward (Coplanar 5-Tip Shoe!):   rpy=[+10, +28, -64] deg (th-4f -2.3/-0.5mm, 4f_lvl 4.2mm, 4/4 lift +14.2cm!)
+    "pick_bottle":    np.array([0.3885, 2.5451, 1.1743,  0.4460, 0.5915, -0.5693], dtype=np.float64),
+    "pick_lateral":   np.array([0.1653, 2.3940, 0.7619,  1.0983, 0.0611, -0.0410], dtype=np.float64),
+    "pick_forward":   np.array([0.4187, 2.5463, 1.3398, -0.0403, 1.0665,  1.4868], dtype=np.float64),
+    "pick_ready":     np.array([0.4187, 2.5463, 1.3398, -0.0403, 1.0665,  1.4868], dtype=np.float64),
     "shoe_approach":  np.array([0.08, 2.45, 1.15,  0.20, 0.00, 0.0], dtype=np.float64),
     "lift":           np.array([0.08, 1.45, 1.25, -0.25, 0.00, 0.0], dtype=np.float64),
     "shelf_approach": np.array([0.92, 1.80, 1.28,  0.05, 0.00, 0.0], dtype=np.float64),
@@ -81,13 +92,22 @@ ARM_PRESETS = {
     "floor":          np.array([0.00, 2.35, 1.15,  0.45, 0.00, 0.0], dtype=np.float64),
 }
 
+# Canonical Stick-Axis Parallel-Gripper Orientation Presets: (roll_deg, pitch_deg, yaw_deg, preset_key, label)
+STICK_AXIS_PRESETS: dict[str, tuple[float, float, float, str, str]] = {
+    "bottle_z":  (-75.0, 45.0, -35.0, "pick_bottle",  "1. Stick +Z (Standing Bottle)"),
+    "lateral_y": ( -5.0, 36.0,   0.0, "pick_lateral", "2. Stick +-Y (Coplanar 5-Tip Lateral)"),
+    "forward_x": ( 10.0, 28.0, -64.0, "pick_forward", "3. Stick +X (Coplanar 5-Tip Forward Shoe)"),
+}
+
 # Aero Hand slider presets: [thumb_abd, thumb_flex, index, middle, ring, pinky]
 # Canonical V0.3 thumb_abd safe bounds: [0.105, 0.740] -> [10.5 deg, 74.0 deg].
 HAND_SLIDER_PRESETS = {
-    "open":     [0.105, 0.00, 0.00, 0.00, 0.00, 0.00],
-    "pregrasp": [0.72,  0.00, 0.00, 0.00, 0.00, 0.00],
-    "pinch":    [0.74,  0.72, 0.78, 0.15, 0.10, 0.10],
-    "grasp":    [0.74,  0.80, 0.85, 0.85, 0.85, 0.82],
+    "open":       [0.105, 0.00, 0.00, 0.00, 0.00, 0.00],
+    "pregrasp":   [0.72,  0.00, 0.00, 0.00, 0.00, 0.00],
+    "claw_open":  [0.74,  0.00, 0.10, 0.10, 0.10, 0.10],
+    "claw_clamp": [0.74,  0.85, 0.94, 0.94, 0.94, 0.94],
+    "pinch":      [0.74,  0.72, 0.78, 0.15, 0.10, 0.10],
+    "grasp":      [0.74,  0.80, 0.85, 0.85, 0.85, 0.82],
 }
 
 HAND_OPEN_CTRL = np.array([0.107446, 0.108143, 0.107442, 0.109290, 0.00, 0.038356, 0.109869])
@@ -121,6 +141,31 @@ def sanitize_real_hand_q16(q16: list[float]) -> list[float]:
       v = float(np.clip(v, 0.0, REAL_FINGER_JOINT_MAX_RAD))
     out.append(v)
   return out
+
+
+def pinch_dist_to_parallel_sliders(
+    pinch_dist_m: float,
+    open_ref_m: float,
+    closed_ref_m: float = 0.022,
+) -> tuple[float, list[float]]:
+  """Maps normalized Right-Hand Thumb-Index tip distance -> 2-DOF Parallel-Gripper sliders.
+
+  Captures the operator's comfortable open thumb-index span ``open_ref_m`` as ``0.0``
+  (standby Claw Open) and pinching together (<= ``closed_ref_m``) as ``1.0`` (max-bend
+  symmetric parallel clamp). Couples all 4 fingers cleanly as Jaw A and thumb flex as
+  Jaw B while holding thumb abduction fixed at 74 deg perpendicular opposition.
+  """
+  ref = float(np.clip(open_ref_m, 0.060, 0.160))
+  span = max(ref - float(closed_ref_m), 0.035)
+  u = float(np.clip((ref - float(pinch_dist_m)) / span, 0.0, 1.0))
+  if u < 0.05:
+    u = 0.0
+  else:
+    u = (u - 0.05) / 0.95
+  th_abd = float(THUMB_ABD_SLIDER_MAX)  # 0.74 -> 74 deg perpendicular opposition
+  th_bend = float(np.clip(0.88 * u, 0.0, 0.90))
+  f4_bend = float(np.clip(0.08 + 0.88 * u, 0.0, 0.98))
+  return u, [th_abd, th_bend, f4_bend, f4_bend, f4_bend, f4_bend]
 
 HAND_JOINT_NAMES_16 = [
     "hand_right_thumb_cmc_abd",
@@ -208,6 +253,15 @@ class SimPlugin(plugin.SimPlugin):
   hand_preset: str = "open"
   hand_sliders: list[float] = HAND_SLIDER_PRESETS["open"].copy()
   hand_sliders_cmd: np.ndarray = np.array(HAND_SLIDER_PRESETS["open"], dtype=np.float64)
+  # Reduced 2-DOF Parallel-Gripper Pinch Control (DEFAULT!):
+  # Captures Thumb-Index tip distance when entering Hand LIVE as 1.0 open unit,
+  # then maps pinch closure [0..1] smoothly to (4-finger bend, thumb bend).
+  hand_control_mode: str = "pinch_2dof"  # "pinch_2dof" (DEFAULT) | "full_5f"
+  _pinch_open_ref_m: float = 0.095
+  _pinch_ref_pending: bool = False
+  _pinch_curr_m: float = 0.095
+  _pinch_closure_01: float = 0.0
+  _pinch_prev_clamped: bool = False
   _hand_curr_ema: np.ndarray = np.zeros(7, dtype=np.float64)
   base_pose_cmd: np.ndarray = np.zeros(3, dtype=np.float64)
   base_jog_vel: np.ndarray = np.zeros(3, dtype=np.float64)
@@ -258,6 +312,16 @@ class SimPlugin(plugin.SimPlugin):
   q3_drive_hand: bool = False          # SAFE STANDBY on boot! Tap L-Mid Pinch or click button when ready
   q3_drive_arm: bool = True
   q3_drive_rot: bool = True
+  q3_rot_mode: str = "free_6dof"       # "claw_soft3d" | "floor_claw_4dof" | "free_6dof" | "pos_3dof"
+  claw_stick_axis: str = "forward_x"   # "forward_x" | "lateral_y" | "bottle_z"
+  claw_roll_deg: float = 10.0
+  claw_pitch_deg: float = 28.0
+  claw_yaw_deg: float = -64.0
+  claw_thumb_lock: bool = False
+  _q3_roll_anchor_deg: float = 10.0
+  _q3_pitch_anchor_deg: float = 28.0
+  _q3_yaw_anchor_deg: float = -64.0
+  _xr_last_y_tap_ts: float = 0.0
   q3_precision_mode: bool = False      # Agile 1.50x by default (hold TRIGGER for Fine 0.40x!)
   q3_arm_scale: float = 1.50
   q3_filter_preset: str = "balanced"
@@ -576,6 +640,69 @@ class SimPlugin(plugin.SimPlugin):
     self.safety_guard_alert = f"{reason}Aero Hand RESET -> OPEN (10.5 deg) & STANDBY"
     self.q3_status_msg = self.safety_guard_alert
 
+  def _enter_pick_ready_claw(self, reason: str = "", stick_mode: str = "forward_x") -> None:
+    """Prepares YAM + Aero Hand into one of the 3 Canonical Stick-Axis Parallel-Gripper modes!
+
+    stick_mode:
+      - "bottle_z"  : Stick +Z Vertical (standing bottles/cups)
+      - "lateral_y" : Stick +-Y Lateral (objects parallel to mobile base front)
+      - "forward_x" : Stick +X Forward  (forward-facing objects like the sim shoe — default!)
+    """
+    armed_now = self._is_armed_live()
+    if armed_now and not self.send_arm_real:
+      self.safety_guard_alert = "Blocked Pick-Ready: Send Arm Cmd (Real) is OFF (Stage 2 Hand-Only)"
+      self.q3_status_msg = self.safety_guard_alert
+      if self.audio is not None:
+        self.audio.play("boundary")
+      return
+    r_deg, p_deg, y_deg, preset_key, lbl = STICK_AXIS_PRESETS.get(
+        stick_mode, STICK_AXIS_PRESETS["forward_x"]
+    )
+    self.claw_stick_axis = stick_mode if stick_mode in STICK_AXIS_PRESETS else "forward_x"
+    self.q3_rot_mode = "claw_soft3d"
+    self.q3_drive_rot = True
+    self.claw_roll_deg = r_deg
+    self.claw_pitch_deg = p_deg
+    self.claw_yaw_deg = y_deg
+    self.claw_thumb_lock = True
+    # Engage Two-Tier Floor Scoop guard (rigid wrist/D435 >= 20 mm, compliant tips -5 mm)
+    self.floor_clearance_mm = 20.0
+    self.finger_floor_clearance_mm = -5.0
+    if self.guard is not None:
+      self.guard.set_margins(floor_clearance_m=0.020, finger_floor_clearance_m=-0.005)
+    # Pre-shape Aero Hand into wide 17cm parallel-jaw standby claw (STANDBY until user taps [X])
+    self.q3_drive_hand = False
+    self.hand_preset = "claw_open"
+    self.hand_sliders = list(HAND_SLIDER_PRESETS["claw_open"])
+    self._go_to_arm_preset(
+        preset_key,
+        status_prefix=(
+            f"{reason}{lbl} | Soft-3D (XYZ + 1x Yaw + 0.35x Tilt) | R={r_deg:+.0f} P={p_deg:+.0f} Y={y_deg:+.0f}"
+        ),
+    )
+    if self.audio_enabled and shutil.which("say"):
+      spoken = {
+          "forward_x": "Forward X",
+          "lateral_y": "Lateral Y",
+          "bottle_z": "Bottle Z",
+      }.get(self.claw_stick_axis, "Forward X")
+      try:
+        subprocess.Popen(["say", "-r", "235", spoken], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+      except Exception:
+        pass
+    if self.webxr is not None:
+      self.webxr.send_haptic(0.65, 70)
+
+  def _cycle_stick_axis(self, reason: str = "") -> None:
+    """Cycles cleanly through +X Forward -> +-Y Lateral -> +Z Bottle on a single [Y] tap!"""
+    order = ("forward_x", "lateral_y", "bottle_z")
+    if self.q3_rot_mode not in ("claw_soft3d", "floor_claw_4dof") or float(self.q_cmd[1]) < 0.50:
+      next_mode = "forward_x"
+    else:
+      idx = order.index(self.claw_stick_axis) if self.claw_stick_axis in order else 0
+      next_mode = order[(idx + 1) % len(order)]
+    self._enter_pick_ready_claw(reason=reason, stick_mode=next_mode)
+
   def _update_mocap(self, data: mujoco.MjData) -> None:
     if self._mocap_id < 0:
       return
@@ -736,6 +863,15 @@ class SimPlugin(plugin.SimPlugin):
         math.radians(float(ev.tilt_deg)),
     ])
 
+  def _get_live_right_pinch_m(self) -> float | None:
+    xr = self.webxr.get_state() if self.webxr is not None else None
+    if xr is not None and xr.right_hand.active:
+      return float(xr.right_hand.pinch_dist_m)
+    q3 = self.quest3.get_state() if self.quest3 is not None else None
+    if q3 is not None and q3.right.active:
+      return float(q3.right.pinch_dist_m)
+    return None
+
   def _set_hand_live(self, want_live: bool, reason: str = "") -> None:
     if want_live == self.q3_drive_hand:
       return
@@ -744,10 +880,26 @@ class SimPlugin(plugin.SimPlugin):
       # Smooth 0.40 s blend-in so fingers NEVER snap abruptly from open/standby!
       self._q3_hand_ramp_t0 = time.monotonic()
       self._q3_hand_ramp_from = np.asarray(self.hand_sliders_cmd, dtype=np.float64).copy()
+      self._pinch_closure_01 = 0.0
+      self._pinch_prev_clamped = False
+      # Capture current Right-Hand Thumb-Index span as normalized open unit (1.0 -> 0% closed)!
+      d_now = self._get_live_right_pinch_m()
+      if d_now is not None and math.isfinite(d_now):
+        self._pinch_open_ref_m = float(np.clip(d_now, 0.060, 0.160))
+        self._pinch_curr_m = float(d_now)
+        self._pinch_ref_pending = False
+      else:
+        self._pinch_ref_pending = True
       if self.audio is not None:
         self.audio.play("hand_live")
-      self.q3_status_msg = f"{reason}Right Hand LIVE (smooth ramp-in)"
+      if self.hand_control_mode == "pinch_2dof":
+        self.q3_status_msg = (
+            f"{reason}2-DOF Parallel Gripper LIVE (open ref={self._pinch_open_ref_m*1000:.0f}mm — pinch Thumb+Index to close!)"
+        )
+      else:
+        self.q3_status_msg = f"{reason}Right Hand LIVE (smooth ramp-in)"
     else:
+      self._pinch_ref_pending = False
       if self.audio is not None:
         self.audio.play("hand_standby")
       self.q3_status_msg = f"{reason}Right Hand STANDBY (safe to use mouse/kb)"
@@ -773,7 +925,57 @@ class SimPlugin(plugin.SimPlugin):
       self._set_hand_live(bool(ev.drive_hand))
     was_arm = self.q3_drive_arm
     self.q3_drive_arm = bool(ev.drive_arm)
-    self.q3_drive_rot = bool(ev.drive_rot)
+    if ev.rot_mode in ("claw_soft3d", "floor_claw_4dof", "free_6dof", "pos_3dof"):
+      self.q3_rot_mode = str(ev.rot_mode)
+      self.q3_drive_rot = self.q3_rot_mode != "pos_3dof"
+      if self.q3_rot_mode in ("claw_soft3d", "floor_claw_4dof"):
+        self._sync_ee_from_q(self.q_cmd)
+        self.claw_roll_deg = float(np.clip(self.ee_rpy_deg[0], -90.0, 45.0))
+        self.claw_pitch_deg = float(np.clip(self.ee_rpy_deg[1], 10.0, 65.0))
+        self.claw_yaw_deg = float(np.clip(self.ee_rpy_deg[2], -120.0, 120.0))
+      self._clear_quest3_anchor()
+    else:
+      self.q3_drive_rot = bool(ev.drive_rot)
+      if not self.q3_drive_rot:
+        self.q3_rot_mode = "pos_3dof"
+      elif self.q3_rot_mode == "pos_3dof":
+        self.q3_rot_mode = "free_6dof"
+    claw_angle_changed = False
+    if ev.claw_roll_deg > -100.0:
+      self.claw_roll_deg = float(np.clip(ev.claw_roll_deg, -90.0, 45.0))
+      claw_angle_changed = True
+    if ev.claw_pitch_deg > -100.0:
+      self.claw_pitch_deg = float(np.clip(ev.claw_pitch_deg, 10.0, 65.0))
+      claw_angle_changed = True
+    if ev.claw_thumb_lock is not None:
+      self.claw_thumb_lock = bool(ev.claw_thumb_lock)
+    if ev.hand_control_mode in ("pinch_2dof", "full_5f"):
+      self.hand_control_mode = str(ev.hand_control_mode)
+      if self.hand_control_mode == "pinch_2dof" and self.q3_drive_hand:
+        d_now = self._get_live_right_pinch_m()
+        if d_now is not None and math.isfinite(d_now):
+          self._pinch_open_ref_m = float(np.clip(d_now, 0.060, 0.160))
+          self._pinch_ref_pending = False
+        else:
+          self._pinch_ref_pending = True
+    # Immediately re-orient wrist smoothly in place when user picks a Claw variant/slider!
+    if (
+        claw_angle_changed
+        and self.q3_rot_mode in ("claw_soft3d", "floor_claw_4dof")
+        and ((not self._is_armed_live()) or self.send_arm_real)
+        and not (self._is_armed_live() and float(self.q_cmd[1]) < 0.45 and float(self.q_cmd[2]) < 0.55)
+    ):
+      self._sync_ee_from_q(self.q_cmd)
+      r_des = _rpy_deg_to_hand_rot(
+          np.array([self.claw_roll_deg, self.claw_pitch_deg, self.claw_yaw_deg], dtype=np.float64)
+      )
+      self.arm_mode = "cartesian"
+      self.ee_rot_base = r_des
+      self.ee_rpy_deg = np.array([self.claw_roll_deg, self.claw_pitch_deg, self.claw_yaw_deg], dtype=np.float64)
+      q_ik = self._solve_cartesian_ik(
+          self.ee_pos_base, self.ee_rpy_deg, self.q_cmd, incremental=False, rot_des=r_des
+      )
+      self._apply_guarded_arm_target(q_ik)
     max_scale = 1.50 if self._is_armed_live() else 2.50
     if bool(ev.precision_mode) != self.q3_precision_mode:
       self.q3_precision_mode = bool(ev.precision_mode)
@@ -837,6 +1039,16 @@ class SimPlugin(plugin.SimPlugin):
     self._sync_ee_from_q(self.q_cmd)
     self._q3_ee_anchor_base = self.ee_pos_base.copy()
     self._q3_ee_rot_anchor_base = self.ee_rot_base.copy()
+    in_claw = self.q3_rot_mode in ("claw_soft3d", "floor_claw_4dof")
+    self._q3_roll_anchor_deg = float(
+        self.claw_roll_deg if in_claw else np.clip(self.ee_rpy_deg[0], -90.0, 45.0)
+    )
+    self._q3_pitch_anchor_deg = float(
+        self.claw_pitch_deg if in_claw else np.clip(self.ee_rpy_deg[1], 10.0, 65.0)
+    )
+    self._q3_yaw_anchor_deg = float(
+        self.claw_yaw_deg if in_claw else np.clip(self.ee_rpy_deg[2], -120.0, 120.0)
+    )
     self._q3_unfolding_for_anchor = False
 
     # Prefer physical Left Quest 3 Controller when WebXR multimodal is active!
@@ -888,6 +1100,14 @@ class SimPlugin(plugin.SimPlugin):
         self.webxr.send_haptic(0.80, 110)
     elif act == "reset_hand":
       self._reset_hand_open(reason="Studio: ")
+    elif act == "pick_ready_claw" or act == "pick_stick_forward":
+      self._enter_pick_ready_claw(reason="Studio: ", stick_mode="forward_x")
+    elif act == "pick_stick_lateral":
+      self._enter_pick_ready_claw(reason="Studio: ", stick_mode="lateral_y")
+    elif act == "pick_stick_bottle":
+      self._enter_pick_ready_claw(reason="Studio: ", stick_mode="bottle_z")
+    elif act == "cycle_stick_axis":
+      self._cycle_stick_axis(reason="Studio: ")
     elif act == "start_record":
       if self.ego_replayer is not None:
         self.ego_replayer.stop()
@@ -1221,15 +1441,21 @@ class SimPlugin(plugin.SimPlugin):
             self._set_hand_live(not self.q3_drive_hand, reason="Controller [X]: ")
             if self.webxr is not None:
               self.webxr.send_haptic(0.55, 50)
-        if lc.btn_y and not self._xr_prev_btn_y and (now_mono - self._xr_last_btn_ts) > 0.30:
+        if lc.btn_y and not self._xr_prev_btn_y and (now_mono - self._xr_last_btn_ts) > 0.20:
           self._xr_last_btn_ts = now_mono
-          # [Y] = One-tap Reset Arm -> natural Ready hover pose (ready to go down!)
-          self._go_to_arm_preset(
-              "ready",
-              status_prefix="Controller [Y]: Reset Arm -> Ready (hover ready to reach down)",
-          )
-          if self.webxr is not None:
-            self.webxr.send_haptic(0.55, 50)
+          if (now_mono - self._xr_last_y_tap_ts) < 0.50:
+            # Double-tap [Y] -> Reset Arm to neutral high Ready hover
+            self._xr_last_y_tap_ts = 0.0
+            self._go_to_arm_preset(
+                "ready",
+                status_prefix="Controller [2x Y]: Reset Arm -> Ready Hover",
+            )
+            if self.webxr is not None:
+              self.webxr.send_haptic(0.55, 50)
+          else:
+            # Single-tap [Y] -> Cycle +X Forward -> +-Y Lateral -> +Z Bottle (with voice cue!)
+            self._xr_last_y_tap_ts = now_mono
+            self._cycle_stick_axis(reason="Controller [Y]: ")
         if lc.btn_stick and not self._xr_prev_btn_stick and (now_mono - self._xr_last_btn_ts) > 0.30:
           self._xr_last_btn_ts = now_mono
           if (now_mono - self._xr_last_stick_click_ts) < 0.55:
@@ -1301,22 +1527,57 @@ class SimPlugin(plugin.SimPlugin):
         self._q3_prev_l_mid_pinch = False
         self._q3_prev_l_ring_pinch = False
 
-      # 3) Right Bare Hand -> Aero Hand fingers (WebXR primary, UDP hand-tracking-streamer fallback)
+      # 3) Right Bare Hand -> Aero Hand fingers
+      #    DEFAULT: Reduced 2-DOF Parallel-Gripper Pinch Control (normalized Thumb-Index distance
+      #    captured on [X] entry -> symmetric 4-finger paddle + thumb bend with 74 deg thumb_abd!).
       r_sliders = None
+      r_pinch_m: float | None = None
       if has_xr_rh and xr_state is not None:
         r_sliders = xr_state.right_hand.retargeted_sliders
+        r_pinch_m = float(xr_state.right_hand.pinch_dist_m)
       elif r_hand_udp is not None and r_hand_udp.active:
         r_sliders = r_hand_udp.retargeted_sliders
+        r_pinch_m = float(r_hand_udp.pinch_dist_m)
 
-      if self.q3_drive_hand and r_sliders is not None:
-        self.hand_preset = "quest3"
-        raw_sl = np.asarray(r_sliders, dtype=np.float64)
-        blend = min(1.0, max(0.0, (now_mono - self._q3_hand_ramp_t0) / 0.40))
-        if blend < 1.0:
-          blended = (1.0 - blend) * self._q3_hand_ramp_from + blend * raw_sl
-          self.hand_sliders = clamp_hand_sliders(blended).tolist()
+      if r_pinch_m is not None and math.isfinite(r_pinch_m):
+        self._pinch_curr_m = r_pinch_m
+        if self.q3_drive_hand and self._pinch_ref_pending:
+          self._pinch_open_ref_m = float(np.clip(r_pinch_m, 0.060, 0.160))
+          self._pinch_ref_pending = False
+
+      if self.q3_drive_hand and (r_pinch_m is not None or r_sliders is not None):
+        if self.hand_control_mode == "pinch_2dof" and r_pinch_m is not None:
+          self.hand_preset = "pinch_2dof"
+          u_raw, _ = pinch_dist_to_parallel_sliders(r_pinch_m, self._pinch_open_ref_m)
+          # Crisp low-latency smoothing on normalized pinch closure (zero jitter!)
+          self._pinch_closure_01 = 0.72 * self._pinch_closure_01 + 0.28 * u_raw
+          u_s = float(np.clip(self._pinch_closure_01, 0.0, 1.0))
+          # Tactile confirmation pulse in Left Controller when crossing full clamp (>= 85%)
+          is_clamped = u_s >= 0.85
+          if is_clamped and not self._pinch_prev_clamped and self.webxr is not None:
+            self.webxr.send_haptic(0.40, 35)
+          self._pinch_prev_clamped = is_clamped
+          th_bend = float(np.clip(0.88 * u_s, 0.0, 0.90))
+          f4_bend = float(np.clip(0.08 + 0.88 * u_s, 0.0, 0.98))
+          raw_sl = np.array(
+              [THUMB_ABD_SLIDER_MAX, th_bend, f4_bend, f4_bend, f4_bend, f4_bend],
+              dtype=np.float64,
+          )
+        elif r_sliders is not None:
+          self.hand_preset = "quest3"
+          raw_sl = np.asarray(r_sliders, dtype=np.float64)
+          if self.claw_thumb_lock:
+            raw_sl[0] = float(np.clip(max(raw_sl[0], 0.70), THUMB_ABD_SLIDER_MIN, THUMB_ABD_SLIDER_MAX))
         else:
-          self.hand_sliders = raw_sl.tolist()
+          raw_sl = None
+
+        if raw_sl is not None:
+          blend = min(1.0, max(0.0, (now_mono - self._q3_hand_ramp_t0) / 0.40))
+          if blend < 1.0:
+            blended = (1.0 - blend) * self._q3_hand_ramp_from + blend * raw_sl
+            self.hand_sliders = clamp_hand_sliders(blended).tolist()
+          else:
+            self.hand_sliders = clamp_hand_sliders(raw_sl).tolist()
 
       # 4) Arm 6-DOF EE pose + Clutch source:
       #    Priority: Physical Left Quest 3 Controller (GRIP = hold clutch, TRIGGER = ultra-fine 0.25x!)
@@ -1373,10 +1634,49 @@ class SimPlugin(plugin.SimPlugin):
           if self.webxr is not None:
             self.webxr.send_haptic(0.75, 80)
 
+      # Left Thumbstick smooth Yaw + Pitch trim when in Claw Soft-3D / 4-DOF mode!
+      stick_yaw_active = False
+      if (
+          has_xr_lc
+          and xr_state is not None
+          and self.q3_rot_mode in ("claw_soft3d", "floor_claw_4dof")
+          and arm_allowed
+          and (not arm_folded_when_armed)
+      ):
+        sx = float(xr_state.left_ctrl.stick_x)
+        sy = float(xr_state.left_ctrl.stick_y)
+        if abs(sx) > 0.22:
+          # Push Left = CCW (+yaw), Right = CW (-yaw)
+          d_yaw = -sx * 55.0 * dt
+          self.claw_yaw_deg = float(np.clip(self.claw_yaw_deg + d_yaw, -120.0, 120.0))
+          self._q3_yaw_anchor_deg = float(np.clip(self._q3_yaw_anchor_deg + d_yaw, -120.0, 120.0))
+          stick_yaw_active = True
+        if abs(sy) > 0.22:
+          # Push Up = steeper pitch down (+pitch), Down = flatter (-pitch)
+          d_pitch = sy * 25.0 * dt
+          self.claw_pitch_deg = float(np.clip(self.claw_pitch_deg + d_pitch, 10.0, 65.0))
+          self._q3_pitch_anchor_deg = float(np.clip(self._q3_pitch_anchor_deg + d_pitch, 10.0, 65.0))
+          stick_yaw_active = True
+
       self.q3_clutch_engaged = bool(
           self.q3_drive_arm and arm_allowed and (not arm_folded_when_armed)
           and clutch_held and arm_pos_flu is not None
       )
+
+      # Allow pure in-place Yaw / Pitch trim from Thumbstick even when [GRIP] is NOT held!
+      if (not self.q3_clutch_engaged) and stick_yaw_active and (now_mono - self._q3_last_ik_ts) >= (1.0 / 60.0):
+        self._q3_last_ik_ts = now_mono
+        self._sync_ee_from_q(self.q_cmd)
+        r_des = _rpy_deg_to_hand_rot(
+            np.array([self.claw_roll_deg, self.claw_pitch_deg, self.claw_yaw_deg], dtype=np.float64)
+        )
+        self.arm_mode = "cartesian"
+        self.ee_rot_base = r_des
+        self.ee_rpy_deg = np.array([self.claw_roll_deg, self.claw_pitch_deg, self.claw_yaw_deg], dtype=np.float64)
+        q_ik = self._solve_cartesian_ik(
+            self.ee_pos_base, self.ee_rpy_deg, self.q_cmd, incremental=True, rot_des=r_des
+        )
+        self._apply_guarded_arm_target(q_ik)
 
       if self.q3_clutch_engaged and arm_pos_flu is not None and arm_rot_flu is not None:
         if not self._q3_prev_clutch:
@@ -1413,7 +1713,34 @@ class SimPlugin(plugin.SimPlugin):
               [0.12, -0.58, z_floor_clip],
               [0.82, 0.58, 0.92],
           )
-          if self.q3_drive_rot:
+          if self.q3_rot_mode == "claw_soft3d":
+            # Soft-3D Parallel-Claw Mode:
+            # - 1:1 world-Z Yaw tracks controller twist cleanly (+ thumbstick yaw)
+            # - Gentle 0.35x damped Roll & Pitch micro-tuning (clamped +-25 deg from anchor)
+            #   lets you smoothly tilt the wrist continuously without ever flopping sideways!
+            r_delta_world = arm_rot_flu @ self._q3_wrist_rot_anchor_flu.T
+            r_delta_body = self._q3_yaw_align @ r_delta_world @ self._q3_yaw_align.T
+            dpitch_deg = math.degrees(math.asin(float(np.clip(-r_delta_body[2, 0], -1.0, 1.0))))
+            droll_deg = math.degrees(math.atan2(float(r_delta_body[2, 1]), float(r_delta_body[2, 2])))
+            dyaw_deg = math.degrees(math.atan2(float(r_delta_body[1, 0]), float(r_delta_body[0, 0])))
+            droll_soft = float(np.clip(droll_deg * 0.35, -25.0, 25.0))
+            dpitch_soft = float(np.clip(dpitch_deg * 0.35, -25.0, 25.0))
+            self.claw_roll_deg = float(np.clip(self._q3_roll_anchor_deg + droll_soft, -90.0, 45.0))
+            self.claw_pitch_deg = float(np.clip(self._q3_pitch_anchor_deg + dpitch_soft, 10.0, 65.0))
+            self.claw_yaw_deg = float(np.clip(self._q3_yaw_anchor_deg + dyaw_deg, -120.0, 120.0))
+            r_des = _rpy_deg_to_hand_rot(
+                np.array([self.claw_roll_deg, self.claw_pitch_deg, self.claw_yaw_deg], dtype=np.float64)
+            )
+          elif self.q3_rot_mode == "floor_claw_4dof":
+            # 4-DOF Lock: Roll & Pitch frozen solid, ONLY world-Z yaw tracks controller twist!
+            r_delta_world = arm_rot_flu @ self._q3_wrist_rot_anchor_flu.T
+            r_delta_body = self._q3_yaw_align @ r_delta_world @ self._q3_yaw_align.T
+            dyaw_deg = math.degrees(math.atan2(float(r_delta_body[1, 0]), float(r_delta_body[0, 0])))
+            self.claw_yaw_deg = float(np.clip(self._q3_yaw_anchor_deg + dyaw_deg, -120.0, 120.0))
+            r_des = _rpy_deg_to_hand_rot(
+                np.array([self.claw_roll_deg, self.claw_pitch_deg, self.claw_yaw_deg], dtype=np.float64)
+            )
+          elif self.q3_rot_mode == "free_6dof" and self.q3_drive_rot:
             # Pure SO(3) relative orientation tracking — continuous 360 deg with ZERO Euler clipping!
             r_delta_world = arm_rot_flu @ self._q3_wrist_rot_anchor_flu.T
             r_delta_body = self._q3_yaw_align @ r_delta_world @ self._q3_yaw_align.T
@@ -1713,6 +2040,10 @@ class SimPlugin(plugin.SimPlugin):
             finger_floor_clearance_mm=self.finger_floor_clearance_mm,
             hand_preset=self.hand_preset,
             hand_sliders=list(self.hand_sliders),
+            hand_control_mode=self.hand_control_mode,
+            pinch_open_ref_mm=self._pinch_open_ref_m * 1000.0,
+            pinch_curr_mm=self._pinch_curr_m * 1000.0,
+            pinch_closure_01=self._pinch_closure_01,
             has_real_hand=has_real_hand,
             hand_max_current_ma=max_ma,
             hand_max_temp_c=max_temp,
@@ -1761,6 +2092,12 @@ class SimPlugin(plugin.SimPlugin):
             q3_drive_hand=self.q3_drive_hand,
             q3_drive_arm=self.q3_drive_arm,
             q3_drive_rot=self.q3_drive_rot,
+            q3_rot_mode=self.q3_rot_mode,
+            claw_stick_axis=self.claw_stick_axis,
+            claw_roll_deg=self.claw_roll_deg,
+            claw_pitch_deg=self.claw_pitch_deg,
+            claw_yaw_deg=self.claw_yaw_deg,
+            claw_thumb_lock=self.claw_thumb_lock,
             q3_precision_mode=self.q3_precision_mode,
             q3_arm_scale=self.q3_arm_scale,
             q3_filter_preset=self.q3_filter_preset,

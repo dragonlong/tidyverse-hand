@@ -30,4 +30,7 @@ logs/
 MUJOCO_LOG.TXT
 hardware/cad/**/*.mp4
 hardware/cad/**/*.mov
+docs/assets/catchup/
+docs/assets/real2sim_r2/
+docs/v03_agentic_shoe_catchup.html
 *.avi

@@ -210,10 +210,16 @@ def test_bridge_loopback() -> None:
   time.sleep(0.2)
   assert len(rx_cmds) >= 1 and len(rx_cmds[0]["hand_q"]) == 16
 
+  # Stage 2 Hand-Only mode: omitting arm_q must NOT send arm_q over TCP
+  rx_cmds.clear()
+  client.send_cmd(arm_q=None, hand_q=[0.20] + [0.0] * 15, base_vel=None)
+  time.sleep(0.2)
+  assert len(rx_cmds) >= 1 and "arm_q" not in rx_cmds[0] and "base_vel" not in rx_cmds[0] and len(rx_cmds[0]["hand_q"]) == 16
+
   stop.set()
   client.close()
   th.join(timeout=1.0)
-  print("[PASS] MacBook <-> Robot-PC TCP bridge loopback & ARM handshake")
+  print("[PASS] MacBook <-> Robot-PC TCP bridge loopback, ARM handshake & Hand-Only packet isolation")
 
 
 def test_quest3_udp_retargeting_and_ego_recording() -> None:
@@ -397,11 +403,105 @@ def test_quest3_anti_jitter_and_occlusion_guard() -> None:
   )
 
 
+def test_real_hand_safety_sanitizer() -> None:
+  """Verifies strict physical thumb_abd [10.5, 74 deg] and thumb_cmc_flex [0, 15 deg] clamps."""
+  import math
+  from sim_plugin import sanitize_real_hand_q16
+
+  # Extreme/out-of-bounds/NaN inputs must be strictly bounded
+  bad = [0.0, 0.85, float("nan"), 3.2] + [-0.5] * 6 + [2.5] * 6
+  out = sanitize_real_hand_q16(bad)
+  assert len(out) == 16
+  assert abs(math.degrees(out[0]) - 10.5) < 1e-3, f"thumb_abd below 10.5 deg: {math.degrees(out[0])}"
+  assert abs(math.degrees(out[1]) - 15.0) < 1e-3, f"thumb_cmc_flex above 15 deg: {math.degrees(out[1])}"
+  assert out[2] == 0.0 and out[3] <= 1.65 and min(out[4:]) >= 0.0 and max(out[4:]) <= 1.65
+
+  over_abd = [math.radians(95.0)] + [0.0] * 15
+  out2 = sanitize_real_hand_q16(over_abd)
+  assert abs(math.degrees(out2[0]) - 74.0) < 1e-3, f"thumb_abd above 74 deg: {math.degrees(out2[0])}"
+  print("[PASS] Real Aero Hand hardware safety sanitizer (thumb_abd 10.5..74 deg, thumb_cmc_flex <=15 deg)")
+
+
+def test_two_tier_floor_guard_and_mcap() -> None:
+  """Verifies Two-Tier Floor Guard (rigid >=20mm vs finger -5mm scoop) and MCAP round-trip."""
+  import tempfile
+  from mcap.reader import make_reader
+  from mcap_recorder import TeleopMcapRecorder
+
+  g_scoop = DragonbotCollisionGuard(
+      xml_path=DRAGONBOT_V03_XML,
+      self_margin_m=0.015,
+      floor_clearance_m=0.020,
+      finger_floor_clearance_m=-0.005,
+  )
+  assert len(g_scoop._finger_geom_ids) > 0
+  # Rigid palm must NOT be in finger_geom_ids!
+  for gid in g_scoop._finger_geom_ids:
+    assert "palm" not in g_scoop._geom_body_names[gid]
+  # Deep crash below floor must STILL be blocked
+  assert not g_scoop.check_pose(np.array([0.0, 3.55, 2.5, 0.2, 0.0, 0.0])).safe
+
+  # MCAP write + read round-trip
+  with tempfile.TemporaryDirectory() as tmpdir:
+    rec = TeleopMcapRecorder(out_dir=tmpdir)
+    out = rec.start(tag="test_teleop", metadata={"mode": "real"})
+    for k in range(5):
+      rec.record_step(
+          armed=True,
+          send_arm_real=True,
+          send_hand_real=True,
+          cmd_arm_q=[0.1, 1.65, 1.35, -0.35, 0.18, 0.0],
+          target_arm_q=[0.1, 1.65, 1.35, -0.35, 0.18, 0.0],
+          cmd_hand_q16=[0.2] + [0.0] * 15,
+          hand_sliders=[0.105, 0.0, 0.0, 0.0, 0.0, 0.0],
+          hand_preset="open",
+          ee_pos_base=[0.50, 0.0, 0.18],
+          ee_rpy_deg=[0.0, 0.0, 0.0],
+          ee_quat_wxyz=[1.0, 0.0, 0.0, 0.0],
+          real_arm_vel_cap=0.40,
+          has_real_arm=True,
+          real_arm_q=[0.1, 1.65, 1.35, -0.35, 0.18, 0.0],
+          max_arm_err_rad=0.002,
+          bridge_latency_ms=4.5,
+          has_real_hand=True,
+          real_hand_actuations=[10.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+          real_hand_currents_ma=[120.0] * 7,
+          real_hand_temps_c=[32.0] * 7,
+          hand_latched=False,
+          head_pan_tilt_rad=[0.0, 0.0],
+          collision_safe=True,
+          min_clearance_mm=22.0,
+          rigid_floor_mm=20.0,
+          finger_floor_mm=-5.0,
+          collision_msg="CLEAR",
+          teleop_meta={"source": "webxr", "clutch_engaged": True},
+      )
+    saved = rec.stop()
+    assert saved == out and saved.exists() and rec.frame_count == 5
+    topics: set[str] = set()
+    msg_count = 0
+    with saved.open("rb") as fh:
+      reader = make_reader(fh)
+      for _schema, channel, _msg in reader.iter_messages():
+        topics.add(channel.topic)
+        msg_count += 1
+    assert "/cmd/yam_joint_target" in topics
+    assert "/cmd/hand_joint_control" in topics
+    assert "/state/yam_joint_states" in topics
+    assert "/state/hand_actuator_states" in topics
+    assert "/teleop/quest3_multimodal" in topics
+    assert "/safety/guard" in topics
+    assert msg_count == 5 * 6, f"Expected 30 messages, got {msg_count}"
+  print("[PASS] Two-Tier Floor Safety Guard + native MCAP action/proprioception recorder round-trip")
+
+
 if __name__ == "__main__":
   test_ros2_node_syntax()
   test_collision_guard()
   test_scene_compile()
   test_bridge_loopback()
+  test_real_hand_safety_sanitizer()
+  test_two_tier_floor_guard_and_mcap()
   test_quest3_udp_retargeting_and_ego_recording()
   test_quest3_anti_jitter_and_occlusion_guard()
   print("\nALL DRAGONBOT V0.3 DIGITAL TWIN, ANTI-JITTER & SAFETY CHECKS PASSED!")

@@ -95,7 +95,12 @@ def _find_repo_root() -> Path:
   return here.parents[4]
 
 
-def _try_load_collision_guard(enable: bool, robot_xml: str = "", floor_clearance_m: float = 0.008):
+def _try_load_collision_guard(
+    enable: bool,
+    robot_xml: str = "",
+    floor_clearance_m: float = 0.018,
+    finger_floor_clearance_m: float = -0.005,
+):
   """Optionally loads DragonbotCollisionGuard if mujoco is installed on the host."""
   if not enable:
     return None, "", "disabled"
@@ -119,7 +124,11 @@ def _try_load_collision_guard(enable: bool, robot_xml: str = "", floor_clearance
       v03 = repo_root / "simulation" / "dragonbot" / "dragonbot_v03.xml"
       xml_path = v03 if v03.exists() else (repo_root / "simulation" / "dragonbot" / "dragonbot.xml")
     return (
-        DragonbotCollisionGuard(xml_path=xml_path, floor_clearance_m=float(floor_clearance_m)),
+        DragonbotCollisionGuard(
+            xml_path=xml_path,
+            floor_clearance_m=float(floor_clearance_m),
+            finger_floor_clearance_m=float(finger_floor_clearance_m),
+        ),
         str(xml_path),
         "",
     )
@@ -145,7 +154,8 @@ class YamSafeController(Node):
     self.declare_parameter("cmd_timeout_s", 0.5)         # hold last pos if cmd stream pauses
     self.declare_parameter("enable_self_collision", True)
     self.declare_parameter("robot_xml", "simulation/dragonbot/dragonbot_v03.xml")
-    self.declare_parameter("floor_clearance_m", 0.008)
+    self.declare_parameter("floor_clearance_m", 0.018)
+    self.declare_parameter("finger_floor_clearance_m", -0.005)
     self.declare_parameter("i_trim_ki", 0.60)            # slow outer-loop I-trim (1/s) to cancel PD gravity lag
     self.declare_parameter("i_trim_max_rad", 0.08)       # strict safety clamp on I-trim (rad)
     self.declare_parameter("cmd_topic", "/yam/joint_cmd")
@@ -165,6 +175,9 @@ class YamSafeController(Node):
     enable_sc = bool(self.get_parameter("enable_self_collision").value)
     robot_xml = str(self.get_parameter("robot_xml").value)
     floor_clearance_m = float(np.clip(self.get_parameter("floor_clearance_m").value, 0.005, 0.050))
+    finger_floor_clearance_m = float(
+        np.clip(self.get_parameter("finger_floor_clearance_m").value, -0.010, 0.050)
+    )
     self.i_trim_ki = float(np.clip(self.get_parameter("i_trim_ki").value, 0.0, 1.2))
     self.i_trim_max_rad = float(np.clip(self.get_parameter("i_trim_max_rad").value, 0.0, 0.10))
 
@@ -173,12 +186,15 @@ class YamSafeController(Node):
     mode_topic = str(self.get_parameter("mode_topic").value)
 
     self._guard, loaded_xml, guard_err = _try_load_collision_guard(
-        enable_sc, robot_xml=robot_xml, floor_clearance_m=floor_clearance_m
+        enable_sc,
+        robot_xml=robot_xml,
+        floor_clearance_m=floor_clearance_m,
+        finger_floor_clearance_m=finger_floor_clearance_m,
     )
     if self._guard is not None:
       self.get_logger().info(
           f"On-device MuJoCo 3D self-collision guard ENABLED ({loaded_xml}, "
-          f"floor_clearance={floor_clearance_m*1000:.1f}mm)."
+          f"rigid_floor={floor_clearance_m*1000:.1f}mm, finger_floor={finger_floor_clearance_m*1000:.1f}mm)."
       )
     else:
       self.get_logger().info(

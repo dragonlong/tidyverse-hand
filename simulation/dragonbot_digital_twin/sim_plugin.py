@@ -38,6 +38,7 @@ from manipulation.api import (
     find_hand_actuator_ids,
     find_head_actuator_ids,
 )
+from mcap_recorder import TeleopMcapRecorder
 import messages as user_messages
 from quest3_hand import (
     EgoTrajectoryRecorder,
@@ -91,6 +92,35 @@ HAND_SLIDER_PRESETS = {
 
 HAND_OPEN_CTRL = np.array([0.107446, 0.108143, 0.107442, 0.109290, 0.00, 0.038356, 0.109869])
 HAND_CLOSED_CTRL = np.array([0.056, 0.056, 0.056, 0.056, 1.50, 0.0245, 0.076])
+
+# Canonical safe V0.2/V0.3 unfold transit waypoint (avoids wrist_d435_col <-> yam_link2_col near [0..0])
+YAM_UNFOLD_Q = np.array([0.0, 0.80, 0.85, 0.0, 0.0, 0.0], dtype=np.float64)
+
+# Hardware-verified safe Aero Hand joint bounds (rad) for /right/joint_control:
+# - thumb_cmc_abd in [10.5 deg, 74.0 deg]: stays off 0 deg hard stop and below coupled act[1] stop
+# - thumb_cmc_flex in [0.0 deg, 15.0 deg]: strictly prevents act[1] mechanical stop stall (~40 deg)
+REAL_THUMB_ABD_MIN_RAD = math.radians(10.5)
+REAL_THUMB_ABD_MAX_RAD = math.radians(74.0)
+REAL_THUMB_CMC_FLEX_MAX_RAD = math.radians(15.0)
+REAL_FINGER_JOINT_MAX_RAD = 1.65
+
+
+def sanitize_real_hand_q16(q16: list[float]) -> list[float]:
+  """Strictly clamps ROS2 /right/joint_control 16-DOF vector to hardware-safe limits."""
+  safe = [REAL_THUMB_ABD_MIN_RAD] + [0.0] * 15
+  if len(q16) != 16:
+    return safe
+  out: list[float] = []
+  for i, raw in enumerate(q16):
+    v = float(raw) if math.isfinite(float(raw)) else safe[i]
+    if i == 0:
+      v = float(np.clip(v, REAL_THUMB_ABD_MIN_RAD, REAL_THUMB_ABD_MAX_RAD))
+    elif i == 1:
+      v = float(np.clip(v, 0.0, REAL_THUMB_CMC_FLEX_MAX_RAD))
+    else:
+      v = float(np.clip(v, 0.0, REAL_FINGER_JOINT_MAX_RAD))
+    out.append(v)
+  return out
 
 HAND_JOINT_NAMES_16 = [
     "hand_right_thumb_cmc_abd",
@@ -192,9 +222,20 @@ class SimPlugin(plugin.SimPlugin):
   min_clearance_mm: float = 100.0
   collision_msg: str = "CLEAR"
   floor_clearance_mm: float = 25.0
+  finger_floor_clearance_mm: float = 25.0
   show_camera_frustums: bool = True
   _preserve_pose_on_reload: bool = False
   _q_waypoints: list[np.ndarray] | None = None
+
+  # Real-hardware per-subsystem output gates & active damage-prevention guards
+  send_arm_real: bool = False      # Default OFF for Stage 2 (Hand-Only); enable explicitly for Stage 3
+  send_hand_real: bool = True
+  send_base_real: bool = False     # Default OFF (Base locked out for Stages 0-3)
+  real_arm_max_vel: float = 0.40   # rad/s responsive safe cap when armed (0.15..0.55)
+  safety_guard_alert: str = ""
+  _prev_bridge_armed: bool = False
+  _arm_diverge_since: float = 0.0
+  _last_mj_hand_q16: np.ndarray | None = None
 
   guard: DragonbotCollisionGuard | None = None
   bridge: TwinBridgeClient | None = None
@@ -202,6 +243,7 @@ class SimPlugin(plugin.SimPlugin):
   quest3: Quest3HandReceiver | None = None
   webxr: Quest3WebXRBridge | None = None
   ego_recorder: EgoTrajectoryRecorder | None = None
+  mcap_recorder: TeleopMcapRecorder | None = None
   ego_replayer: EgoTrajectoryReplayer | None = None
   audio: AudioFeedback | None = None
 
@@ -239,6 +281,7 @@ class SimPlugin(plugin.SimPlugin):
   _q3_last_mid_toggle_ts: float = 0.0
   _q3_last_ring_toggle_ts: float = 0.0
   _xr_last_btn_ts: float = 0.0
+  _xr_last_x_tap_ts: float = 0.0
   _xr_last_stick_click_ts: float = 0.0
   _q3_last_ik_ts: float = 0.0
   _q3_last_rec_ts: float = 0.0
@@ -301,6 +344,7 @@ class SimPlugin(plugin.SimPlugin):
     self.guard = DragonbotCollisionGuard(
         xml_path=_DRAGONBOT_XML,
         floor_clearance_m=self.floor_clearance_mm / 1000.0,
+        finger_floor_clearance_m=self.finger_floor_clearance_mm / 1000.0,
     )
     if self.bridge is None:
       self.bridge = TwinBridgeClient(host="127.0.0.1", port=18765)
@@ -320,6 +364,8 @@ class SimPlugin(plugin.SimPlugin):
       self.webxr.start()
     if self.ego_recorder is None:
       self.ego_recorder = EgoTrajectoryRecorder()
+    if self.mcap_recorder is None:
+      self.mcap_recorder = TeleopMcapRecorder()
     if self.ego_replayer is None:
       self.ego_replayer = EgoTrajectoryReplayer()
     if self.audio is None:
@@ -471,11 +517,64 @@ class SimPlugin(plugin.SimPlugin):
     if self.guard is None:
       self.q_target = np.clip(q_des, YAM_JOINT_LOW, YAM_JOINT_HIGH)
       return
-    q_safe, res = self.guard.project_safe_target(self.q_cmd, q_des, q_hand=q_hand)
+    qh = self._last_mj_hand_q16 if q_hand is None else q_hand
+    q_safe, res = self.guard.project_safe_target(self.q_cmd, q_des, q_hand=qh)
     self.q_target = q_safe
     self.collision_safe = res.safe
     self.min_clearance_mm = res.min_clearance_m * 1000.0
     self.collision_msg = "CLEAR" if res.safe else res.violation
+
+  def _is_armed_live(self) -> bool:
+    if self.bridge is None:
+      return False
+    telem = self.bridge.get_telemetry()
+    return bool(telem.connected and telem.armed and not telem.estop)
+
+  def _engage_real_safe_profile(self, reason: str = "ARMED") -> None:
+    """Auto-enforces responsive, safe real-hardware defaults whenever arming."""
+    self.q3_drive_hand = False  # Always start Hand in STANDBY when arming!
+    self.base_jog_vel[:] = 0.0
+    self._clear_quest3_anchor()
+    # Default to responsive 1:1 (1.0x) on real hardware (drop 1.5x/2.0x SIM gain to 1.0x;
+    # operator can still dial up to 1.5x or hold [TRIGGER] for Fine 0.40x!).
+    if self.q3_arm_scale > 1.25:
+      self.q3_arm_scale = 1.00
+    self.q3_precision_mode = self.q3_arm_scale <= 0.60
+    if self.q3_filter_preset == "light":
+      self.q3_filter_preset = "balanced"
+      if self.quest3 is not None:
+        self.quest3.reconfigure(filter_preset="balanced")
+      if self.webxr is not None:
+        self.webxr.set_filter_preset("balanced")
+    if self.floor_clearance_mm < 18.0:
+      self.floor_clearance_mm = 20.0
+      if self.guard is not None:
+        self.guard.set_margins(
+            floor_clearance_m=self.floor_clearance_mm / 1000.0,
+            finger_floor_clearance_m=self.finger_floor_clearance_mm / 1000.0,
+        )
+    self.real_arm_max_vel = float(np.clip(self.real_arm_max_vel, 0.15, 0.55))
+    arm_gate_txt = "ARM+HAND" if self.send_arm_real else "HAND-ONLY (YAM locked)"
+    self.safety_guard_alert = (
+        f"{reason} SAFE PROFILE: {arm_gate_txt} | Gain={self.q3_arm_scale:.2f}x | "
+        f"1E={self.q3_filter_preset} | Cap={self.real_arm_max_vel:.2f} rad/s | Hand=STANDBY"
+    )
+    self.q3_status_msg = self.safety_guard_alert
+
+  def _reset_hand_open(self, reason: str = "") -> None:
+    """Quick safe Aero Hand reset -> OPEN (thumb_abd=10.5 deg), STANDBY, clears Robot-PC latch."""
+    self.q3_drive_hand = False
+    self.hand_preset = "open"
+    self.hand_sliders = list(HAND_SLIDER_PRESETS["open"])
+    self.hand_sliders_cmd = np.asarray(HAND_SLIDER_PRESETS["open"], dtype=np.float64)
+    if self.bridge is not None and self.bridge.get_telemetry().connected:
+      self.bridge.send_mode("reset_hand")
+    if self.audio is not None:
+      self.audio.play("hand_standby")
+    if self.webxr is not None:
+      self.webxr.send_haptic(0.55, 65)
+    self.safety_guard_alert = f"{reason}Aero Hand RESET -> OPEN (10.5 deg) & STANDBY"
+    self.q3_status_msg = self.safety_guard_alert
 
   def _update_mocap(self, data: mujoco.MjData) -> None:
     if self._mocap_id < 0:
@@ -531,11 +630,19 @@ class SimPlugin(plugin.SimPlugin):
   def _go_to_arm_preset(self, preset: str, *, status_prefix: str = "") -> None:
     if preset not in ARM_PRESETS:
       return
+    armed_now = self._is_armed_live()
+    if armed_now and not self.send_arm_real:
+      self.safety_guard_alert = "Blocked arm preset: Send Arm Cmd (Real) is OFF (Stage 2 Hand-Only)"
+      self.q3_status_msg = self.safety_guard_alert
+      if self.audio is not None:
+        self.audio.play("boundary")
+      return
     self.arm_mode = "joint"
     self._q_waypoints = None
     self._clear_quest3_anchor()
-    # Automatically lower floor margin to 5 mm pickup mode when approaching floor shoe!
-    if preset in ("shoe_approach", "floor") and self.floor_clearance_mm > 6.0:
+    # In SIM PREVIEW only, auto-lower floor margin for low floor presets.
+    # On REAL hardware, NEVER lower floor clearance automatically!
+    if (not armed_now) and preset in ("shoe_approach", "floor") and self.floor_clearance_mm > 6.0:
       self.floor_clearance_mm = 5.0
       if self.guard is not None:
         self.guard.set_margins(floor_clearance_m=0.005)
@@ -544,18 +651,27 @@ class SimPlugin(plugin.SimPlugin):
     q_dest = ARM_PRESETS[preset]
     if status_prefix:
       self.q3_status_msg = status_prefix
-    # If straight-line unfold/fold near folded [0..0] clips wrist D435 against link_2,
-    # route automatically through a safe neutral-wrist unfold waypoint.
-    if self.guard is not None and not self.guard.check_path(self.q_cmd, q_dest).safe:
-      unfold_mid = np.array([float(q_dest[0]), 0.55, 0.85, 0.0, 0.0, 0.0], dtype=np.float64)
-      if (
-          self.guard.check_path(self.q_cmd, unfold_mid).safe
-          and self.guard.check_path(unfold_mid, q_dest).safe
+    # Mandatory unfold transit when moving between folded home [0..0] and elevated poses,
+    # or whenever straight-line interpolation fails CollisionGuard.
+    near_home_src = float(self.q_cmd[1]) < 0.50 and float(self.q_cmd[2]) < 0.60
+    near_home_dst = float(q_dest[1]) < 0.50 and float(q_dest[2]) < 0.60
+    need_unfold = (near_home_src != near_home_dst) or (
+        self.guard is not None and not self.guard.check_path(self.q_cmd, q_dest, q_hand=self._last_mj_hand_q16).safe
+    )
+    if self.guard is not None and need_unfold:
+      for unfold_mid in (
+          YAM_UNFOLD_Q.copy(),
+          np.array([float(q_dest[0]), 0.80, 0.85, 0.0, 0.0, 0.0], dtype=np.float64),
+          np.array([float(q_dest[0]), 0.55, 0.85, 0.0, 0.0, 0.0], dtype=np.float64),
       ):
-        self._q_waypoints = [q_dest.copy()]
-        self._apply_guarded_arm_target(unfold_mid)
-        self._sync_ee_from_q(q_dest)
-        return
+        if (
+            self.guard.check_path(self.q_cmd, unfold_mid, q_hand=self._last_mj_hand_q16).safe
+            and self.guard.check_path(unfold_mid, q_dest, q_hand=self._last_mj_hand_q16).safe
+        ):
+          self._q_waypoints = [q_dest.copy()]
+          self._apply_guarded_arm_target(unfold_mid)
+          self._sync_ee_from_q(q_dest)
+          return
     self._apply_guarded_arm_target(q_dest)
     self._sync_ee_from_q(self.q_target)
 
@@ -602,9 +718,15 @@ class SimPlugin(plugin.SimPlugin):
 
   @messages.handler
   def on_set_floor_clearance(self, ev: user_messages.SetFloorClearance) -> None:
-    self.floor_clearance_mm = float(np.clip(ev.clearance_mm, 5.0, 100.0))
+    # Two-tier floor guard: rigid wrist/D435/palm stay >= 15 mm while compliant
+    # spring-backed fingers can descend to -8..0 mm in Floor Scoop mode!
+    self.floor_clearance_mm = float(np.clip(ev.clearance_mm, 15.0, 100.0))
+    self.finger_floor_clearance_mm = float(np.clip(ev.finger_clearance_mm, -8.0, 100.0))
     if self.guard is not None:
-      self.guard.set_margins(floor_clearance_m=self.floor_clearance_mm / 1000.0)
+      self.guard.set_margins(
+          floor_clearance_m=self.floor_clearance_mm / 1000.0,
+          finger_floor_clearance_m=self.finger_floor_clearance_mm / 1000.0,
+      )
       self._apply_guarded_arm_target(self.q_target)
 
   @messages.handler
@@ -652,11 +774,12 @@ class SimPlugin(plugin.SimPlugin):
     was_arm = self.q3_drive_arm
     self.q3_drive_arm = bool(ev.drive_arm)
     self.q3_drive_rot = bool(ev.drive_rot)
+    max_scale = 1.50 if self._is_armed_live() else 2.50
     if bool(ev.precision_mode) != self.q3_precision_mode:
       self.q3_precision_mode = bool(ev.precision_mode)
-      self.q3_arm_scale = float(np.clip(ev.arm_scale, 0.25, 2.50))
+      self.q3_arm_scale = float(np.clip(ev.arm_scale, 0.25, max_scale))
     else:
-      self.q3_arm_scale = float(np.clip(ev.arm_scale, 0.25, 2.50))
+      self.q3_arm_scale = float(np.clip(ev.arm_scale, 0.25, max_scale))
     if ev.filter_preset in FILTER_PRESETS:
       self.q3_filter_preset = str(ev.filter_preset)
     if self.q3_drive_arm and not was_arm:
@@ -763,16 +886,28 @@ class SimPlugin(plugin.SimPlugin):
         self.audio.play("grasp_lock", cooldown_s=0.0)
       if self.webxr is not None:
         self.webxr.send_haptic(0.80, 110)
+    elif act == "reset_hand":
+      self._reset_hand_open(reason="Studio: ")
     elif act == "start_record":
-      if self.ego_recorder is not None:
-        if self.ego_replayer is not None:
-          self.ego_replayer.stop()
-        path = self.ego_recorder.start(tag="ego_v03")
+      if self.ego_replayer is not None:
+        self.ego_replayer.stop()
+      if self.mcap_recorder is not None:
+        telem_now = self.bridge.get_telemetry() if self.bridge is not None else None
+        path = self.mcap_recorder.start(
+            tag="dragonbot_v03",
+            metadata={"mode": "real" if (telem_now and telem_now.armed) else "sim"},
+        )
         if self.audio is not None:
           self.audio.play("rec_start")
-        self.q3_status_msg = f"Recording -> {path.name}"
+        self.q3_status_msg = f"Recording MCAP -> {path.name}"
     elif act == "stop_record":
-      if self.ego_recorder is not None:
+      if self.mcap_recorder is not None and self.mcap_recorder.recording:
+        saved = self.mcap_recorder.stop()
+        if self.audio is not None:
+          self.audio.play("rec_stop")
+        if saved is not None:
+          self.q3_status_msg = f"Saved {self.mcap_recorder.frame_count}f MCAP -> {saved.name}"
+      elif self.ego_recorder is not None:
         saved = self.ego_recorder.stop()
         if self.audio is not None:
           self.audio.play("rec_stop")
@@ -790,6 +925,44 @@ class SimPlugin(plugin.SimPlugin):
         self.q3_status_msg = "Replay stopped"
 
   @messages.handler
+  def on_set_real_safety_gates(self, ev: user_messages.SetRealSafetyGates) -> None:
+    self.send_hand_real = bool(ev.send_hand_real)
+    self.send_base_real = bool(ev.send_base_real)
+    self.real_arm_max_vel = float(np.clip(ev.real_arm_max_vel, 0.15, 0.55))
+    want_arm = bool(ev.send_arm_real)
+    if want_arm and not self.send_arm_real:
+      # Before enabling live YAM arm output, verify Twin matches Real within < 0.08 rad (~4.6 deg)
+      telem = self.bridge.get_telemetry() if self.bridge is not None else None
+      if telem is not None and telem.connected and telem.yam_q is not None and len(telem.yam_q) == 6:
+        q_real = np.clip(np.asarray(telem.yam_q, dtype=np.float64), YAM_JOINT_LOW, YAM_JOINT_HIGH)
+        err = float(np.max(np.abs(self.q_cmd - q_real)))
+        if telem.armed and err > 0.08:
+          self.safety_guard_alert = (
+              f"Refused Send Arm Cmd: Twin/Real delta {math.degrees(err):.1f} deg > 4.6 deg. "
+              "Click Sync Twin <- Real first!"
+          )
+          if self.audio is not None:
+            self.audio.play("boundary")
+          return
+        # Snap cleanly to real pose so enabling arm output produces ZERO jump
+        self.q_cmd = q_real.copy()
+        self.q_target = q_real.copy()
+        self._q_vel_cmd[:] = 0.0
+        self._sync_ee_from_q(self.q_cmd)
+      self.send_arm_real = True
+      self._clear_quest3_anchor()
+      self.safety_guard_alert = (
+          f"Arm Real Output ENABLED (cap {self.real_arm_max_vel:.2f} rad/s, gain {self.q3_arm_scale:.2f}x)"
+      )
+    elif (not want_arm) and self.send_arm_real:
+      self.send_arm_real = False
+      self._q_waypoints = None
+      self._clear_quest3_anchor()
+      self.q_target = self.q_cmd.copy()
+      self._q_vel_cmd[:] = 0.0
+      self.safety_guard_alert = "Arm Real Output LOCKED OFF (Hand-Only Safe Mode)"
+
+  @messages.handler
   def on_bridge_action(self, ev: user_messages.BridgeAction) -> None:
     if self.bridge is None:
       return
@@ -802,21 +975,40 @@ class SimPlugin(plugin.SimPlugin):
         q_real = np.clip(np.asarray(telem.yam_q, dtype=np.float64), YAM_JOINT_LOW, YAM_JOINT_HIGH)
         self.q_cmd = q_real.copy()
         self.q_target = q_real.copy()
+        self._q_vel_cmd[:] = 0.0
+        self._q_waypoints = None
         self._sync_ee_from_q(self.q_cmd)
+        self.safety_guard_alert = "Synced Twin <- Real YAM pose cleanly"
     elif act == "arm":
       if self.collision_safe:
+        self._engage_real_safe_profile(reason="ARMING")
         self.bridge.send_mode("arm", sim_arm_q=self.q_cmd.tolist())
     elif act == "disarm":
       self.base_jog_vel[:] = 0.0
+      self.q3_drive_hand = False
+      self._clear_quest3_anchor()
+      self.safety_guard_alert = ""
       self.bridge.send_mode("disarm")
+    elif act == "reset_hand":
+      self._reset_hand_open(reason="Bridge: ")
     elif act == "park":
       self.base_jog_vel[:] = 0.0
+      self.q3_drive_hand = False
+      self.hand_preset = "open"
+      self.hand_sliders = list(HAND_SLIDER_PRESETS["open"])
+      self._clear_quest3_anchor()
       self._apply_guarded_arm_target(YAM_HOME_Q)
       self._sync_ee_from_q(self.q_target)
+      self.safety_guard_alert = "SAFE PARK [0..0] sent to Robot PC"
       self.bridge.send_mode("park")
     elif act == "estop":
       self.base_jog_vel[:] = 0.0
+      self.q3_drive_hand = False
+      self._clear_quest3_anchor()
+      self._q_waypoints = None
+      self._q_vel_cmd[:] = 0.0
       self.q_target = self.q_cmd.copy()
+      self.safety_guard_alert = "E-STOP TRIGGERED — holding pose"
       self.bridge.send_mode("estop")
 
   # ── Physics Step & Bridge Sync ──────────────────────────────────────────────
@@ -842,12 +1034,81 @@ class SimPlugin(plugin.SimPlugin):
       event.data.qvel[self._shoe_dof_adr : self._shoe_dof_adr + 6] = 0.0
 
     # 1. Smooth C1 acceleration-limited proportional arm tracking
-    #    (strict 0.40 rad/s when armed on real hardware, agile low-lag 5.5 rad/s in sim)
-    armed = bool(telem is not None and telem.armed and not telem.estop)
+    #    (strict real_arm_max_vel <= 0.40 rad/s when armed on real hardware, agile 5.5 rad/s in sim)
+    now_step = time.monotonic()
+    self._last_mj_hand_q16 = event.data.qpos[9:25].copy()
+    armed = bool(telem is not None and telem.connected and telem.armed and not telem.estop)
+    if armed and not self._prev_bridge_armed:
+      self._engage_real_safe_profile(reason="ARMED")
+    self._prev_bridge_armed = armed
+
+    # Real-hardware Stage 2 Hand-Only Lock: keep Twin arm pinned to actual real YAM pose!
+    has_fresh_yam = bool(
+        telem is not None and telem.yam_q is not None and len(telem.yam_q) == 6 and 0.0 <= telem.yam_age_s < 2.0
+    )
+    if armed and not self.send_arm_real:
+      self._q_waypoints = None
+      self._q_vel_cmd[:] = 0.0
+      if has_fresh_yam and telem is not None and telem.yam_q is not None:
+        q_real = np.clip(np.asarray(telem.yam_q, dtype=np.float64), YAM_JOINT_LOW, YAM_JOINT_HIGH)
+        self.q_cmd = q_real.copy()
+        self.q_target = q_real.copy()
+      else:
+        self.q_target = self.q_cmd.copy()
+    elif armed and self.send_arm_real and has_fresh_yam and telem is not None and telem.yam_q is not None:
+      # Real-arm tracking divergence watchdog (> 0.25 rad sustained > 0.6 s -> freeze to real pose)
+      q_real = np.clip(np.asarray(telem.yam_q, dtype=np.float64), YAM_JOINT_LOW, YAM_JOINT_HIGH)
+      arm_err = float(np.max(np.abs(self.q_cmd - q_real)))
+      if arm_err > 0.25:
+        if self._arm_diverge_since <= 0.0:
+          self._arm_diverge_since = now_step
+        elif (now_step - self._arm_diverge_since) >= 0.60:
+          self.q_cmd = q_real.copy()
+          self.q_target = q_real.copy()
+          self._q_vel_cmd[:] = 0.0
+          self._q_waypoints = None
+          self._clear_quest3_anchor()
+          self._arm_diverge_since = 0.0
+          self.safety_guard_alert = (
+              f"ARM TRACKING GUARD: Real/Twin diverged {math.degrees(arm_err):.1f} deg -> FROZEN to real pose!"
+          )
+          self.q3_status_msg = self.safety_guard_alert
+          if self.audio is not None:
+            self.audio.play("boundary")
+          if self.webxr is not None:
+            self.webxr.send_haptic(0.95, 140)
+      else:
+        self._arm_diverge_since = 0.0
+    else:
+      self._arm_diverge_since = 0.0
+
+    # Real-hardware Aero Hand latch / overtemp (>= 45 C) automatic STANDBY + OPEN guard
+    max_hand_temp_live = (
+        max(telem.hand_temps_c, default=0.0)
+        if (telem is not None and telem.hand_temps_c and 0.0 <= telem.hand_age_s < 2.0)
+        else 0.0
+    )
+    if armed and telem is not None and (telem.hand_latched or max_hand_temp_live >= 45.0):
+      if self.q3_drive_hand or self.hand_preset != "open":
+        self.q3_drive_hand = False
+        self.hand_preset = "open"
+        self.hand_sliders = list(HAND_SLIDER_PRESETS["open"])
+        if telem.hand_latched:
+          self.safety_guard_alert = "HAND OVERCURRENT LATCHED OPEN on Robot PC -> Hand forced to STANDBY!"
+        else:
+          self.safety_guard_alert = (
+              f"HAND THERMAL GUARD ({max_hand_temp_live:.1f} C >= 45 C) -> Hand forced OPEN & STANDBY!"
+          )
+        self.q3_status_msg = self.safety_guard_alert
+        if self.audio is not None:
+          self.audio.play("boundary")
+        if self.webxr is not None:
+          self.webxr.send_haptic(1.0, 150)
+
     if self._q_waypoints and float(np.max(np.abs(self.q_target - self.q_cmd))) < 0.02:
       next_wp = self._q_waypoints.pop(0)
       self._apply_guarded_arm_target(next_wp)
-    max_vel = 0.40 if armed else 5.50
+    max_vel = float(np.clip(self.real_arm_max_vel, 0.15, 0.55)) if armed else 5.50
     # Critically-damped desired velocity along the collision-checked straight segment
     diff = self.q_target - self.q_cmd
     v_des = np.clip(diff * (6.0 if armed else 28.0), -max_vel, max_vel)
@@ -864,7 +1125,9 @@ class SimPlugin(plugin.SimPlugin):
       q_next = self.q_cmd + self._q_vel_cmd * dt
 
     if self.guard is not None:
-      res = self.guard.check_pose(q_next, head_pan_tilt=self.head_pan_tilt_rad)
+      res = self.guard.check_pose(
+          q_next, q_hand=self._last_mj_hand_q16, head_pan_tilt=self.head_pan_tilt_rad
+      )
       self.collision_safe = res.safe
       self.min_clearance_mm = res.min_clearance_m * 1000.0
       if res.safe:
@@ -947,11 +1210,17 @@ class SimPlugin(plugin.SimPlugin):
       # 1) Physical Left Quest 3 Controller discrete buttons (X, Y, Thumbstick Click)
       if has_xr_lc and xr_state is not None:
         lc = xr_state.left_ctrl
-        if lc.btn_x and not self._xr_prev_btn_x and (now_mono - self._xr_last_btn_ts) > 0.30:
+        if lc.btn_x and not self._xr_prev_btn_x and (now_mono - self._xr_last_btn_ts) > 0.18:
           self._xr_last_btn_ts = now_mono
-          self._set_hand_live(not self.q3_drive_hand, reason="Controller [X]: ")
-          if self.webxr is not None:
-            self.webxr.send_haptic(0.55, 50)
+          if (now_mono - self._xr_last_x_tap_ts) < 0.55:
+            # Quick double-tap [X] -> Instant Reset Aero Hand -> OPEN + STANDBY + Clear Latch!
+            self._xr_last_x_tap_ts = 0.0
+            self._reset_hand_open(reason="Controller [2x X]: ")
+          else:
+            self._xr_last_x_tap_ts = now_mono
+            self._set_hand_live(not self.q3_drive_hand, reason="Controller [X]: ")
+            if self.webxr is not None:
+              self.webxr.send_haptic(0.55, 50)
         if lc.btn_y and not self._xr_prev_btn_y and (now_mono - self._xr_last_btn_ts) > 0.30:
           self._xr_last_btn_ts = now_mono
           # [Y] = One-tap Reset Arm -> natural Ready hover pose (ready to go down!)
@@ -973,23 +1242,29 @@ class SimPlugin(plugin.SimPlugin):
               self.webxr.send_haptic(0.50, 45)
             self.q3_status_msg = "Controller [2x Joystick]: Reset shoe to floor sweet spot"
           else:
-            # Single-click Joystick -> Start / Stop Ego Demo Recording
+            # Single-click Joystick -> Start / Stop MCAP Action+Proprioception Recording!
             self._xr_last_stick_click_ts = now_mono
-            if self.ego_recorder is not None:
-              if self.ego_recorder.recording:
-                saved = self.ego_recorder.stop()
+            if self.mcap_recorder is not None:
+              if self.mcap_recorder.recording:
+                saved = self.mcap_recorder.stop()
                 if self.audio is not None:
                   self.audio.play("rec_stop")
                 if self.webxr is not None:
                   self.webxr.send_haptic(0.45, 45)
-                self.q3_status_msg = f"Controller [Joystick]: Saved {self.ego_recorder.frame_count}f -> {saved.name if saved else ''}"
+                self.q3_status_msg = (
+                    f"Controller [Joystick]: Saved {self.mcap_recorder.frame_count}f MCAP -> "
+                    f"{saved.name if saved else ''}"
+                )
               else:
-                path = self.ego_recorder.start(tag="ego_v03")
+                path = self.mcap_recorder.start(
+                    tag="dragonbot_v03",
+                    metadata={"mode": "real" if armed else "sim"},
+                )
                 if self.audio is not None:
                   self.audio.play("rec_start")
                 if self.webxr is not None:
                   self.webxr.send_haptic(0.65, 65)
-                self.q3_status_msg = f"Controller [Joystick]: Recording -> {path.name}"
+                self.q3_status_msg = f"Controller [Joystick]: Recording MCAP -> {path.name}"
         self._xr_prev_btn_x = lc.btn_x
         self._xr_prev_btn_y = lc.btn_y
         self._xr_prev_btn_stick = lc.btn_stick
@@ -1083,7 +1358,25 @@ class SimPlugin(plugin.SimPlugin):
         if self.audio is not None and self.q3_clutch_engaged:
           self.audio.play("glitch")
 
-      self.q3_clutch_engaged = bool(self.q3_drive_arm and clutch_held and arm_pos_flu is not None)
+      arm_allowed = (not armed) or self.send_arm_real
+      arm_folded_when_armed = armed and float(self.q_cmd[1]) < 0.45 and float(self.q_cmd[2]) < 0.55
+      if clutch_held and armed and (not arm_allowed):
+        if not self._q3_prev_clutch:
+          self.q3_status_msg = "GRIP ignored: Send Arm Cmd (Real) is OFF (Stage 2 Hand-Only)"
+          if self.audio is not None:
+            self.audio.play("boundary")
+      elif clutch_held and arm_folded_when_armed:
+        if not self._q3_prev_clutch:
+          self.q3_status_msg = "Arm folded at HOME [0..0] — tap [Y] or click Ready to unfold safely first!"
+          if self.audio is not None:
+            self.audio.play("boundary")
+          if self.webxr is not None:
+            self.webxr.send_haptic(0.75, 80)
+
+      self.q3_clutch_engaged = bool(
+          self.q3_drive_arm and arm_allowed and (not arm_folded_when_armed)
+          and clutch_held and arm_pos_flu is not None
+      )
 
       if self.q3_clutch_engaged and arm_pos_flu is not None and arm_rot_flu is not None:
         if not self._q3_prev_clutch:
@@ -1114,9 +1407,10 @@ class SimPlugin(plugin.SimPlugin):
           assert self._q3_ee_rot_anchor_base is not None
 
           delta_flu = (self._q3_yaw_align @ (arm_pos_flu - self._q3_wrist_anchor_flu)) * eff_scale
+          z_floor_clip = 0.015 if self.finger_floor_clearance_mm <= 2.0 else 0.04
           tgt_pos = np.clip(
               self._q3_ee_anchor_base + delta_flu,
-              [0.12, -0.58, 0.04],
+              [0.12, -0.58, z_floor_clip],
               [0.82, 0.58, 0.92],
           )
           if self.q3_drive_rot:
@@ -1222,29 +1516,76 @@ class SimPlugin(plugin.SimPlugin):
 
     # Read coupled 16-DOF Aero Hand joint angles (rad) from MuJoCo for /right/joint_control
     hand_q16 = [float(event.data.qpos[adr]) for adr in self._hand_qpos_adrs]
+    safe_hand_q16 = sanitize_real_hand_q16(hand_q16)
 
-    # Record Ego cross-embodiment frame at 30 Hz when recording is active
+    # Record native MCAP (commanded actions + real proprioception + Quest 3 + safety) at 30 Hz
     if (
-        self.ego_recorder is not None
-        and self.ego_recorder.recording
-        and self.quest3 is not None
+        self.mcap_recorder is not None
+        and self.mcap_recorder.recording
         and (now - self._q3_last_rec_ts) >= (1.0 / 30.0)
     ):
-      q3_rec = self.quest3.get_state()
-      if q3_rec.active:
-        self._q3_last_rec_ts = now
-        self.ego_recorder.record_frame(
-            q3=q3_rec,
-            sim_arm_q=event.data.qpos[3:9].tolist(),
-            sim_hand_q16=hand_q16,
-            hand_sliders=list(self.hand_sliders),
-            ee_pos_base=self.ee_pos_base.tolist(),
-            ee_rpy_deg=self.ee_rpy_deg.tolist(),
-            collision_safe=self.collision_safe,
-            head_pan_tilt=self.head_pan_tilt_rad.tolist(),
-        )
+      self._q3_last_rec_ts = now
+      ee_quat = np.zeros(4, dtype=np.float64)
+      mujoco.mju_mat2Quat(ee_quat, self.ee_rot_base.ravel())
+      has_ra = bool(telem is not None and telem.yam_q is not None and 0.0 <= telem.yam_age_s < 2.0)
+      ra_q = list(telem.yam_q) if has_ra and telem and telem.yam_q else [0.0] * 6
+      ra_err = float(np.max(np.abs(self.q_cmd - np.asarray(ra_q)))) if has_ra else 0.0
+      has_rh = bool(telem is not None and telem.hand_currents_ma is not None and 0.0 <= telem.hand_age_s < 2.0)
+      xr_rec = self.webxr.get_state() if self.webxr is not None else None
+      t_meta: dict[str, Any] = {
+          "source": "webxr" if (xr_rec and (xr_rec.left_ctrl.active or xr_rec.right_hand.active)) else "studio",
+          "clutch_engaged": bool(self.q3_clutch_engaged),
+          "hand_live": bool(self.q3_drive_hand),
+          "arm_scale": round(float(self.q3_arm_scale), 3),
+          "filter_preset": str(self.q3_filter_preset),
+      }
+      if xr_rec is not None and xr_rec.left_ctrl.active:
+        lc_q = np.zeros(4, dtype=np.float64)
+        mujoco.mju_mat2Quat(lc_q, xr_rec.left_ctrl.rot_flu.ravel())
+        t_meta["left_ctrl_pos_flu"] = [round(float(v), 5) for v in xr_rec.left_ctrl.pos_flu]
+        t_meta["left_ctrl_quat_wxyz"] = [round(float(v), 5) for v in lc_q]
+        t_meta["grip"] = bool(xr_rec.left_ctrl.grip_pressed)
+        t_meta["trigger"] = bool(xr_rec.left_ctrl.trigger_pressed)
+      if xr_rec is not None and xr_rec.right_hand.active:
+        t_meta["right_hand_sliders"] = [round(float(v), 4) for v in xr_rec.right_hand.retargeted_sliders]
+      self.mcap_recorder.record_step(
+          armed=bool(telem and telem.connected and telem.armed and not telem.estop),
+          send_arm_real=self.send_arm_real,
+          send_hand_real=self.send_hand_real,
+          cmd_arm_q=self.q_cmd.tolist(),
+          target_arm_q=self.q_target.tolist(),
+          cmd_hand_q16=safe_hand_q16,
+          hand_sliders=list(self.hand_sliders),
+          hand_preset=self.hand_preset,
+          ee_pos_base=self.ee_pos_base.tolist(),
+          ee_rpy_deg=self.ee_rpy_deg.tolist(),
+          ee_quat_wxyz=ee_quat.tolist(),
+          real_arm_vel_cap=self.real_arm_max_vel,
+          has_real_arm=has_ra,
+          real_arm_q=ra_q,
+          max_arm_err_rad=ra_err,
+          bridge_latency_ms=float(telem.latency_ms) if telem else 0.0,
+          has_real_hand=has_rh,
+          real_hand_actuations=telem.hand_actuations if (has_rh and telem) else None,
+          real_hand_currents_ma=telem.hand_currents_ma if (has_rh and telem) else None,
+          real_hand_temps_c=telem.hand_temps_c if (has_rh and telem) else None,
+          hand_latched=bool(telem.hand_latched) if telem else False,
+          head_pan_tilt_rad=self.head_pan_tilt_rad.tolist(),
+          collision_safe=self.collision_safe,
+          min_clearance_mm=self.min_clearance_mm,
+          rigid_floor_mm=self.floor_clearance_mm,
+          finger_floor_mm=self.finger_floor_clearance_mm,
+          collision_msg=self.collision_msg,
+          teleop_meta=t_meta,
+      )
 
-    # Stream to Robot PC at 30 Hz ONLY when armed, collision-safe, and not in E-STOP
+    # Stream to Robot PC at 30 Hz ONLY when armed, collision-safe, and not in E-STOP,
+    # strictly respecting per-subsystem real gates (send_arm_real / send_hand_real / send_base_real).
+    max_hand_temp_tx = (
+        max(telem.hand_temps_c, default=0.0)
+        if (telem is not None and telem.hand_temps_c and 0.0 <= telem.hand_age_s < 2.0)
+        else 0.0
+    )
     if (
         self.bridge is not None
         and telem is not None
@@ -1255,11 +1596,19 @@ class SimPlugin(plugin.SimPlugin):
         and (now - self._last_tx_ts) >= (1.0 / 30.0)
     ):
       self._last_tx_ts = now
-      self.bridge.send_cmd(
-          arm_q=self.q_cmd.tolist(),
-          hand_q=hand_q16,
-          base_vel=self.base_active_cmd_vel.tolist(),
+      tx_arm_q = self.q_cmd.tolist() if self.send_arm_real else None
+      tx_hand_q = (
+          safe_hand_q16
+          if (self.send_hand_real and not telem.hand_latched and max_hand_temp_tx < 45.0)
+          else None
       )
+      tx_base_vel = self.base_active_cmd_vel.tolist() if self.send_base_real else None
+      if tx_arm_q is not None or tx_hand_q is not None or tx_base_vel is not None:
+        self.bridge.send_cmd(
+            arm_q=tx_arm_q,
+            hand_q=tx_hand_q,
+            base_vel=tx_base_vel,
+        )
 
     # Throttle Viewer snapshot to 25 Hz
     if (now - self._last_ui_ts) < 0.04:
@@ -1342,6 +1691,11 @@ class SimPlugin(plugin.SimPlugin):
             bridge_estop=bool(telem.estop) if telem else False,
             bridge_fault=telem.fault if telem else "",
             bridge_latency_ms=telem.latency_ms if telem else 0.0,
+            send_arm_real=self.send_arm_real,
+            send_hand_real=self.send_hand_real,
+            send_base_real=self.send_base_real,
+            real_arm_max_vel=self.real_arm_max_vel,
+            safety_guard_alert=self.safety_guard_alert,
             arm_mode=self.arm_mode,
             sim_arm_q=sim_q,
             target_arm_q=self.q_target.tolist(),
@@ -1356,11 +1710,14 @@ class SimPlugin(plugin.SimPlugin):
             min_clearance_mm=self.min_clearance_mm,
             collision_msg=self.collision_msg,
             floor_clearance_mm=self.floor_clearance_mm,
+            finger_floor_clearance_mm=self.finger_floor_clearance_mm,
             hand_preset=self.hand_preset,
             hand_sliders=list(self.hand_sliders),
             has_real_hand=has_real_hand,
             hand_max_current_ma=max_ma,
             hand_max_temp_c=max_temp,
+            hand_latched=bool(telem.hand_latched) if telem else False,
+            max_hand_current_ma=float(telem.max_hand_current_ma) if telem else 1500.0,
             base_pose=event.data.qpos[0:3].tolist(),
             base_jog_vel=self.base_active_cmd_vel.tolist(),
             real_base_vel=list(telem.base_vel) if telem else [0.0, 0.0, 0.0],
@@ -1412,9 +1769,9 @@ class SimPlugin(plugin.SimPlugin):
             q3_confidence=float(q3.confidence) if q3 else 0.0,
             q3_pinch_mm=float(q3.pinch_dist_m * 1000.0) if q3 else 100.0,
             q3_has_head=bool(q3.has_head_pose) if q3 else False,
-            q3_recording=bool(self.ego_recorder.recording) if self.ego_recorder else False,
-            q3_rec_frames=int(self.ego_recorder.frame_count) if self.ego_recorder else 0,
-            q3_rec_path=Path(self.ego_recorder.active_path).name if (self.ego_recorder and self.ego_recorder.active_path) else "",
+            q3_recording=bool(self.mcap_recorder.recording) if self.mcap_recorder else False,
+            q3_rec_frames=int(self.mcap_recorder.frame_count) if self.mcap_recorder else 0,
+            q3_rec_path=Path(self.mcap_recorder.active_path).name if (self.mcap_recorder and self.mcap_recorder.active_path) else "",
             q3_replaying=bool(self.ego_replayer.active) if self.ego_replayer else False,
             q3_replay_progress=float(self.ego_replayer.progress) if self.ego_replayer else 0.0,
             q3_status_msg=q3_msg,

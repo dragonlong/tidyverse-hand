@@ -14,6 +14,11 @@ class TwinSnapshot(messages.Snapshot):
   bridge_estop: bool = False
   bridge_fault: str = ""
   bridge_latency_ms: float = 0.0
+  send_arm_real: bool = False      # Default OFF for Stage 2 (Hand-Only); enable explicitly for Stage 3!
+  send_hand_real: bool = True
+  send_base_real: bool = False     # Default OFF (Base locked out for Stages 0-3)
+  real_arm_max_vel: float = 0.40   # rad/s safe cap when armed (0.15..0.55)
+  safety_guard_alert: str = ""
 
   # Arm control & telemetry
   arm_mode: str = "joint"  # "joint" | "cartesian"
@@ -32,6 +37,7 @@ class TwinSnapshot(messages.Snapshot):
   min_clearance_mm: float = 100.0
   collision_msg: str = "CLEAR"
   floor_clearance_mm: float = 25.0
+  finger_floor_clearance_mm: float = 25.0
 
   # Aero Hand control & telemetry
   hand_preset: str = "open"
@@ -39,6 +45,8 @@ class TwinSnapshot(messages.Snapshot):
   has_real_hand: bool = False
   hand_max_current_ma: float = 0.0
   hand_max_temp_c: float = 0.0
+  hand_latched: bool = False
+  max_hand_current_ma: float = 1500.0
 
   # Holonomic base & MacBook SpaceMouse HID
   base_pose: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
@@ -172,11 +180,20 @@ class SetBaseJog(messages.Event):
 @dataclass
 class SetFloorClearance(messages.Event):
   clearance_mm: float = 25.0
+  finger_clearance_mm: float = 25.0
 
 
 @dataclass
 class BridgeAction(messages.Event):
-  action: str = ""  # "connect" | "sync_from_real" | "arm" | "disarm" | "park" | "estop"
+  action: str = ""  # "connect" | "sync_from_real" | "arm" | "disarm" | "park" | "estop" | "reset_hand"
+
+
+@dataclass
+class SetRealSafetyGates(messages.Event):
+  send_arm_real: bool = False
+  send_hand_real: bool = True
+  send_base_real: bool = False
+  real_arm_max_vel: float = 0.40
 
 
 @dataclass

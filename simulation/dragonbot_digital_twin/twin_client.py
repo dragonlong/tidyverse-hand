@@ -99,16 +99,16 @@ class TwinBridgeClient:
 
   def send_cmd(
       self,
-      arm_q: list[float],
-      hand_q: list[float],
+      arm_q: Optional[list[float]] = None,
+      hand_q: Optional[list[float]] = None,
       base_vel: Optional[list[float]] = None,
       hand_torque_limit_ma: Optional[list[float]] = None,
   ) -> bool:
-    pkt: dict = {
-        "type": "cmd",
-        "arm_q": [float(x) for x in arm_q[:6]],
-        "hand_q": [float(x) for x in hand_q[:16]],
-    }
+    pkt: dict = {"type": "cmd"}
+    if arm_q is not None:
+      pkt["arm_q"] = [float(x) for x in arm_q[:6]]
+    if hand_q is not None:
+      pkt["hand_q"] = [float(x) for x in hand_q[:16]]
     if base_vel is not None:
       pkt["base_vel"] = [float(x) for x in base_vel[:3]]
     if hand_torque_limit_ma is not None and len(hand_torque_limit_ma) == 7:

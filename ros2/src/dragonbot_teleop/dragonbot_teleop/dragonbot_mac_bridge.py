@@ -420,6 +420,18 @@ class DragonbotMacBridge(Node):
           self._fault = ""
           self._disarm_locked("")
           self._publish_yam_mode("clear_estop")
+        elif mode == "reset_hand":
+          # Quick safe hand reset: clear soft overcurrent latch & immediately open Aero Hand
+          # without disarming or disturbing YAM arm.
+          self._hand_overload_latched = False
+          self._hand_overcurrent_since = 0.0
+          self._hand_hard_overcurrent_since = 0.0
+          if "Aero Hand" in self._fault:
+            self._fault = ""
+          self._publish_hand_locked(HAND_OPEN_16)
+          self._last_sent_hand_q = list(HAND_OPEN_16)
+          self._last_hand_tx_ts = now
+          self.get_logger().info("Aero Hand quick reset -> OPEN (latch cleared).")
         elif mode == "park":
           self._armed = False
           self._estop = False

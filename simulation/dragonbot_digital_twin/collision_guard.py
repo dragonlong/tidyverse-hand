@@ -74,10 +74,18 @@ class DragonbotCollisionGuard:
       xml_path: str | Path = _DRAGONBOT_XML,
       self_margin_m: float = 0.015,
       floor_clearance_m: float = 0.025,
+      finger_floor_clearance_m: float | None = None,
       joint_margin_rad: float = 0.02,
   ) -> None:
     self.self_margin_m = float(self_margin_m)
     self.floor_clearance_m = float(floor_clearance_m)
+    # Compliant spring-backed Aero Hand fingers can optionally use a lower floor
+    # clearance (e.g. -5 mm floor scoop) while rigid wrist/D435/palm keep >= 20 mm.
+    self.finger_floor_clearance_m = (
+        float(self.floor_clearance_m)
+        if finger_floor_clearance_m is None
+        else float(finger_floor_clearance_m)
+    )
     self.joint_margin_rad = float(joint_margin_rad)
 
     spec = mujoco.MjSpec.from_file(str(xml_path))
@@ -106,6 +114,7 @@ class DragonbotCollisionGuard:
     # Precompute geom metadata for fast contact filtering
     self._arm_geom_ids: set[int] = set()
     self._hand_geom_ids: set[int] = set()
+    self._finger_geom_ids: set[int] = set()
     self._base_geom_ids: set[int] = set()
     self._floor_geom_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "guard_floor")
     self._geom_body_names: list[str] = []
@@ -120,6 +129,8 @@ class DragonbotCollisionGuard:
         continue
       if bname.startswith("hand_"):
         self._hand_geom_ids.add(g)
+        if "palm" not in bname:
+          self._finger_geom_ids.add(g)
       elif bname.startswith("link_") or bname == "yam_mount":
         self._arm_geom_ids.add(g)
       elif bname in {"base_link", "dragon_crane_frame", "head_pan_link", "head_tilt_link"}:
@@ -137,16 +148,27 @@ class DragonbotCollisionGuard:
     self._update_geom_margins()
 
   def _update_geom_margins(self) -> None:
-    halo = max(self.self_margin_m, self.floor_clearance_m) + 0.015
+    halo = max(self.self_margin_m, self.floor_clearance_m, abs(self.finger_floor_clearance_m)) + 0.015
     for g in range(self.model.ngeom):
       if self.model.geom_contype[g] != 0 or self.model.geom_conaffinity[g] != 0:
         self.model.geom_margin[g] = halo
 
-  def set_margins(self, self_margin_m: float | None = None, floor_clearance_m: float | None = None) -> None:
+  def set_margins(
+      self,
+      self_margin_m: float | None = None,
+      floor_clearance_m: float | None = None,
+      finger_floor_clearance_m: float | None = None,
+  ) -> None:
     if self_margin_m is not None:
       self.self_margin_m = max(0.0, float(self_margin_m))
     if floor_clearance_m is not None:
+      old_flr = self.floor_clearance_m
       self.floor_clearance_m = max(0.0, float(floor_clearance_m))
+      if finger_floor_clearance_m is None and abs(self.finger_floor_clearance_m - old_flr) < 1e-6:
+        self.finger_floor_clearance_m = self.floor_clearance_m
+    if finger_floor_clearance_m is not None:
+      # Hard lower bound -10 mm prevents severe fingertip jamming while allowing floor-scoop skim
+      self.finger_floor_clearance_m = float(np.clip(finger_floor_clearance_m, -0.010, 0.100))
     self._update_geom_margins()
 
   def clamp_joints(self, q_arm: np.ndarray) -> np.ndarray:
@@ -158,8 +180,12 @@ class DragonbotCollisionGuard:
     b2 = self._geom_body_names[g2]
 
     # Ignore floor <-> base_link (the robot base sits on the floor!)
+    # Two-tier floor guard: compliant spring-backed fingers use finger_floor_clearance_m,
+    # while rigid arm links, wrist D435, and hand_palm ALWAYS use full floor_clearance_m!
     if self._floor_geom_id in (g1, g2):
       other = g2 if g1 == self._floor_geom_id else g1
+      if other in self._finger_geom_ids:
+        return True, self.finger_floor_clearance_m
       if other in self._arm_geom_ids or other in self._hand_geom_ids:
         return True, self.floor_clearance_m
       return False, 0.0

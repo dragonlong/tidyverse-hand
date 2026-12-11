@@ -299,9 +299,13 @@ class ViewerPlugin(plugin.ViewerPlugin):
   _cam_strip_open: bool = True
   _cam_snap_bottom_once: bool = False
   _cam_live: bool = True
+  _cam_fps: float = 5.0
   _cam_show_head: bool = False
+  _cam_source_mode: str = "sim"  # "sim" | "real"
   _cam_tex_ids: dict[str, int] = {}
   _cam_tex_seqs: dict[str, int] = {}
+  _cam_pinned_bytes: dict[str, list[bytes]] = {}
+  ui_real_arm_max_vel: float = 0.40
 
   @messages.handler
   def on_hot_reload(self, event: messages.HotReloadEvent) -> None:
@@ -323,6 +327,9 @@ class ViewerPlugin(plugin.ViewerPlugin):
       self._initialized_from_sim = True
     elif snapshot.hand_preset in ("quest3", "ego_replay"):
       self.ui_hand = list(snapshot.hand_sliders)
+    if snapshot.bridge_armed:
+      self.ui_q3_arm_scale = float(snapshot.q3_arm_scale)
+      self.ui_real_arm_max_vel = float(snapshot.real_arm_max_vel)
     if snapshot.q3_active and snapshot.q3_drive_arm:
       self.ui_ee_pos = list(snapshot.ee_pos_base)
       self.ui_ee_rpy = list(snapshot.ee_rpy_deg)
@@ -341,7 +348,8 @@ class ViewerPlugin(plugin.ViewerPlugin):
     if self._cam_strip_open and self._cam_live:
       if self._cam_streamer is None:
         cams = ("wrist_cam", "base_cam", "head_cam") if self._cam_show_head else ("wrist_cam", "base_cam")
-        self._cam_streamer = CalibratedCameraStreamer(width=320, height=240, target_hz=15.0, cameras=cams)
+        self._cam_streamer = CalibratedCameraStreamer(width=240, height=180, target_hz=self._cam_fps, cameras=cams)
+        self._cam_streamer.set_source_mode(self._cam_source_mode)
         self._cam_streamer.start()
       if self.viewer is not None and self.viewer.data is not None:
         self._cam_streamer.update_qpos(self.viewer.data.qpos)
@@ -465,6 +473,13 @@ class ViewerPlugin(plugin.ViewerPlugin):
       _colored_text(f"State: {mode_str}", mode_col)
       if s.bridge_fault:
         _colored_text(f"Alert: {s.bridge_fault}", (1.0, 0.45, 0.35, 1.0))
+      if s.hand_latched:
+        _colored_text(
+            "LATCHED OPEN: Aero Hand overcurrent/thermal latch active on Robot PC!",
+            (1.0, 0.25, 0.25, 1.0),
+        )
+      if s.safety_guard_alert:
+        _colored_text(f"Guard: {s.safety_guard_alert}", (1.0, 0.80, 0.32, 1.0))
 
       if _action_button("Connect/Retry", "bridge_connect", self._click_ts, (0.24, 0.36, 0.48)):
         self.viewer.send_to_sim(user_messages.BridgeAction(action="connect"))
@@ -497,6 +512,44 @@ class ViewerPlugin(plugin.ViewerPlugin):
         self.ui_base = [0.0, 0.0, 0.0]
         self.viewer.send_to_sim(user_messages.BridgeAction(action="estop"))
 
+      # Per-Subsystem Real Output Gates (Stage 2 Hand-Only vs Stage 3 Arm+Hand; Base OFF!)
+      def _send_gates(
+          *,
+          arm: bool | None = None,
+          hand: bool | None = None,
+          base: bool | None = None,
+          vel: float | None = None,
+      ) -> None:
+        self.viewer.send_to_sim(
+            user_messages.SetRealSafetyGates(
+                send_arm_real=s.send_arm_real if arm is None else arm,
+                send_hand_real=s.send_hand_real if hand is None else hand,
+                send_base_real=s.send_base_real if base is None else base,
+                real_arm_max_vel=self.ui_real_arm_max_vel if vel is None else vel,
+            )
+        )
+
+      imgui.TextUnformatted("Real Output Gates (Hardware Damage Guard):")
+      if _toggle_button(
+          "Send Hand Cmd (Real)", "gate_hand_real", s.send_hand_real, (0.16, 0.64, 0.42)
+      ):
+        _send_gates(hand=not s.send_hand_real)
+      imgui.SameLine()
+      if _toggle_button(
+          "Send Arm Cmd (Real)", "gate_arm_real", s.send_arm_real, (0.86, 0.46, 0.14)
+      ):
+        _send_gates(arm=not s.send_arm_real)
+      imgui.SameLine()
+      if _toggle_button(
+          "Send Base Cmd (Real)", "gate_base_real", s.send_base_real, (0.82, 0.22, 0.22)
+      ):
+        _send_gates(base=not s.send_base_real)
+      rv_ch, self.ui_real_arm_max_vel = imgui.SliderFloat(
+          "Real Arm Vel Cap (rad/s)##real_arm_vel", self.ui_real_arm_max_vel, 0.15, 0.55
+      )
+      if rv_ch:
+        _send_gates(vel=self.ui_real_arm_max_vel)
+
       # ── 2. Self-Collision Guard Status ────────────────────────────────────
       imgui.Separator()
       clear_str = f"{s.min_clearance_mm:.1f} mm" if s.min_clearance_mm < 500.0 else ">500 mm"
@@ -508,15 +561,19 @@ class ViewerPlugin(plugin.ViewerPlugin):
       if not s.collision_safe:
         _colored_text(f"  {s.collision_msg}", (1.0, 0.45, 0.35, 1.0))
 
-      flr_is_25 = abs(s.floor_clearance_mm - 25.0) < 2.0
-      flr_is_5 = abs(s.floor_clearance_mm - 5.0) < 2.0
-      if _toggle_button("Floor Margin 25mm (Calib)", "flr_25", flr_is_25, (0.16, 0.52, 0.80)):
-        self.viewer.send_to_sim(user_messages.SetFloorClearance(clearance_mm=25.0))
+      flr_is_25 = s.finger_floor_clearance_mm >= 18.0
+      flr_is_5 = 0.0 < s.finger_floor_clearance_mm < 18.0
+      flr_is_scoop = s.finger_floor_clearance_mm <= 0.0
+      if _toggle_button("25mm Calib", "flr_25", flr_is_25, (0.16, 0.52, 0.80)):
+        self.viewer.send_to_sim(user_messages.SetFloorClearance(clearance_mm=25.0, finger_clearance_mm=25.0))
       imgui.SameLine()
-      if _toggle_button("Floor Margin 5mm (Pickup)", "flr_5", flr_is_5, (0.16, 0.52, 0.80)):
-        self.viewer.send_to_sim(user_messages.SetFloorClearance(clearance_mm=5.0))
+      if _toggle_button("5mm Hover", "flr_5", flr_is_5, (0.16, 0.56, 0.72)):
+        self.viewer.send_to_sim(user_messages.SetFloorClearance(clearance_mm=20.0, finger_clearance_mm=5.0))
       imgui.SameLine()
-      imgui.TextUnformatted(f"[{s.floor_clearance_mm:.0f} mm]")
+      if _toggle_button("Floor Scoop (-5mm tip)", "flr_scoop", flr_is_scoop, (0.18, 0.64, 0.44)):
+        self.viewer.send_to_sim(user_messages.SetFloorClearance(clearance_mm=20.0, finger_clearance_mm=-5.0))
+      imgui.SameLine()
+      imgui.TextUnformatted(f"[wrist {s.floor_clearance_mm:.0f} | tip {s.finger_floor_clearance_mm:+.0f} mm]")
 
       # ── 2b. Calibrated V0.3 Cameras (3x) & 2-DOF Pan-Tilt Head ──────────
       imgui.Separator()
@@ -619,18 +676,27 @@ class ViewerPlugin(plugin.ViewerPlugin):
 
       # ── 4. Aero Hand Controls ─────────────────────────────────────────────
       imgui.Separator()
-      hand_status = (
-          f"max {s.hand_max_current_ma:.0f} mA | {s.hand_max_temp_c:.1f} C"
-          if s.has_real_hand
-          else "sim only"
-      )
-      imgui.TextUnformatted(f"Aero Hand (16-DOF -> /right/joint_control) | {hand_status}")
+      if s.has_real_hand:
+        hand_status = (
+            f"max {s.hand_max_current_ma:.0f}/{s.max_hand_current_ma:.0f} mA | "
+            f"{s.hand_max_temp_c:.1f} C{' [LATCHED]' if s.hand_latched else ''}"
+        )
+        h_col = (
+            (1.0, 0.30, 0.30, 1.0)
+            if (s.hand_latched or s.hand_max_temp_c >= 45.0 or s.hand_max_current_ma >= s.max_hand_current_ma * 0.90)
+            else ((1.0, 0.78, 0.28, 1.0) if (s.hand_max_temp_c >= 42.0 or s.hand_max_current_ma >= 1100.0) else (0.40, 0.92, 0.55, 1.0))
+        )
+        _colored_text(f"Aero Hand (16-DOF -> /right/joint_control) | {hand_status}", h_col)
+      else:
+        imgui.TextUnformatted("Aero Hand (16-DOF -> /right/joint_control) | sim only")
       for lbl, key in [("Open", "open"), ("Pre-Grasp", "pregrasp"), ("Pinch", "pinch"), ("Grasp", "grasp")]:
         if _toggle_button(lbl, f"hp_{key}", s.hand_preset == key, (0.16, 0.62, 0.42)):
           self.viewer.send_to_sim(user_messages.SetHandPreset(preset=key))
           self._initialized_from_sim = False
-        if key != "grasp":
-          imgui.SameLine()
+        imgui.SameLine()
+      if _action_button("Reset Hand -> Open", "hp_reset_safe", self._click_ts, (0.18, 0.54, 0.68), alpha=1.0):
+        self.viewer.send_to_sim(user_messages.BridgeAction(action="reset_hand"))
+        self._initialized_from_sim = False
 
       h_changed = False
       for i, lbl in enumerate(_HAND_SLIDER_LABELS):
@@ -780,7 +846,7 @@ class ViewerPlugin(plugin.ViewerPlugin):
       )
       _render_ctrl_button_row(
           "X [Cyan]",
-          f"Lower Face Button -> TAP to ENTER / EXIT Right Hand Tele-Op ({'LIVE' if s.q3_drive_hand else 'STANDBY'})",
+          f"Lower Face -> 1x TAP: Hand LIVE/STANDBY ({'LIVE' if s.q3_drive_hand else 'STANDBY'}) | 2x TAP: Reset Hand -> Open",
           s.xr_lc_btn_x,
           None,
           s.xr_left_ctrl_active,
@@ -798,7 +864,7 @@ class ViewerPlugin(plugin.ViewerPlugin):
       sy = s.xr_lc_stick_xy[1] if len(s.xr_lc_stick_xy) >= 2 else 0.0
       _render_ctrl_button_row(
           "JOYSTICK [Gold]",
-          f"Press Joystick Down -> {'STOP' if s.q3_recording else 'START'} Ego Rec (2x = Reset Shoe | x={sx:+.2f}, y={sy:+.2f})",
+          f"Press Joystick Down -> {'STOP' if s.q3_recording else 'START'} MCAP Rec (2x = Reset Shoe | x={sx:+.2f}, y={sy:+.2f})",
           s.xr_lc_btn_stick,
           None,
           s.xr_left_ctrl_active,
@@ -806,10 +872,14 @@ class ViewerPlugin(plugin.ViewerPlugin):
       )
       imgui.Separator()
 
-      # Solo-Operator 1-Click Ready / Approach / Lift / Shelf / Reset Shoe Workflow Bar
-      imgui.TextUnformatted("Near-Object Assisted Flow (auto-approach -> fine teleop grasp/place):")
+      # Solo-Operator 1-Click Ready / Reset Hand / Approach / Lift / Shelf Workflow Bar
+      imgui.TextUnformatted("Quick Resets & Assisted Flow:")
       if _action_button("Reset Arm -> Ready", "wf_ready", self._click_ts, (0.20, 0.56, 0.78)):
         self.viewer.send_to_sim(user_messages.ApplyArmPreset(preset="ready"))
+        self._initialized_from_sim = False
+      imgui.SameLine()
+      if _action_button("Reset Hand -> Open", "wf_reset_hand", self._click_ts, (0.16, 0.60, 0.50)):
+        self.viewer.send_to_sim(user_messages.Quest3Action(action="reset_hand"))
         self._initialized_from_sim = False
       imgui.SameLine()
       if _action_button("1. Approach Shoe", "wf_shoe", self._click_ts, (0.18, 0.56, 0.44)):
@@ -874,11 +944,11 @@ class ViewerPlugin(plugin.ViewerPlugin):
 
       imgui.TextUnformatted("Arm Gain:")
       imgui.SameLine()
-      for lbl, sc_val in [("Fine 0.5x", 0.50), ("1:1 (1.0x)", 1.00), ("Agile 1.5x", 1.50), ("Turbo 2.0x", 2.00)]:
-        if _toggle_button(lbl, f"q3_sc_{int(sc_val*100)}", abs(s.q3_arm_scale - sc_val) < 0.12, (0.20, 0.56, 0.78)):
+      for lbl, sc_val in [("Fine 0.5x", 0.50), ("1:1 (1.0x)", 1.00), ("Reactive 1.25x", 1.25), ("Agile 1.5x", 1.50)]:
+        if _toggle_button(lbl, f"q3_sc_{int(sc_val*100)}", abs(s.q3_arm_scale - sc_val) < 0.11, (0.20, 0.56, 0.78)):
           self.ui_q3_arm_scale = sc_val
           _send_q3(precision_mode=sc_val <= 0.60, arm_scale=sc_val)
-        if sc_val < 2.00:
+        if sc_val < 1.50:
           imgui.SameLine()
 
       # Control Split & Clutch Selectors
@@ -928,11 +998,11 @@ class ViewerPlugin(plugin.ViewerPlugin):
         _send_q3(precision_mode=self.ui_q3_arm_scale <= 0.60, arm_scale=self.ui_q3_arm_scale)
 
       if not s.q3_recording:
-        if _action_button("Record Ego Demo", "q3_rec_btn", self._click_ts, (0.72, 0.22, 0.26), alpha=0.95):
+        if _action_button("Record MCAP Demo", "q3_rec_btn", self._click_ts, (0.72, 0.22, 0.26), alpha=0.95):
           self.viewer.send_to_sim(user_messages.Quest3Action(action="start_record"))
       else:
         if _action_button(
-            f"* STOP REC ({s.q3_rec_frames} f)",
+            f"* STOP MCAP ({s.q3_rec_frames} f)",
             "q3_rec_btn",
             self._click_ts,
             (0.90, 0.18, 0.18),
@@ -953,7 +1023,7 @@ class ViewerPlugin(plugin.ViewerPlugin):
         ):
           self.viewer.send_to_sim(user_messages.Quest3Action(action="stop_replay"))
       if s.q3_rec_path:
-        imgui.TextUnformatted(f"  Latest file: logs/ego_demos/{s.q3_rec_path}")
+        imgui.TextUnformatted(f"  Latest MCAP: logs/teleop_demos/{s.q3_rec_path}")
 
     finally:
       imgui.End()
@@ -989,7 +1059,8 @@ class ViewerPlugin(plugin.ViewerPlugin):
 
       if self._cam_streamer is None:
         cams = ("wrist_cam", "base_cam", "head_cam") if self._cam_show_head else ("wrist_cam", "base_cam")
-        self._cam_streamer = CalibratedCameraStreamer(width=320, height=240, target_hz=15.0, cameras=cams)
+        self._cam_streamer = CalibratedCameraStreamer(width=240, height=180, target_hz=self._cam_fps, cameras=cams)
+        self._cam_streamer.set_source_mode(self._cam_source_mode)
         self._cam_streamer.start()
       self._cam_streamer.set_enabled(self._cam_strip_open and self._cam_live)
 
@@ -998,6 +1069,19 @@ class ViewerPlugin(plugin.ViewerPlugin):
       if _toggle_button(f"LIVE {fps:.0f}fps" if self._cam_live else "PAUSED", "cam_live_btn", self._cam_live, (0.16, 0.62, 0.42)):
         self._cam_live = not self._cam_live
         self._cam_streamer.set_enabled(self._cam_live)
+      imgui.SameLine()
+      for fps_opt in (3.0, 5.0, 8.0):
+        if _toggle_button(f"{int(fps_opt)}fps", f"cam_fps_{int(fps_opt)}", abs(self._cam_fps - fps_opt) < 0.5, (0.20, 0.48, 0.66)):
+          self._cam_fps = fps_opt
+          self._cam_streamer.set_target_hz(fps_opt)
+        imgui.SameLine()
+      if _toggle_button("Sim", "cam_src_sim", self._cam_source_mode == "sim", (0.16, 0.54, 0.78)):
+        self._cam_source_mode = "sim"
+        self._cam_streamer.set_source_mode("sim")
+      imgui.SameLine()
+      if _toggle_button("Real (:18775)", "cam_src_real", self._cam_source_mode == "real", (0.86, 0.48, 0.14)):
+        self._cam_source_mode = "real"
+        self._cam_streamer.set_source_mode("real")
       imgui.SameLine()
       if _toggle_button("+ Head Cam", "cam_head_btn", self._cam_show_head, (0.16, 0.54, 0.78)):
         self._cam_show_head = not self._cam_show_head
@@ -1037,9 +1121,15 @@ class ViewerPlugin(plugin.ViewerPlugin):
           imgui.TableNextColumn()
           frame = self._cam_streamer.get_frame(cname)
           if frame is not None:
+            expected_len = int(frame.width) * int(frame.height) * 4
             prev_seq = self._cam_tex_seqs.get(cname, -1)
             tex_id = self._cam_tex_ids.get(cname, 0)
-            if frame.seq != prev_seq or tex_id == 0:
+            if (frame.seq != prev_seq or tex_id == 0) and len(frame.rgba_bytes) == expected_len:
+              # Pin last 4 uploaded RGBA buffers so Python GC never frees memory mid-upload
+              pinned = self._cam_pinned_bytes.setdefault(cname, [])
+              pinned.append(frame.rgba_bytes)
+              if len(pinned) > 4:
+                del pinned[:-4]
               tex_id = int(
                   self.viewer.upload_image(
                       tex_id, frame.rgba_bytes, frame.width, frame.height, 4
